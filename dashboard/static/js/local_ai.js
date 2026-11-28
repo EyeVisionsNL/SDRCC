@@ -103,7 +103,7 @@
     tile.append(name, val); inspectMetrics.append(tile);
   }
   const signedPct = value => value == null ? "Unavailable" : (value > 0 ? "+" : "") + value + "%";
-  function detailTable(title, headers, rows) {
+  function detailTable(title, headers, rows, outcomeColumn = -1) {
     const section = document.createElement("section");
     section.className = "ai-detail-table";
     const heading = document.createElement("h4"); heading.textContent = title;
@@ -115,7 +115,12 @@
     const body = table.createTBody();
     for (const row of rows) {
       const line = body.insertRow();
-      for (const value of row) { const cell = line.insertCell(); cell.textContent = display(value); }
+      for (const [index,value] of row.entries()) {
+        const cell = line.insertCell(); cell.textContent = display(value);
+        if (index === outcomeColumn) {
+          cell.dataset.recoveryOutcome = String(value).replaceAll(" ", "_");
+        }
+      }
     }
     scroll.append(table); section.append(heading,scroll); inspectData.append(section);
   }
@@ -390,12 +395,42 @@
     }catch(err){rfResult.textContent=err.message;}
     finally{epoch++;pending=false;render();if(changed)await inspect();else schedule();}
   }
+  function localHealthTime(value) {
+    if (!value) return "Unavailable";
+    const stamp = new Date(value);
+    return Number.isNaN(stamp.getTime()) ? String(value) : new Intl.DateTimeFormat("en-GB", {
+      day:"2-digit", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23"
+    }).format(stamp);
+  }
+  function healthSummary(data) {
+    const services = Object.entries(data.services || {}).map(([name,row])=>name+" "+row.state).join(" · ");
+    const recovery = data.recovery_history;
+    const day = recovery?.windows?.["24h"];
+    const parts = ["Current observation: " + data.status + " · " + services + "."];
+    if (day) {
+      parts.push("Last 24h: " + day.automatic + " automatic recovery episodes; " + day.verified +
+        " runtime verified, " + day.failed + " failed / attention, " + day.unconfirmed + " unconfirmed; " + day.manual + " manual.");
+      if (recovery.recent?.length) {
+        const latest=recovery.recent[0];
+        parts.push("Latest observed episode: " + latest.receiver + " · " + (latest.service || "receiver") +
+          " · " + latest.outcome.replaceAll("_"," ") + " · " + localHealthTime(latest.time_utc) + ".");
+      }
+      if (day.automatic) parts.push("Historical incidents remain relevant even if the receivers currently run. Nearby updates or missions are not proof of cause.");
+    }
+    if (recovery?.status !== "observed") parts.push("Recovery history unavailable or stale; stability cannot be inferred.");
+    if (recovery?.bounded) parts.push("Log coverage is bounded; counts may be incomplete.");
+    if (data.findings?.length) parts.push(...data.findings);
+    const block=document.createElement("section");block.className="ai-health-summary";
+    const title=document.createElement("h4");title.textContent="Technical summary · no AI required";
+    const body=document.createElement("div");body.textContent=parts.join("\n");
+    block.append(title,body);inspectData.append(block);
+  }
   function renderObservation(data) {
     inspectMetrics.replaceChildren(); inspectData.textContent = "";
     rfCurrent=null;
     if (!data) return;
     const lines = [];
-    inspectStatus.textContent = "Observed " + data.observed_utc + " · " + (data.status || "Read-only snapshot");
+    inspectStatus.textContent = "Observed " + (data.kind === "station_health" ? localHealthTime(data.observed_utc) + " (local)" : data.observed_utc) + " · " + (data.status || "Read-only snapshot");
     if (data.kind === "rf_optimization") { renderRF(data); return; }
     if (data.kind === "mission_advisor") { renderAdvisor(data); return; }
     if (data.kind === "daily_briefing") { renderBriefing(data); return; }
@@ -456,34 +491,54 @@
     }
     if (data.kind === "station_health" && data.recovery_history) {
       const recovery = data.recovery_history;
+      healthSummary(data);
       if (Object.keys(recovery.windows || {}).length) {
         detailTable("Recovery history", ["Period","Automatic","Verified","Failed / attention","Unconfirmed","Manual"], Object.entries(recovery.windows).map(([period,row])=>[period,row.automatic,row.verified,row.failed,row.unconfirmed,row.manual]));
-        detailTable("Recent receiver incidents", ["Time (UTC)","Receiver","Service","Outcome","Attempts","Recovery time","Nearby context"], recovery.recent.map(row=>[row.time_utc,row.receiver,row.service || "—",row.outcome.replaceAll("_"," "),row.attempts || "—",row.seconds == null ? "—" : row.seconds + " s",row.context.join(" · ") || "—"]));
+        detailTable("Recent receiver incidents", ["Time (local)","Receiver","Service","Outcome","Attempts","Recovery time","Nearby context"], recovery.recent.map(row=>[localHealthTime(row.time_utc),row.receiver,row.service || "—",row.outcome.replaceAll("_"," "),row.attempts || "—",row.seconds == null || row.outcome.startsWith("manual_") ? "—" : row.seconds + " s",row.context.join(" · ") || "—"]),3);
       }
       note(recovery.scope);
-      note("Last history scan: " + display(recovery.last_scan_utc) + (recovery.bounded ? " · log tail bounded" : ""));
+      note("Last history scan (local): " + localHealthTime(recovery.last_scan_utc) + (recovery.bounded ? " · log tail bounded" : ""));
       note("Optional technical MQTT alerts use the existing Anomaly Detection settings.");
       const pre=document.createElement("div");pre.style.whiteSpace="pre-wrap";pre.textContent=lines.join("\n");inspectData.append(pre);
     } else inspectData.textContent = lines.join("\n");
   }
   let lastHealthRead = 0;
-  async function inspect(analyze = false) {
+  async function inspect(analyze = false, automatic = false) {
     if (view === "ask" || pending || !snapshot?.enabled || !snapshot?.installed || snapshot.busy) return;
     const kind = view;
     if (kind === "station_health") lastHealthRead = Date.now();
     const body = {kind, radius_km: Number(radius.value), mission_period: missionPeriod.value, memory_query:memoryFilter, memory_page:memoryPage, briefing_date:briefingDate.value, advisor_hours:Number(advisorHours.value), rf_id:rfId};
     if (analyze) body.question = inspectQuestion.value.trim() || defaultQuestions[kind];
     epoch++; pending = true; inspecting = true; chatting = analyze; render(); schedule();
+    const scroll = inspectData.scrollTop;
     inspectStatus.textContent = analyze ? "Collecting observations and analyzing..." : "Collecting observations...";
-    inspectAnswer.textContent = "";
-    renderObservation(null);
+    if (analyze) {
+      inspectAnswer.dataset.state = "pending";
+      inspectAnswer.textContent = "Analyzing with local AI…";
+    } else if (kind !== "station_health") {
+      inspectAnswer.textContent = "";
+      inspectAnswer.removeAttribute("data-state");
+    }
     try {
       const data = await api("inspect", body);
       renderObservation(data.evidence);
-      inspectAnswer.textContent = data.answer || "";
+      inspectData.scrollTop = automatic ? scroll : 0;
+      if (analyze) {
+        const answer = typeof data.answer === "string" ? data.answer.trim() : "";
+        inspectAnswer.dataset.state = answer ? "complete" : "error";
+        inspectAnswer.textContent = answer || "Local AI returned no answer. Retry Analyze with AI.";
+        inspectAnswer.scrollTop = 0;
+      }
     } catch (err) {
-      renderObservation(err.evidence);
+      if (err.evidence) {
+        renderObservation(err.evidence);
+        inspectData.scrollTop = automatic ? scroll : 0;
+      }
       inspectStatus.textContent = err.message;
+      if (analyze) {
+        inspectAnswer.dataset.state = "error";
+        inspectAnswer.textContent = "AI analysis failed: " + err.message + "\nRetry Analyze with AI. Technical observations remain available.";
+      }
     } finally {
       epoch++; pending = false; inspecting = false; chatting = false; clearTimeout(timer); render(); await refresh();
     }
@@ -506,7 +561,7 @@
     by("local-ai-mission-period-field").hidden = next !== "mission_analyst";
     by("local-ai-inspect-title").textContent = viewNames[next] || "Station Health";
     tabs.forEach(t => t.setAttribute("aria-pressed", String(t.dataset.aiView === next)));
-    inspectQuestion.value = ""; inspectAnswer.textContent = ""; renderObservation(null);
+    inspectQuestion.value = ""; inspectAnswer.textContent = ""; inspectAnswer.removeAttribute("data-state"); renderObservation(null);
     inspectStatus.textContent = "Read-only observations.";
     if (next !== "ask") inspect();
   }
@@ -603,8 +658,8 @@
       if (requestEpoch === epoch) { status.textContent = err.message; }
     } finally { refreshing = false; schedule(); }
     if (visible() && view === "station_health" && !pending && !snapshot?.busy &&
-        !inspectAnswer.textContent && Date.now() - lastHealthRead >= 60000) {
-      void inspect();
+        snapshot?.enabled && snapshot?.installed && Date.now() - lastHealthRead >= 60000) {
+      void inspect(false, true);
     }
   }
   async function act(action) {

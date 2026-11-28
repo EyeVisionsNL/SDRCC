@@ -206,3 +206,32 @@ def snapshot(root, *, now=None):
             "services": services, "usb": usb, "resources": res, "database": db,
             "events_last_hour": events, "findings": findings,
             "scope": "Point-in-time observation; stopped services may be intentional. Logs bounded to last 150 entries per unit and last 64 KiB SDRCC log."}
+
+
+def model_evidence(data):
+    """Compact fixed-schema facts for Qwen's 4096-token context; full data stays in UI."""
+    recovery = data.get("recovery_history", {})
+    services = {
+        name: {"state": row.get("state"), "status": row.get("status"),
+               "restart_count": row.get("restart_count"),
+               "decoder_status": row.get("reception", {}).get("status")}
+        for name, row in data.get("services", {}).items()
+    }
+    recent = [
+        {key: row.get(key) for key in ("receiver", "service", "outcome", "attempts", "seconds", "time_utc", "context")}
+        for row in recovery.get("recent", [])[:4]
+    ]
+    return {
+        "kind": "station_health", "observed_utc": data.get("observed_utc"),
+        "current_status": data.get("status"), "services": services,
+        "usb_status": data.get("usb", {}).get("status"), "resources": data.get("resources", {}),
+        "database": {key: data.get("database", {}).get(key) for key in ("status", "latest_sample_stale")},
+        "findings": data.get("findings", [])[:10],
+        "recent_log_errors": {name: {key: count for key, count in row.get("counts", {}).items() if count}
+                              for name, row in data.get("events_last_hour", {}).items()},
+        "recovery_history": {
+            "status": recovery.get("status"), "windows": recovery.get("windows", {}),
+            "recent": recent, "excerpt_count": len(recent), "bounded": recovery.get("bounded"),
+            "scope": "Observed episodes only. Recent excerpt, 90-day retention; nearby context is not causality.",
+        },
+    }

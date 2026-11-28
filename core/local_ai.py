@@ -377,7 +377,7 @@ def infer(question, evidence=None):
                     "Maritime AIS is limited to validated recent reports within the selected radius, "
                     "not all traffic; listed vessels are examples, not exhaustive. "
                     "ATIS data is station-wide historical events over 24h, not a count of unique vessels. "
-                    "No additional location, history or tracking data is available. Do not infer a diagnosis as certain."
+                    "Only supplied history is available. Do not infer a diagnosis as certain. For station health, give a concise current status, recovery history and next checks."
                 )
             if kind in ("reception_performance", "mission_analyst"):
                 system = (
@@ -680,7 +680,7 @@ def api_inspect():
             return jsonify(evidence=evidence)
         model_data = local_ai_memory.model_evidence(evidence) if kind == "station_memory" else evidence
         if kind == "station_health" and "recovery_history" in evidence:
-            model_data = dict(evidence, recovery_history=dict(evidence["recovery_history"], recent=evidence["recovery_history"]["recent"][:4]))
+            model_data = local_ai_health.model_evidence(evidence)
         if kind == "mission_advisor":
             model_data = local_ai_advisor.model_evidence(evidence)
         if kind == "rf_optimization":

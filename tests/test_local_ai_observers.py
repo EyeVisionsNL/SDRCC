@@ -29,6 +29,18 @@ class StationHealthTests(unittest.TestCase):
             self.assertEqual(data["services"]["AIS"]["reception"]["status"],"idle")
             self.assertEqual(list(root.iterdir()),[])
 
+    def test_model_evidence_compact_but_keeps_recovery_counts(self):
+        import json
+        data = {"kind":"station_health","status":"ok","services":{"ADS-B":{"state":"active","reception":{"status":"ok","scope":"x"*5000}}},
+                "recovery_history":{"status":"observed","windows":{"24h":{"automatic":8,"verified":1}},
+                                    "recent":[{"receiver":"RX02","outcome":"failed","context":["update"],"raw":"x"*5000} for _ in range(10)]}}
+        evidence = health.model_evidence(data)
+        self.assertEqual(evidence["recovery_history"]["windows"]["24h"]["automatic"],8)
+        self.assertEqual(len(evidence["recovery_history"]["recent"]),4)
+        self.assertEqual(evidence["services"]["ADS-B"]["decoder_status"],"ok")
+        self.assertLess(len(json.dumps(evidence)),2000)
+        self.assertEqual(len(data["recovery_history"]["recent"]),10)
+
     def test_recent_station_log_only_and_bounded(self):
         from datetime import datetime
         now=1770000000

@@ -101,10 +101,11 @@ class HardwareTickTests(unittest.TestCase):
     def tick_missing(self):
         with (
             patch.object(receiver_manager, "STATE_FILE", self.state),
-            patch("core.receiver_hardware.scan", return_value={"ok": True, "ambiguous": False}),
+            patch("core.receiver_hardware.scan", return_value={"ok": True, "ambiguous": False, "receivers": [], "error": ""}),
             patch.object(receiver_manager, "get_devices", return_value=[
                 {"registry_id": "receiver02", "presence": "MISSING"}
             ]),
+            patch.object(receiver_manager, "get_device", return_value={"registry_id": "receiver02", "present": False}),
             patch("core.device_manager.get_conflicting_services", return_value=["readsb.service"]),
             patch.object(receiver_manager, "bind_hardware", return_value={"ok": True}),
         ):

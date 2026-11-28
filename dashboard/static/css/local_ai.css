@@ -275,3 +275,13 @@
 .mobile-intelligence-embed #tab-intelligence .ai-actions,
 .mobile-intelligence-embed #tab-intelligence .ai-observer-actions { width:100%; }
 .mobile-intelligence-embed #tab-intelligence .ai-observer-actions .ai-field { min-width:0; max-width:100%; }
+
+/* Recovery evidence and persistent analysis status use the existing Intelligence palette. */
+#tab-intelligence .ai-health-summary { background:#112438; border:1px solid #36536c; border-left:3px solid #60a5fa; border-radius:7px; padding:8px 10px; margin:0 0 10px; }
+#tab-intelligence .ai-health-summary h4 { color:#7dd3fc; margin:0 0 5px; font-size:.8rem; }
+#tab-intelligence .ai-health-summary div { white-space:pre-wrap; }
+#tab-intelligence td[data-recovery-outcome="verified"] { color:#86efac; font-weight:600; }
+#tab-intelligence td[data-recovery-outcome="failed"],#tab-intelligence td[data-recovery-outcome="manual_failed"] { color:#fda4af; font-weight:600; }
+#tab-intelligence td[data-recovery-outcome="attention"],#tab-intelligence td[data-recovery-outcome="unconfirmed"],#tab-intelligence td[data-recovery-outcome="manual_blocked"],#tab-intelligence td[data-recovery-outcome="manual_completed"] { color:#fcd34d; font-weight:600; }
+#tab-intelligence #local-ai-inspect-answer[data-state="error"] { color:#fda4af; }
+#tab-intelligence #local-ai-inspect-answer[data-state="pending"] { color:#fcd34d; }
