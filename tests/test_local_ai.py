@@ -306,6 +306,10 @@ class LocalAI(unittest.TestCase):
             self.assertEqual(self.client.post("/api/local-ai/anomaly-settings",json={"enabled":True,"mqtt":True},headers={"Origin":"https://foreign.example"}).status_code,403)
             self.assertEqual(self.client.post("/api/local-ai/anomaly-settings",json={"enabled":False,"mqtt":False}).status_code,200)
             monitor.configure.assert_called_once_with(False,False)
+            monitor.alert_action.return_value=evidence
+            self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":"reset","rule":"ram","id":"episode"}).status_code,200)
+            monitor.alert_action.assert_called_once_with("reset","ram","episode")
+            self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":"reset","rule":"ram","id":"episode"},headers={"Origin":"https://foreign.example"}).status_code,403)
 
     def test_daily_briefing_api(self):
         from core import local_ai_briefing

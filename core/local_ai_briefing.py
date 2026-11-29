@@ -61,7 +61,8 @@ def alert_summary(root,start,end):
         for event in events:
             key=event["rule"]
             counts=rules.setdefault(key,{"opened":0,"cleared":0})
-            counts[event["transition"]]+=1
+            if event["transition"] in ("opened","cleared"):
+                counts[event["transition"]]+=1
         return {"status":"partial","opened":sum(v["opened"] for v in rules.values()),
                 "cleared":sum(v["cleared"] for v in rules.values()),"rules":rules,
                 "retained_transitions":len(state["history"]),

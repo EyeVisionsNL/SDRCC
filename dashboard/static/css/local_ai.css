@@ -285,3 +285,21 @@
 #tab-intelligence td[data-recovery-outcome="attention"],#tab-intelligence td[data-recovery-outcome="unconfirmed"],#tab-intelligence td[data-recovery-outcome="manual_blocked"],#tab-intelligence td[data-recovery-outcome="manual_completed"] { color:#fcd34d; font-weight:600; }
 #tab-intelligence #local-ai-inspect-answer[data-state="error"] { color:#fda4af; }
 #tab-intelligence #local-ai-inspect-answer[data-state="pending"] { color:#fcd34d; }
+
+/* Actionable technical alerts; no changes to receiver controls. */
+.ai-alert-count { cursor:pointer; }
+#tab-intelligence .ai-active-alerts { margin:0 0 12px; white-space:normal; }
+#tab-intelligence .ai-active-alerts h4 { color:#7dd3fc; margin:0 0 5px; font-size:.9rem; }
+#tab-intelligence .ai-active-alert { border:1px solid #79582c; border-left:3px solid #f59e0b; background:#192334; border-radius:7px; padding:9px 10px; margin:8px 0; }
+#tab-intelligence .ai-active-alert[data-severity="critical"] { border-color:#9f4657; border-left-color:#fb7185; }
+#tab-intelligence .ai-active-alert-head { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:5px; }
+#tab-intelligence .ai-active-alert-head span { color:#fcd34d; font-size:.72rem; font-weight:700; }
+#tab-intelligence .ai-active-alert[data-severity="critical"] .ai-active-alert-head span { color:#fda4af; }
+#tab-intelligence .ai-active-alert p { margin:5px 0; font-size:.78rem; }
+#tab-intelligence .ai-alert-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:7px; }
+#tab-intelligence .ai-alert-gauge { height:6px; background:#334155; border-radius:5px; overflow:hidden; margin-top:7px; }
+#tab-intelligence .ai-alert-gauge div { height:100%; background:#38bdf8; }
+#tab-intelligence .ai-anomaly-action-message { color:#93c5fd; margin:4px 0; }
+#tab-intelligence td[data-recovery-outcome="cleared"] { color:#86efac; }
+#tab-intelligence td[data-recovery-outcome="opened"] { color:#fcd34d; }
+#tab-intelligence td[data-recovery-outcome="acknowledged"],#tab-intelligence td[data-recovery-outcome="reset"] { color:#93c5fd; }

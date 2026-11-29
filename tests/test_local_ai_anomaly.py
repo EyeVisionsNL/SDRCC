@@ -113,6 +113,42 @@ class AnomalyTests(unittest.TestCase):
                 self.assertEqual(send.call_args.args[0]["transition"],"opened")
                 self.assertEqual(monitor.snapshot()["mqtt_result"],"Queued")
 
+    def test_rate_requires_five_and_reset_preserves_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            bad={"adsb_rate":anomaly.result("bad","Rate low")}
+            with patch.object(anomaly,"collect",return_value=bad):
+                for i in range(4):
+                    monitor.tick(lambda:True,now=100+i*60)
+                self.assertFalse(monitor.snapshot()["active"])
+                monitor.tick(lambda:True,now=340)
+                event=monitor.snapshot()["active"][0]
+                monitor.alert_action("acknowledge","adsb_rate",event["id"],now=341)
+                self.assertTrue(monitor.snapshot()["active"][0]["acknowledged_at"])
+                again=anomaly.Monitor(root)
+                self.assertTrue(again.snapshot()["active"][0]["acknowledged_at"])
+                with self.assertRaises(ValueError):
+                    monitor.alert_action("reset","adsb_rate","wrong",now=342)
+                monitor.alert_action("reset","adsb_rate",event["id"],now=342)
+                self.assertFalse(monitor.snapshot()["active"])
+                self.assertEqual(monitor.snapshot()["history"][0]["transition"],"reset")
+                for i in range(4):
+                    monitor.tick(lambda:True,now=400+i*60)
+                self.assertFalse(monitor.snapshot()["active"])
+                monitor.tick(lambda:True,now=640)
+                self.assertNotEqual(monitor.snapshot()["active"][0]["id"],event["id"])
+                self.assertEqual(memory.snapshot(root)["total"],4)
+
+    def test_recheck_does_not_advance_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            monitor=anomaly.Monitor(Path(tmp))
+            with patch.object(anomaly,"collect",return_value={"ram":anomaly.result("bad","1 GiB")}):
+                monitor.tick(lambda:True,now=100)
+                data=monitor.recheck(lambda:True,now=101)
+                self.assertEqual(data["checks"]["ram"]["consecutive"],1)
+                self.assertEqual(data["recheck"]["checks"]["ram"]["state"],"bad")
+                self.assertFalse(data["active"])
+
     def test_mqtt_separate_topic(self):
         from core import emergency_monitor
         from unittest.mock import MagicMock

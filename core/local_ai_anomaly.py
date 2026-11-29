@@ -17,6 +17,7 @@ from core import local_ai_health as health, local_ai_reception as reception, loc
 
 INTERVAL=60
 CONFIRM=3
+RATE_CONFIRM=5
 CLEAR=3
 HISTORY=40
 MAX_PENDING=80
@@ -37,8 +38,31 @@ RULES={
 }
 
 
-def result(state, detail):
-    return {"state":state,"detail":detail}
+def result(state, detail, **metrics):
+    return {"state":state,"detail":detail,**metrics}
+
+
+def confirmation_count(key):
+    return RATE_CONFIRM if key in ("ais_rate","adsb_rate") else CONFIRM
+
+
+def severity(key):
+    return "critical" if key in ("ais_service","adsb_service","usb_identity") else "warning"
+
+
+ADVICE = {
+    "ais_rate":"Compare vessel activity and reception statistics; check antenna and RF path if the decrease persists.",
+    "adsb_rate":"Compare aircraft activity and reception statistics; check antenna and RF path if the decrease persists.",
+    "ais_service":"Check AIS service logs and receiver recovery history. Use existing recovery controls only when safe.",
+    "adsb_service":"Check ADS-B service logs and receiver recovery history. Use existing recovery controls only when safe.",
+    "usb_identity":"Check receiver presence, USB connection and binding; do not change bindings during a mission.",
+    "analytics":"Check Reception Analytics sample freshness and the collector.",
+    "ram":"Check memory usage and whether other workloads are active.",
+    "disk":"Check free storage and recording retention.",
+    "temperature":"Check cooling and ventilation.",
+    "load":"Check running workloads and reception performance.",
+}
+
 
 
 def rate_window(db, service, end):
@@ -91,7 +115,7 @@ def history_checks(root, now):
                 ratio=current/baseline
                 detail=f"Current {current:.2f} msg/s; baseline {baseline:.2f} msg/s ({len(prior)} prior days); {100*(ratio-1):+.1f}%"
                 # Hysteresis: warning <=40%; clear >=60%. Between: hold.
-                checks[key]=result("bad" if ratio<=.4 else "ok" if ratio>=.6 else "hold",detail)
+                checks[key]=result("bad" if ratio<=.4 else "ok" if ratio>=.6 else "hold",detail, current=current, baseline=baseline, change_pct=round(100*(ratio-1),1), prior_days=len(prior))
     except (OSError,sqlite3.Error,ValueError,TypeError):
         return checks
     return checks
@@ -147,7 +171,7 @@ def load(root):
         raise ValueError("Invalid anomaly state")
     for event in [*state["active"].values(),*state["history"],*state["outbox"]]:
         if (not isinstance(event,dict) or event.get("rule") not in RULES
-                or event.get("transition") not in ("opened","cleared")
+                or event.get("transition") not in ("opened","cleared","acknowledged","reset")
                 or not all(isinstance(event.get(k),str) for k in ("id","title","timestamp","detail"))):
             raise ValueError("Invalid stored anomaly event")
         datetime.fromisoformat(event["timestamp"])
@@ -171,15 +195,15 @@ def save(root,state):
 
 
 def advance(state, streak, checks, now):
-    """Three consecutive bad/normal observations; unknown never clears."""
+    """Rate warnings need five bad checks; other alerts and clearing need three."""
     events=[]
     for key,title in RULES.items():
         reading=checks.get(key,result("unknown","Not observed"))
         status=reading["state"]
         old=streak.get(key,("unknown",0))
-        count=min(CONFIRM,old[1]+1) if old[0]==status else 1
+        count=min(max(confirmation_count(key),CLEAR),old[1]+1) if old[0]==status else 1
         streak[key]=(status,count)
-        if status=="bad" and count>=CONFIRM and key not in state["active"]:
+        if status=="bad" and count>=confirmation_count(key) and key not in state["active"]:
             event={"id":uuid4().hex,"rule":key,"title":title,"transition":"opened",
                    "timestamp":reception.utc(int(now)),"detail":reading["detail"]}
             state["active"][key]=event
@@ -189,12 +213,16 @@ def advance(state, streak, checks, now):
             events.append(dict(previous,transition="cleared",timestamp=reception.utc(int(now)),
                                detail=reading["detail"]))
     for event in events:
-        state["history"]=([event]+state["history"])[:HISTORY]
-        if len(state["outbox"])<MAX_PENDING:
-            state["outbox"].append(event)
-        else:
-            state["memory_overflow"]=True
+        record_transition(state,event)
     return events
+
+
+def record_transition(state,event):
+    state["history"]=([event]+state["history"])[:HISTORY]
+    if len(state["outbox"])<MAX_PENDING:
+        state["outbox"].append(event)
+    else:
+        state["memory_overflow"]=True
 
 
 def persist_memory(root,event):
@@ -205,9 +233,12 @@ def persist_memory(root,event):
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT 1 FROM entries WHERE event_key=?",(key,)).fetchone():
             return
-        memory.insert(db,(stamp,"incident",("Alert: " if event["transition"]=="opened" else "Cleared: ")+event["title"],
-                          event["detail"],"Threshold cleared; cause and lasting repair not verified." if event["transition"]=="cleared" else "",
-                          "anomaly_monitor",key))
+        labels={"opened":"Alert: ","cleared":"Cleared: ","acknowledged":"Acknowledged: ","reset":"Operator reset: "}
+        outcomes={"cleared":"Threshold cleared; cause and lasting repair not verified.",
+                  "acknowledged":"Operator reviewed the alert; condition remains open.",
+                  "reset":"Operator reset the alert; no repair or normal measurement inferred."}
+        memory.insert(db,(stamp,"incident",labels[event["transition"]]+event["title"],
+                          event["detail"],outcomes.get(event["transition"],""),"anomaly_monitor",key))
 
 
 class Monitor:
@@ -243,6 +274,47 @@ class Monitor:
             self.running=False
             return self.snapshot()
 
+    def alert_action(self,action,rule,event_id,*,now=None):
+        if action not in ("acknowledge","reset") or rule not in RULES or not isinstance(event_id,str):
+            raise ValueError("Invalid alert action.")
+        now=time.time() if now is None else now
+        with self.lock:
+            candidate=deepcopy(self.get_state())
+            previous=candidate["active"].get(rule)
+            if not previous or previous["id"]!=event_id:
+                raise ValueError("Alert has changed; refresh before retrying.")
+            if action=="acknowledge" and previous.get("acknowledged_at"):
+                return self.snapshot()
+            transition="acknowledged" if action=="acknowledge" else "reset"
+            stamp=reception.utc(int(now))
+            event=dict(previous,transition=transition,timestamp=stamp)
+            if action=="acknowledge":
+                previous["acknowledged_at"]=stamp
+            else:
+                candidate["active"].pop(rule)
+            record_transition(candidate,event)
+            save(self.root,candidate)
+            self.state=candidate
+            if action=="reset":
+                self.streak.pop(rule,None)
+                self.generation+=1
+            return self.snapshot()
+
+    def recheck(self,permitted,*,now=None):
+        # A fresh diagnostic sample is not a scheduled confirmation.
+        now=time.time() if now is None else now
+        with self.lock:
+            if not permitted() or not self.get_state()["enabled"]:
+                raise ValueError("Monitoring is paused.")
+            generation=self.generation
+        checks=collect(self.root,now)
+        with self.lock:
+            if generation!=self.generation or not permitted():
+                raise ValueError("Monitor changed; retry the recheck.")
+            data=self.snapshot()
+            data["recheck"]={"observed_utc":reception.utc(int(now)),"checks":checks}
+            return data
+
     def snapshot(self):
         with self.lock:
             try:
@@ -254,10 +326,12 @@ class Monitor:
                     "enabled":state["enabled"],"mqtt":state["mqtt"],"observed_utc":self.last,
                     "active":list(state["active"].values()),"history":state["history"][:12],
                     "checks":{key:dict(self.checks.get(key,result("unknown","Not observed")),title=title,
-                                       consecutive=self.streak.get(key,("",0))[1]) for key,title in RULES.items()},
+                                       consecutive=self.streak.get(key,("",0))[1],
+                                       confirm_required=confirmation_count(key),clear_required=CLEAR,
+                                       severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()},
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 3 consecutive minute observations to open/clear. Missing/idle data does not prove recovery. Rates compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Drop >=60%, clear when current rate reaches >=60% of baseline. Traffic, schedules and RF conditions vary. No automatic repair."}
+                    "scope":"Advisory only; 5 consecutive minute observations open reception-rate warnings, 3 open other alerts and 3 normal observations clear any alert. Operator reset is not a repair. Missing/idle data does not prove recovery. Rates compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Drop >=60%, clear when current rate reaches >=60% of baseline. Traffic, schedules and RF conditions vary. No automatic repair."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now
@@ -270,7 +344,9 @@ class Monitor:
             generation=self.generation
         checks=collect(self.root,now)
         with self.lock:
-            if generation!=self.generation or not permitted() or not self.get_state()["enabled"]:
+            if generation!=self.generation:
+                return
+            if not permitted() or not self.get_state()["enabled"]:
                 self.running=False
                 self.streak.clear()
                 return

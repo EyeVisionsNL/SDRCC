@@ -256,11 +256,75 @@
   }
   const anomalySettings=by("local-ai-anomaly-settings"), anomalyEnabled=by("local-ai-anomaly-enabled"), anomalyMqtt=by("local-ai-anomaly-mqtt"), anomalySave=by("local-ai-anomaly-save"), anomalyCount=by("local-ai-anomaly-count");
   let anomalyDirty=false;
+  let anomalyActionMessage = "";
+  let lastAnomalyRead = 0;
+  function alertButton(label, action, event, disabled=false) {
+    const button=document.createElement("button");
+    button.type="button";button.className="control-button ai-secondary";
+    button.dataset.localAiControl="";button.dataset.anomalyAction=action;
+    button.textContent=label;button.disabled=disabled;
+    button.addEventListener("click",()=>performAlertAction(action,event));
+    return button;
+  }
+  async function performAlertAction(action,event) {
+    if(pending || view!=="anomaly_detection" || snapshot?.busy) return;
+    if(action==="reset" && !confirm("Reset this alert without deleting its history? If the condition persists, the monitor will open a new alert.")) return;
+    epoch++;pending=true;render();
+    try {
+      const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id});
+      anomalyActionMessage=action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
+      renderObservation(data.evidence);
+      await updateAnomalyBadge();
+    } catch(err) {
+      anomalyActionMessage=err.message;
+      const message=inspectData.querySelector(".ai-anomaly-action-message");
+      if(message) message.textContent=anomalyActionMessage;
+      inspectStatus.textContent=err.message;
+    } finally {epoch++;pending=false;render();schedule();}
+  }
+  function activeAlerts(data) {
+    const section=document.createElement("section");section.className="ai-active-alerts";
+    const heading=document.createElement("h4");heading.textContent="Active Technical Alerts";section.append(heading);
+    const message=document.createElement("p");message.className="ai-anomaly-action-message";message.setAttribute("role","status");message.textContent=anomalyActionMessage;section.append(message);
+    section.append(alertButton("Recheck now","recheck",null,!data.enabled));
+    if (!data.active.length) {
+      const item=document.createElement("p");item.textContent=data.status==="monitoring"?"No open technical alerts in monitored checks.":"No open alerts recorded; monitoring is not active.";section.append(item);
+    }
+    const severityRank={critical:0,warning:1};
+    const ordered=[...data.active].sort((a,b)=>(severityRank[data.checks[a.rule]?.severity]??2)-(severityRank[data.checks[b.rule]?.severity]??2));
+    for(const event of ordered) {
+      const check=data.checks[event.rule]||{}, fresh=data.recheck?.checks?.[event.rule];
+      const card=document.createElement("article");card.className="ai-active-alert";card.dataset.severity=check.severity||"warning";
+      const head=document.createElement("div");head.className="ai-active-alert-head";
+      const title=document.createElement("strong");title.textContent=event.title;
+      const status=document.createElement("span");
+      const recovering=data.status==="monitoring" && check.state==="ok";
+      status.textContent=(check.severity||"warning").toUpperCase()+" · "+(recovering?"RECOVERING":check.state==="unknown"?"NOT VERIFIED":"OPEN");
+      head.append(title,status);card.append(head);
+      const line=text=>{const el=document.createElement("p");el.textContent=text;card.append(el);};
+      line("Opened: "+localHealthTime(event.timestamp)+" (local)"+(event.acknowledged_at?" · Acknowledged":""));
+      line("At opening: "+event.detail);
+      line("Latest scheduled observation: "+(check.detail||"Unavailable"));
+      if(check.current!=null && check.baseline!=null && check.baseline>0) {
+        const gauge=document.createElement("div");gauge.className="ai-alert-gauge";
+        const fill=document.createElement("div");fill.style.width=Math.max(0,Math.min(100,check.current/check.baseline*100))+"%";gauge.append(fill);card.append(gauge);
+        line("Current / historical baseline: "+check.current.toFixed(2)+" / "+check.baseline.toFixed(2)+" msg/s ("+check.change_pct+"%; "+check.prior_days+" prior days).");
+        line("Traffic and propagation vary; this is not proof of a hardware fault.");
+      }
+      line(recovering?"Recovery confirmation: "+Math.min(check.consecutive,check.clear_required||3)+"/"+(check.clear_required||3)+" normal checks. Alert closes automatically.":check.state==="unknown"?"Condition not verified; missing data cannot clear the alert.":"Waiting for "+(check.clear_required||3)+" consecutive normal checks.");
+      if(fresh)line("Manual recheck at "+localHealthTime(data.recheck.observed_utc)+": "+fresh.state+" · "+fresh.detail+" (not counted toward confirmation)");
+      line("Recommended: "+(recovering?"Allow automatic confirmation; investigate only if the warning recurs.":check.advice||"Review the observation."));
+      const actions=document.createElement("div");actions.className="ai-alert-actions";
+      actions.append(alertButton(event.acknowledged_at?"Acknowledged":"Acknowledge","acknowledge",event,!!event.acknowledged_at),alertButton("Reset alert","reset",event));
+      card.append(actions);section.append(card);
+    }
+    inspectData.append(section);
+  }
   function renderAnomaly(data) {
     if(!anomalyDirty){anomalyEnabled.checked=data.enabled;anomalyMqtt.checked=data.mqtt;}
     metric("Monitoring",data.status,data.status==="monitoring"?"ok":"unknown");
     metric("Open alerts",data.active.length,data.active.length?"attention":"ok");
-    metric("Pending checks",Object.values(data.checks).filter(c=>c.state==="bad"&&c.consecutive<3).length);
+    metric("Pending checks",Object.values(data.checks).filter(c=>c.state==="bad"&&c.consecutive<(c.confirm_required||3)).length);
     metric("Unknown checks",Object.values(data.checks).filter(c=>c.state==="unknown").length);
     metric("Memory queue",data.memory_pending);
     metric("MQTT",data.mqtt?"Enabled":"Off");
@@ -268,9 +332,10 @@
     if(data.memory_error||data.memory_overflow) note("Memory: "+(data.memory_error||"Queue capacity exceeded; some transitions were not stored."));
     if(data.mqtt) note(data.mqtt_result||"No MQTT event sent.");
     if(data.status!=="monitoring") note("Monitoring paused or not yet sampled. Open alerts are retained; no recovery inferred.");
+    activeAlerts(data);
     const active=new Set(data.active.map(a=>a.rule));
     detailTable("Current observations",["Check","Status","Streak","Observation"],Object.entries(data.checks).map(([key,c])=>[c.title,active.has(key)?"OPEN · "+c.state:c.state,c.consecutive,c.detail]));
-    detailTable("Recent transitions",["Time","Event","Check","Observation"],data.history.map(e=>[new Date(e.timestamp).toLocaleString(),e.transition,e.title,e.detail]));
+    detailTable("Recent transitions",["Time (local)","Event","Check","Observation"],data.history.map(e=>[localHealthTime(e.timestamp),e.transition,e.title,e.detail]),1);
     note(data.scope||"");
   }
   async function updateAnomalyBadge(){
@@ -279,9 +344,15 @@
       const data=await api("anomaly-status");
       anomalyCount.hidden=!data.enabled||!data.active_count;
       anomalyCount.textContent=String(data.active_count||"");
-      anomalyCount.title=data.active_count+" open technical alerts";
+      anomalyCount.title=data.active_count+" open technical alerts · click to view";
     }catch(_){anomalyCount.hidden=true;}
   }
+  if(anomalyCount) anomalyCount.addEventListener("click",()=> {
+    if(!pending) {
+      if(view!=="anomaly_detection") switchView("anomaly_detection");
+      else void inspect();
+    }
+  });
   anomalyEnabled.addEventListener("change",()=>{anomalyDirty=true;});
   anomalyMqtt.addEventListener("change",()=>{anomalyDirty=true;});
   anomalySave.addEventListener("click",async()=>{
@@ -430,7 +501,7 @@
     rfCurrent=null;
     if (!data) return;
     const lines = [];
-    inspectStatus.textContent = "Observed " + (data.kind === "station_health" ? localHealthTime(data.observed_utc) + " (local)" : data.observed_utc) + " · " + (data.status || "Read-only snapshot");
+    inspectStatus.textContent = "Observed " + (["station_health","anomaly_detection"].includes(data.kind) ? localHealthTime(data.observed_utc) + " (local)" : data.observed_utc) + " · " + (data.status || "Read-only snapshot");
     if (data.kind === "rf_optimization") { renderRF(data); return; }
     if (data.kind === "mission_advisor") { renderAdvisor(data); return; }
     if (data.kind === "daily_briefing") { renderBriefing(data); return; }
@@ -507,6 +578,7 @@
     if (view === "ask" || pending || !snapshot?.enabled || !snapshot?.installed || snapshot.busy) return;
     const kind = view;
     if (kind === "station_health") lastHealthRead = Date.now();
+    if (kind === "anomaly_detection") lastAnomalyRead = Date.now();
     const body = {kind, radius_km: Number(radius.value), mission_period: missionPeriod.value, memory_query:memoryFilter, memory_page:memoryPage, briefing_date:briefingDate.value, advisor_hours:Number(advisorHours.value), rf_id:rfId};
     if (analyze) body.question = inspectQuestion.value.trim() || defaultQuestions[kind];
     epoch++; pending = true; inspecting = true; chatting = analyze; render(); schedule();
@@ -515,7 +587,7 @@
     if (analyze) {
       inspectAnswer.dataset.state = "pending";
       inspectAnswer.textContent = "Analyzing with local AI…";
-    } else if (kind !== "station_health") {
+    } else if (kind !== "station_health" && kind !== "anomaly_detection") {
       inspectAnswer.textContent = "";
       inspectAnswer.removeAttribute("data-state");
     }
@@ -606,6 +678,10 @@
     renderMemoryControls(busy || !s?.enabled || !s?.installed);
     renderRFControls(busy || !s?.enabled || !s?.installed);
     anomalyEnabled.disabled=anomalyMqtt.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed;
+    for(const button of inspectData.querySelectorAll("[data-anomaly-action]")) {
+      if(!button.dataset.originalDisabled)button.dataset.originalDisabled=String(button.disabled);
+      button.disabled=busy || !s?.enabled || !s?.installed || button.dataset.originalDisabled==="true";
+    }
     tabs.forEach(t => { t.disabled = pending; });
     if (inspecting && chatting && s?.progress) inspectStatus.textContent = s.progress;
     toggle.textContent = s?.enabled ? "Disable Local AI" : "Enable Local AI";
@@ -657,8 +733,8 @@
     } catch (err) {
       if (requestEpoch === epoch) { status.textContent = err.message; }
     } finally { refreshing = false; schedule(); }
-    if (visible() && view === "station_health" && !pending && !snapshot?.busy &&
-        snapshot?.enabled && snapshot?.installed && Date.now() - lastHealthRead >= 60000) {
+    if (visible() && (view === "station_health" || view === "anomaly_detection") && !pending && !snapshot?.busy &&
+        snapshot?.enabled && snapshot?.installed && Date.now() - (view==="station_health"?lastHealthRead:lastAnomalyRead) >= 60000) {
       void inspect(false, true);
     }
   }
