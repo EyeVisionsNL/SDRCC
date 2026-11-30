@@ -420,6 +420,8 @@ def infer(question, evidence=None):
                     "Checks grouped under ok are normal, never warnings. Unknown means insufficient data, "
                     "hold means between thresholds, not a new warning. Bad is a threshold breach, not necessarily an open alert. "
                     "Past events are historical, not current alerts; acknowledgement remains open, reset is not proof of repair. "
+                    "Reception latest_sample is the newest minute sample, separate from the historical comparison. "
+                    "An unknown comparison does not imply missing reception. Positive rate means receiving; zero is an observed zero, null is unavailable. "
                     "Rate variations may reflect traffic, schedules or propagation, not a proven fault. "
                     "Summarize normal checks together; focus on non-normal checks and safe next steps. "
                     "Do not invent values, run commands, control receivers or make repairs."

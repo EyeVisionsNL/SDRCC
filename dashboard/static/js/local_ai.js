@@ -320,6 +320,24 @@
   let anomalyDirty=false;
   let anomalyActionMessage = "";
   let lastAnomalyRead = 0;
+  let assessmentSnapshot = null;
+  function anomalySignature(data) {
+    return JSON.stringify([data.status, (data.active || []).map(a => [a.rule,a.id,!!a.acknowledged_at]).sort(),
+      Object.entries(data.checks || {}).map(([key,c]) => [key,c.state]).sort()]);
+  }
+  function assessmentStaleness(previous, current) {
+    if (!previous || !current) return "";
+    if (anomalySignature(previous) !== anomalySignature(current)) return "Observations or alert states changed since this assessment. Analyze again for an updated assessment.";
+    const elapsed = Date.parse(current.observed_utc) - Date.parse(previous.observed_utc);
+    return elapsed >= 300000 ? "Assessment is over 5 minutes older than the current observations. Analyze again if needed." : "";
+  }
+  function updateAssessmentNotice(data) {
+    const notice=inspectAnswer.querySelector(".ai-assessment-stale");
+    if (!notice || !assessmentSnapshot) return;
+    const message=assessmentStaleness(assessmentSnapshot,data);
+    notice.textContent=message;
+    notice.hidden=!message;
+  }
   function alertButton(label, action, event, disabled=false) {
     const button=document.createElement("button");
     button.type="button";button.className="control-button ai-secondary";
@@ -383,6 +401,7 @@
     inspectData.append(section);
   }
   function renderAnomaly(data) {
+    updateAssessmentNotice(data);
     if(!anomalyDirty){anomalyEnabled.checked=data.enabled;anomalyMqtt.checked=data.mqtt;}
     metric("Monitoring",data.status,data.status==="monitoring"?"ok":"unknown");
     metric("Open alerts",data.active.length,data.active.length?"attention":"ok");
@@ -394,6 +413,23 @@
     if(data.memory_error||data.memory_overflow) note("Memory: "+(data.memory_error||"Queue capacity exceeded; some transitions were not stored."));
     if(data.mqtt) note(data.mqtt_result||"No MQTT event sent.");
     if(data.status!=="monitoring") note("Monitoring paused or not yet sampled. Open alerts are retained; no recovery inferred.");
+    const rateRows = [["AIS","ais"],["ADS-B","adsb"]].map(([label,key])=>{
+      const check=data.checks?.[key+"_rate"]||{};
+      const service=data.checks?.[key+"_service"];
+      const latest=check.latest_sample||{};
+      const rate=latest.rate;
+      const usable=data.status==="monitoring" && Number.isFinite(rate) && latest.sample_utc &&
+        Date.now()-Date.parse(latest.sample_utc)<=180000;
+      const reception=usable ? (rate>0?"Receiving":"Zero messages in sample") :
+        data.status!=="monitoring"?"Monitoring paused / unavailable": latest.state==="inactive"?"Inactive": "Unavailable";
+      return [label,service?.detail||"Unavailable",usable?rate.toFixed(2)+" msg/s":"Unavailable",reception,
+        latest.sample_utc?localHealthTime(latest.sample_utc):"—",
+        check.current==null?"—":check.current.toFixed(2)+" msg/s",
+        check.state==="unknown"?"Insufficient / unavailable: "+(check.detail||"Not observed"):(check.detail||"Not observed")];
+    });
+    detailTable("Reception · latest minute sample vs historical comparison",
+      ["Decoder","Service","Latest rate","Reception","Sample (local)","15-min mean","Historical comparison"],rateRows);
+    note("Latest collector sample, refreshed by the station once per minute; not a new decoder poll. Zero is a measured value, not missing data.");
     activeAlerts(data);
     const active=new Set(data.active.map(a=>a.rule));
     detailTable("Current observations",["Check","Status","Streak","Observation"],Object.entries(data.checks).map(([key,c])=>[c.title,active.has(key)?"OPEN · "+c.state:c.state,c.consecutive,c.detail]));
@@ -422,7 +458,7 @@
     epoch++;pending=true;render();
     try{
       const data=await api("anomaly-settings",{enabled:anomalyEnabled.checked,mqtt:anomalyMqtt.checked});
-      anomalyDirty=false;inspectAnswer.textContent="";renderObservation(data.evidence);
+      anomalyDirty=false;assessmentSnapshot=null;inspectAnswer.textContent="";renderObservation(data.evidence);
       await updateAnomalyBadge();
     }catch(err){inspectStatus.textContent=err.message;}
     finally{epoch++;pending=false;render();schedule();}
@@ -647,6 +683,7 @@
     const scroll = inspectData.scrollTop;
     inspectStatus.textContent = analyze ? "Collecting observations and analyzing..." : "Collecting observations...";
     if (analyze) {
+      assessmentSnapshot=null;
       inspectAnswer.dataset.state = "pending";
       inspectAnswer.textContent = "Analyzing with local AI…";
     } else if (kind !== "station_health" && kind !== "anomaly_detection") {
@@ -660,8 +697,14 @@
       if (analyze) {
         const answer = typeof data.answer === "string" ? data.answer.trim() : "";
         inspectAnswer.dataset.state = answer ? "complete" : "error";
-        if (answer) renderAIAnswer(inspectAnswer, answer, data);
-        else inspectAnswer.textContent = "Local AI returned no answer. Retry Analyze with AI.";
+        if (answer) {
+          renderAIAnswer(inspectAnswer, answer, data);
+          if(kind==="anomaly_detection") {
+            assessmentSnapshot=data.evidence;
+            const notice=document.createElement("div");notice.className="ai-assessment-stale";notice.hidden=true;
+            inspectAnswer.prepend(notice);
+          }
+        } else inspectAnswer.textContent = "Local AI returned no answer. Retry Analyze with AI.";
         inspectAnswer.scrollTop = 0;
       }
     } catch (err) {
@@ -696,6 +739,7 @@
     by("local-ai-mission-period-field").hidden = next !== "mission_analyst";
     by("local-ai-inspect-title").textContent = viewNames[next] || "Station Health";
     tabs.forEach(t => t.setAttribute("aria-pressed", String(t.dataset.aiView === next)));
+    assessmentSnapshot=null;
     inspectQuestion.value = ""; inspectAnswer.textContent = ""; inspectAnswer.removeAttribute("data-state"); renderObservation(null);
     inspectStatus.textContent = "Read-only observations.";
     if (next !== "ask") inspect();

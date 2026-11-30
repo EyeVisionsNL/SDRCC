@@ -93,12 +93,19 @@ def model_evidence(data):
             "monitor_status": data.get("status"), "reason": data.get("reason"),
             "open_alert_count": None if data.get("status") == "unavailable" else len(episodes), "open_alerts": episodes,
             "checks_by_state": groups, "recent_past_events": history,
-            "history_excerpt_count": len(history)}
+            "history_excerpt_count": len(history),
+            "reception": {name: {"latest_sample": checks.get(name+"_rate", {}).get("latest_sample"),
+                                  "comparison_state": checks.get(name+"_rate", {}).get("state", "unknown"),
+                                  "comparison_reason": checks.get(name+"_rate", {}).get("detail"),
+                                  "prior_days": checks.get(name+"_rate", {}).get("prior_days")}
+                          for name in ("ais", "adsb")}}
 
 
-def rate_window(db, service, end):
-    # Fixed column names only. All fifteen minutes must represent a mostly
-    # continuous active decoder; no legacy AIS or synthetic zero values.
+def window_stats(db, service, end):
+    # Fixed column names; only active, numeric samples count. Do not mix
+    # receiver switches with continuous reception when evaluating alarms.
+    if service not in ("ais", "adsb"):
+        raise ValueError("Unknown reception service")
     on=service+"_on"
     rate=service+"_rate"
     extra=" AND typeof(ais_fresh) IN ('integer','real') AND ais_fresh>=0" if service=="ais" else ""
@@ -107,7 +114,39 @@ def rate_window(db, service, end):
         f"COUNT(CASE WHEN {on}=1 AND typeof({rate}) IN ('integer','real') AND {rate} BETWEEN 0 AND 1e12{extra} THEN 1 END), "
         f"AVG(CASE WHEN {on}=1 AND typeof({rate}) IN ('integer','real') AND {rate} BETWEEN 0 AND 1e12{extra} THEN {rate} END) "
         "FROM samples WHERE ts>? AND ts<=?",(end-900,end)).fetchone()
-    return avg if 10<=count<=20 and active==count and n>=10 and n>=count*.8 else None
+    active=active or 0
+    eligible=10<=count<=20 and active==count and n>=10 and n>=count*.8
+    return {"count":count,"active":active,"valid":n,"mean":avg if eligible else None}
+
+
+def rate_window(db, service, end):
+    return window_stats(db,service,end)["mean"]
+
+
+def latest_rate(db, service, now):
+    """Newest collector sample, not a second poll of decoder counters."""
+    if service not in ("ais", "adsb"):
+        raise ValueError("Unknown reception service")
+    on=service+"_on"
+    rate=service+"_rate"
+    extra=" AND typeof(ais_fresh) IN ('integer','real') AND ais_fresh>=0" if service=="ais" else ""
+    row=db.execute(
+        f"SELECT ts, {on}, CASE WHEN {on}=1 AND typeof({rate}) IN ('integer','real') "
+        f"AND {rate} BETWEEN 0 AND 1e12{extra} THEN {rate} END "
+        "FROM samples WHERE ts<=? ORDER BY ts DESC LIMIT 1",(now,)).fetchone()
+    if row is None:
+        return {"rate":None,"state":"unavailable","reason":"No reception sample"}
+    stamp,active,value=row
+    age=max(0,int(now-stamp))
+    sample={"rate":None,"sample_utc":reception.utc(stamp),"age_seconds":age}
+    if age>180:
+        return dict(sample,state="stale",reason="Latest reception sample older than 180 seconds")
+    if active!=1:
+        return dict(sample,state="inactive" if active==0 else "unavailable",reason="Decoder not active in latest sample" if active==0 else "Decoder activity unavailable")
+    if value is None:
+        return dict(sample,state="unavailable",reason="Latest active sample has no valid message rate")
+    return dict(sample,state="receiving" if value>0 else "zero",rate=round(value,2),
+                reason="Latest active reception sample")
 
 
 def history_checks(root, now):
@@ -126,27 +165,43 @@ def history_checks(root, now):
                 return checks
             age=now-newest
             checks["analytics"]=result("bad" if age>180 else "ok",f"Latest sample age: {int(age)} s")
-            if age>180:
-                return checks
             cols={r[1] for r in db.execute("PRAGMA table_info(samples)")}
             for service in ("ais","adsb"):
                 key=service+"_rate"
                 required={service+"_on",key}|({"ais_fresh"} if service=="ais" else set())
                 if not required<=cols:
+                    checks[key]=result("unknown","Reception sample columns unavailable")
                     continue
-                current=rate_window(db,service,now)
+                sample=latest_rate(db,service,now)
+                if age>180:
+                    checks[key]=result("unknown","Reception history is stale",latest_sample=sample)
+                    continue
+                window=window_stats(db,service,now)
+                current=window["mean"]
                 prior=[v for d in range(1,8) if (v:=rate_window(db,service,now-d*86400)) is not None]
+                meta={"latest_sample":sample,"current":current,"prior_days":len(prior),
+                      "window_samples":window["count"],"active_samples":window["active"],"valid_samples":window["valid"]}
                 if current is None or len(prior)<3:
-                    checks[key]=result("unknown","Need 10 valid active samples in current 15 min and at least 3 comparable prior days")
+                    reasons=[]
+                    if current is None:
+                        if not 10<=window["count"]<=20:
+                            reasons.append(f"Current window: {window['count']} samples (need 10-20)")
+                        if window["active"]!=window["count"]:
+                            reasons.append(f"Decoder not continuously active ({window['active']}/{window['count']} active)")
+                        if window["valid"]<10 or window["valid"]<window["count"]*.8:
+                            reasons.append(f"Only {window['valid']} valid rate samples (need >=10 and >=80%)")
+                    if len(prior)<3:
+                        reasons.append(f"Comparable prior days: {len(prior)}/3 required")
+                    checks[key]=result("unknown","; ".join(reasons),**meta)
                     continue
                 baseline=statistics.median(prior)
                 if baseline<1:
-                    checks[key]=result("unknown","Baseline below 1 message/sec")
+                    checks[key]=result("unknown","Baseline below 1 message/sec",baseline=baseline,**meta)
                     continue
                 ratio=current/baseline
-                detail=f"Current {current:.2f} msg/s; baseline {baseline:.2f} msg/s ({len(prior)} prior days); {100*(ratio-1):+.1f}%"
-                # Hysteresis: warning <=40%; clear >=60%. Between: hold.
-                checks[key]=result("bad" if ratio<=.4 else "ok" if ratio>=.6 else "hold",detail, current=current, baseline=baseline, change_pct=round(100*(ratio-1),1), prior_days=len(prior))
+                detail=f"15-min mean {current:.2f} msg/s; baseline {baseline:.2f} msg/s ({len(prior)} prior days); {100*(ratio-1):+.1f}%"
+                # Hysteresis remains unchanged: warning <=40%; clear >=60%.
+                checks[key]=result("bad" if ratio<=.4 else "ok" if ratio>=.6 else "hold",detail,baseline=baseline,change_pct=round(100*(ratio-1),1),**meta)
     except (OSError,sqlite3.Error,ValueError,TypeError):
         return checks
     return checks
@@ -162,7 +217,9 @@ def collect(root, now):
                                       "ok" if service["state"]=="active" and service["status"]=="ok" else "unknown",
                                       "Recovery budget exhausted" if exhausted else "Service: "+service["state"]+"; idle may be intentional")
         if service["state"]!="active":
-            checks[key+"_rate"]=result("unknown","Service not active; reception comparison paused")
+            checks[key+"_rate"]=result("unknown","Service not active; reception comparison paused",
+                                       latest_sample={"rate":None,"state":"inactive" if service["state"]=="inactive" else "unavailable",
+                                                      "reason":"Decoder is not currently verified active"})
     usb=health.usb_observation()
     checks["usb_identity"]=result({"attention":"bad","ok":"ok"}.get(usb["status"],"unknown"),"Kernel USB identity: "+usb["status"])
     resources=health.resources(root)

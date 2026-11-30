@@ -313,3 +313,6 @@
 #tab-intelligence .ai-verified-summary { color:#bae6fd; background:#112438; border:1px solid #36536c; border-radius:6px; padding:7px 9px; margin-bottom:8px; white-space:normal; }
 #tab-intelligence .ai-assessment-note { color:#94a3b8; font-size:.72rem; margin-bottom:9px; white-space:normal; }
 #tab-intelligence .ai-answer-limit { color:#fcd34d; border-top:1px solid #79582c; padding-top:7px; margin-top:8px; white-space:normal; }
+
+#tab-intelligence .ai-assessment-stale { color:#fcd34d; background:#28253a; border:1px solid #79582c; border-radius:6px; padding:7px 9px; margin-bottom:8px; white-space:normal; }
+#tab-intelligence .ai-assessment-stale[hidden] { display:none !important; }

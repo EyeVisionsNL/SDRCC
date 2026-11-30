@@ -51,6 +51,34 @@ class AnomalyTests(unittest.TestCase):
             self.assertEqual(anomaly.history_checks(root,now)["ais_rate"]["state"],"unknown")
             self.assertEqual(anomaly.history_checks(root,now+600)["analytics"]["state"],"bad")
 
+    def test_latest_rate_independent_of_comparison(self):
+        now=1770000000
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); path=root/anomaly.reception.SOURCE; path.parent.mkdir(parents=True)
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE samples(ts INTEGER PRIMARY KEY,ais_on INTEGER,ais_fresh INTEGER,ais_rate REAL,adsb_on INTEGER,adsb_rate REAL)")
+                db.executemany("INSERT INTO samples VALUES(?,?,?,?,?,?)",
+                               [(now-i*60,1,50,12,1,4.95 if i==0 else 8) for i in range(15)])
+                db.execute("UPDATE samples SET adsb_on=0 WHERE ts=?",(now-60,))
+            checks=anomaly.history_checks(root,now)
+            row=checks["adsb_rate"]
+            self.assertEqual(row["state"],"unknown")
+            self.assertEqual(row["latest_sample"]["rate"],4.95)
+            self.assertEqual(row["latest_sample"]["state"],"receiving")
+            self.assertIn("14/15 active",row["detail"])
+            self.assertIn("0/3 required",row["detail"])
+            compact=anomaly.model_evidence({"checks":checks,"status":"monitoring"})
+            self.assertEqual(compact["reception"]["adsb"]["latest_sample"]["rate"],4.95)
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE samples SET adsb_rate=0 WHERE ts=?",(now,))
+            row=anomaly.history_checks(root,now)["adsb_rate"]
+            self.assertEqual(row["latest_sample"]["rate"],0)
+            self.assertEqual(row["latest_sample"]["state"],"zero")
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE samples SET adsb_rate=NULL WHERE ts=?",(now,))
+            self.assertIsNone(anomaly.history_checks(root,now)["adsb_rate"]["latest_sample"]["rate"])
+            self.assertEqual(anomaly.history_checks(root,now+181)["adsb_rate"]["latest_sample"]["state"],"stale")
+
     def test_episode_confirmation_unknown_hysteresis_clear(self):
         state=anomaly.defaults()
         streak={}
