@@ -65,6 +65,37 @@ ADVICE = {
 
 
 
+def model_evidence(data):
+    """Bound model input; only actual open episodes carry alert severity."""
+    checks = data.get("checks", {})
+    active = data.get("active", [])
+    groups = {key: [] for key in ("ok", "unknown", "hold", "bad")}
+    for rule, row in checks.items():
+        state = row.get("state", "unknown")
+        item = {"check": row.get("title", RULES.get(rule, rule)), "observation": row.get("detail")}
+        if state == "bad":
+            item["consecutive"] = row.get("consecutive")
+            item["confirm_required"] = row.get("confirm_required")
+        groups.get(state, groups["unknown"]).append(item)
+    episodes = [
+        {"check": row.get("title", RULES.get(row.get("rule"), row.get("rule"))),
+         "current_state": checks.get(row.get("rule"), {}).get("state", "unknown"),
+         "severity": severity(row.get("rule")), "opened_utc": row.get("timestamp"),
+         "acknowledged": bool(row.get("acknowledged_at"))}
+        for row in active
+    ]
+    history = [
+        {"check": row.get("title", RULES.get(row.get("rule"), row.get("rule"))),
+         "event": row.get("transition"), "utc": row.get("timestamp")}
+        for row in data.get("history", [])[:4]
+    ]
+    return {"kind": "anomaly_detection", "observed_utc": data.get("observed_utc"),
+            "monitor_status": data.get("status"), "reason": data.get("reason"),
+            "open_alert_count": None if data.get("status") == "unavailable" else len(episodes), "open_alerts": episodes,
+            "checks_by_state": groups, "recent_past_events": history,
+            "history_excerpt_count": len(history)}
+
+
 def rate_window(db, service, end):
     # Fixed column names only. All fifteen minutes must represent a mostly
     # continuous active decoder; no legacy AIS or synthetic zero values.

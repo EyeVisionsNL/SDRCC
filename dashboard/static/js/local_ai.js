@@ -10,6 +10,68 @@
   const page = by("tab-intelligence");
   const period = by("local-ai-period"), evidence = by("local-ai-evidence");
   const evidenceText = by("local-ai-evidence-text");
+  // Small Markdown subset; model output is never interpreted as HTML or URLs.
+  function renderAIAnswer(target, value, meta = {}) {
+    target.textContent = "";
+    const inline = (node, text) => {
+      const pattern = /(\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+      let pos = 0;
+      for (const match of text.matchAll(pattern)) {
+        node.append(document.createTextNode(text.slice(pos, match.index)));
+        const strong = match[0].startsWith("**");
+        const tag = document.createElement(strong ? "strong" : "em");
+        tag.textContent = match[0].slice(strong ? 2 : 1, strong ? -2 : -1);
+        node.append(tag);
+        pos = match.index + match[0].length;
+      }
+      node.append(document.createTextNode(text.slice(pos)));
+    };
+    const add = (tag, text, parent = target) => {
+      const node = document.createElement(tag);
+      inline(node, text);
+      parent.append(node);
+      return node;
+    };
+    const evidence = meta.evidence;
+    if (evidence?.kind === "anomaly_detection") {
+      const checks = Object.values(evidence.checks || {});
+      const summary = add("div", evidence.status === "unavailable"
+        ? "Verified snapshot unavailable"
+        : "Verified snapshot · " + (evidence.active || []).length + " open alerts · " +
+          checks.filter(c => c.state === "unknown").length + " unknown checks · " +
+          checks.filter(c => c.state === "hold").length + " between thresholds · " +
+          checks.filter(c => c.state === "bad").length + " threshold breaches · " + evidence.status);
+      summary.className = "ai-verified-summary";
+    }
+    if (evidence?.observed_utc) {
+      const stamp = new Date(evidence.observed_utc);
+      const note = add("div", "Assessment snapshot: " + (Number.isNaN(stamp.getTime()) ? evidence.observed_utc : stamp.toLocaleString()) +
+        " · Live observations may change.");
+      note.className = "ai-assessment-note";
+    }
+    let list = null;
+    for (const raw of String(value || "").split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line) { list = null; continue; }
+      const bullet = line.match(/^([-*+]|\d+\.)\s+(.+)$/);
+      if (bullet) {
+        const tag = /^\d/.test(bullet[1]) ? "ol" : "ul";
+        if (!list || list.tagName.toLowerCase() !== tag) {
+          list = document.createElement(tag);
+          target.append(list);
+        }
+        add("li", bullet[2], list);
+      } else {
+        list = null;
+        const heading = line.match(/^#{1,6}\s+(.+)$/);
+        add(heading ? "h4" : "p", heading ? heading[1] : line);
+      }
+    }
+    if (meta.truncated) {
+      const note = add("div", "Answer limit reached. This assessment is incomplete; ask a shorter question or increase Answer length in AI Settings.");
+      note.className = "ai-answer-limit";
+    }
+  }
   function showEvidence(data) {
     evidence.hidden = !data;
     evidence.open = false;
@@ -598,7 +660,8 @@
       if (analyze) {
         const answer = typeof data.answer === "string" ? data.answer.trim() : "";
         inspectAnswer.dataset.state = answer ? "complete" : "error";
-        inspectAnswer.textContent = answer || "Local AI returned no answer. Retry Analyze with AI.";
+        if (answer) renderAIAnswer(inspectAnswer, answer, data);
+        else inspectAnswer.textContent = "Local AI returned no answer. Retry Analyze with AI.";
         inspectAnswer.scrollTop = 0;
       }
     } catch (err) {
@@ -763,7 +826,7 @@
     epoch++; pending = true; chatting = true; answer.textContent = ""; showEvidence(null); render(); schedule();
     try {
       const data = await api("chat", {question: q, reception_period: period.value});
-      answer.textContent = data.answer;
+      renderAIAnswer(answer, data.answer, data);
       answer.scrollTop = 0;
       showEvidence(data.evidence || (data.source ? {kind:"application_knowledge", entries:[data.source + " · direct answer (no model inference)"]} : null));
     }

@@ -303,3 +303,13 @@
 #tab-intelligence td[data-recovery-outcome="cleared"] { color:#86efac; }
 #tab-intelligence td[data-recovery-outcome="opened"] { color:#fcd34d; }
 #tab-intelligence td[data-recovery-outcome="acknowledged"],#tab-intelligence td[data-recovery-outcome="reset"] { color:#93c5fd; }
+
+/* Readable model output; verified snapshot is distinct from generated text. */
+#tab-intelligence :is(#local-ai-answer,#local-ai-inspect-answer) :is(p,ul,ol,h4) { margin:0 0 8px; white-space:normal; }
+#tab-intelligence :is(#local-ai-answer,#local-ai-inspect-answer) :is(ul,ol) { padding-left:1.35rem; }
+#tab-intelligence :is(#local-ai-answer,#local-ai-inspect-answer) li { margin:0 0 4px; }
+#tab-intelligence :is(#local-ai-answer,#local-ai-inspect-answer) h4 { color:#7dd3fc; font-size:.88rem; }
+#tab-intelligence :is(#local-ai-answer,#local-ai-inspect-answer) strong { color:#dbeafe; font-weight:650; }
+#tab-intelligence .ai-verified-summary { color:#bae6fd; background:#112438; border:1px solid #36536c; border-radius:6px; padding:7px 9px; margin-bottom:8px; white-space:normal; }
+#tab-intelligence .ai-assessment-note { color:#94a3b8; font-size:.72rem; margin-bottom:9px; white-space:normal; }
+#tab-intelligence .ai-answer-limit { color:#fcd34d; border-top:1px solid #79582c; padding-top:7px; margin-top:8px; white-space:normal; }

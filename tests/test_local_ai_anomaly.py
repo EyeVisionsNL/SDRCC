@@ -9,6 +9,28 @@ from core import local_ai_anomaly as anomaly, local_ai_memory as memory
 
 
 class AnomalyTests(unittest.TestCase):
+    def test_compact_evidence_distinguishes_alerts_and_checks(self):
+        data = {"status": "monitoring", "active": [],
+                "checks": {"ais_rate": {"state": "ok", "detail": "+16.3%", "severity": "warning"},
+                           "adsb_rate": {"state": "unknown", "detail": "Insufficient samples", "severity": "warning"},
+                           "temperature": {"state": "hold", "detail": "80 C", "severity": "warning"},
+                           "ram": {"state": "bad", "detail": "1 GiB", "consecutive": 1, "confirm_required": 3}},
+                "history": [{"rule": "adsb_rate", "transition": "cleared", "detail": "old"}] * 12}
+        compact = anomaly.model_evidence(data)
+        self.assertEqual(compact["open_alert_count"], 0)
+        self.assertEqual(compact["checks_by_state"]["ok"][0]["observation"], "+16.3%")
+        self.assertNotIn("severity", compact["checks_by_state"]["ok"][0])
+        self.assertEqual(compact["checks_by_state"]["hold"][0]["observation"], "80 C")
+        self.assertEqual(len(compact["recent_past_events"]), 4)
+        self.assertEqual(len(data["history"]), 12)
+        data["active"] = [{"rule": "ram", "timestamp": "2026-11-30T12:00:00+00:00", "acknowledged_at": "2026-11-30T12:01:00+00:00"}]
+        compact = anomaly.model_evidence(data)
+        self.assertEqual(compact["open_alert_count"], 1)
+        self.assertEqual(compact["open_alerts"][0]["severity"], "warning")
+        self.assertEqual(compact["open_alerts"][0]["current_state"], "bad")
+        self.assertTrue(compact["open_alerts"][0]["acknowledged"])
+        self.assertIsNone(anomaly.model_evidence({"status": "unavailable"})["open_alert_count"])
+
     def test_history_comparison_and_active_coverage(self):
         now=1770000000
         with tempfile.TemporaryDirectory() as tmp:

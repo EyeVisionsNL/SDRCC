@@ -169,6 +169,19 @@ class LocalAI(unittest.TestCase):
         proc.terminate.assert_called_once()
         self.assertEqual(ai._progress, "")
 
+    def test_truncated_answer_is_flagged(self):
+        from unittest.mock import MagicMock
+        proc = MagicMock()
+        proc.poll.return_value = None
+        def request(port, key, path, payload=None, timeout=2):
+            if path == "/health":
+                return {}
+            return {"choices": [{"message": {"content": "Partial answer"}, "finish_reason": "length"}]}
+        with patch.object(ai, "enabled", return_value=True), patch.object(ai, "installed", return_value=True), patch.object(ai, "preflight"), patch.object(ai, "binary", return_value=self.assets/"llama-server"), patch.object(ai.subprocess, "Popen", return_value=proc), patch.object(ai, "local_request", side_effect=request):
+            result = self.client.post("/api/local-ai/chat", json={"question": "OK"})
+            self.assertEqual(result.get_json(), {"answer": "Partial answer", "truncated": True})
+            self.assertTrue(ai._last_inference["truncated"])
+
     def test_inference_reports_cpu_signal_and_timeout(self):
         import signal
         from unittest.mock import MagicMock
@@ -333,7 +346,7 @@ class LocalAI(unittest.TestCase):
             infer.assert_not_called()
             response=self.client.post("/api/local-ai/inspect",json={"kind":"anomaly_detection","question":"check"})
             self.assertEqual(response.get_json()["answer"],"assessment")
-            infer.assert_called_once_with("check",evidence=evidence)
+            infer.assert_called_once_with("check",evidence=local_ai_anomaly.model_evidence(evidence))
             monitor.configure.assert_not_called()
             self.assertEqual(self.client.post("/api/local-ai/anomaly-settings",json={"enabled":"yes","mqtt":False}).status_code,400)
             self.assertEqual(self.client.post("/api/local-ai/anomaly-settings",json={"enabled":True,"mqtt":True},headers={"Origin":"https://foreign.example"}).status_code,403)
