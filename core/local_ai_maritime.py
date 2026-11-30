@@ -2,6 +2,7 @@
 from collections import Counter
 from contextlib import closing
 import math
+import re
 import sqlite3
 import time
 
@@ -11,6 +12,37 @@ RADII = (10, 25, 50, 100)
 MAX_INPUT = 10000
 MAX_EXAMPLES = 12
 MAX_AGE = 300
+
+# Explicit historical questions retain the existing reception-history route.
+MARITIME_WORDS = re.compile(r"\b(?:ais|ships?|vessels?|schepen|schip|scheepvaart|vaartuig\w*|sleepboten|sleepboot|tugs?|tankers?|cargo|containerschepen|binnenvaart|ferries|veerboten|maritime|maritiem\w*)\b", re.I)
+LIVE_WORDS = re.compile(r"\b(?:nu|momenteel|actueel|actuele|live|current(?:ly)?|now|at present|op dit moment|op dit ogenblik|welke|which|actief|active)\b", re.I)
+HISTORY_WORDS = re.compile(r"\b(?:gisteren|eergisteren|yesterday|histor\w*|afgelopen|laatste|vorige|last|past|previous|since|sinds|vandaag|today|week|maand|month|dagen|days|uren|hours|24h|7d|30d|vergelijk\w*|compare)\b", re.I)
+AVIATION_WORDS = re.compile(r"\b(?:ads[- ]?b|vliegtuig\w*|vliegtuigen|aircraft|airplanes?)\b", re.I)
+PROFILE_WORDS = {
+    "tug": r"\b(?:tugs?|sleepboot|sleepboten)\b",
+    "tanker": r"\b(?:tankers?|olietanker\w*)\b",
+    "cargo": r"\b(?:cargo|vrachtschepen|vrachtschip|containerschepen|container ship\w*)\b",
+}
+
+
+def is_live_question(question):
+    return bool(MARITIME_WORDS.search(question) and LIVE_WORDS.search(question)
+                and not HISTORY_WORDS.search(question) and not AVIATION_WORDS.search(question))
+
+
+def _question_matches(vessel, question):
+    if not question:
+        return False
+    profile = vessel.get("render_profile") or ""
+    if profile in PROFILE_WORDS and re.search(PROFILE_WORDS[profile], question, re.I):
+        return True
+    for field in ("name", "destination"):
+        value = str(vessel.get(field) or "").strip()
+        if len(value) >= 3 and not value.isdecimal() and re.search(
+            r"(?<!\w)" + re.escape(value) + r"(?!\w)", question, re.I
+        ):
+            return True
+    return False
 
 
 def distance_km(lat, lon, lat2, lon2):
@@ -55,7 +87,7 @@ def atis_history(root, now):
         return dict(base,status="unavailable")
 
 
-def summarize(payload, home, radius):
+def summarize(payload, home, radius, *, question=None):
     """Only fresh, validated, positioned MMSIs; map's existing profile logic."""
     from core import traffic_map, receiver_monitor
     rows = receiver_monitor._extract_list(payload, ("ships","vessels","targets","data"))
@@ -97,16 +129,26 @@ def summarize(payload, home, radius):
     # Bounded, ordinary AIS vessel examples. No raw positions, destinations or
     # identifiers for emergency/law-enforcement vessels are sent to the model.
     ordinary=[(d,v) for d,v in local if not any(t in str(v.get("render_profile","")).lower() for t in ("police","rescue","sar","military","knrm","coastguard","port_authority","oil_response"))]
+    matched = [(d,v) for d,v in ordinary if _question_matches(v, question)]
+    chosen = matched if matched else ordinary
     examples=[{"name":str(v["name"])[:60],"profile":v.get("render_profile"),"distance_km":round(d,1),
-               "speed_knots":v.get("speed_knots"),"age_seconds":v.get("age_seconds")} for d,v in ordinary[:MAX_EXAMPLES]]
-    return {"status":"ok","validated_targets":len(local),"moving":moving,
-            "stationary_or_slow":len(local)-moving-speed_unknown,"speed_unknown":speed_unknown,
-            "by_profile":dict(sorted(counts.items())), "nearest_examples":examples,
-            "examples_limited":len(ordinary)>MAX_EXAMPLES,
-            "source_rows":len(rows),"freshness_seconds":MAX_AGE}
+               "speed_knots":v.get("speed_knots"),"age_seconds":v.get("age_seconds")} for d,v in chosen[:MAX_EXAMPLES]]
+    result = {"status":"ok","validated_targets":len(local),"moving":moving,
+              "stationary_or_slow":len(local)-moving-speed_unknown,"speed_unknown":speed_unknown,
+              "by_profile":dict(sorted(counts.items())), "nearest_examples":examples,
+              "examples_limited":len(chosen)>MAX_EXAMPLES,
+              "source_rows":len(rows),"freshness_seconds":MAX_AGE}
+    if question is not None:
+        for example, (_, vessel) in zip(examples, chosen):
+            example["reported_destination"] = str(vessel.get("destination") or "")[:60] or None
+            example["reported_navigation_status"] = str(vessel.get("nav_status") or "")[:40] or None
+        result["vessel_examples"] = result.pop("nearest_examples")
+        result["example_selection"] = "question_text_matches" if matched else "nearest_ordinary_vessels"
+        result["text_match_count"] = len(matched)
+    return result
 
 
-def snapshot(root, radius, *, now=None):
+def snapshot(root, radius, *, now=None, question=None):
     if isinstance(radius,bool) or radius not in RADII:
         raise ValueError("Unsupported maritime radius")
     now=time.time() if now is None else now
@@ -116,8 +158,15 @@ def snapshot(root, radius, *, now=None):
         ais={"status":"inactive" if state["state"]=="inactive" else "unavailable"}
     else:
         data,_=receiver_monitor._read_ais_ships()
-        ais=summarize(data,config.get_home_position(),radius)
+        ais=summarize(data,config.get_home_position(),radius,question=question)
     return {"kind":"maritime","observed_utc":local_ai_reception.utc(int(now)),
             "radius_km":radius,"source":"Local AIS-Catcher ships.json",
             "scope":"Current received AIS reports only; not all traffic. ATIS is station-wide last 24h.",
             "ais":ais,"atis":atis_history(root,now)}
+
+
+def chat_snapshot(root, question):
+    """Read the current feed on demand; no changes to the station or database."""
+    data = snapshot(root, 25, question=question)
+    data["kind"] = "maritime_chat"
+    return data

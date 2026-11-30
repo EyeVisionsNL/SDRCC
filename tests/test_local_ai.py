@@ -230,6 +230,28 @@ class LocalAI(unittest.TestCase):
         self.assertEqual(self.client.post("/api/local-ai/chat", json={"question":"AIS","reception_period":"SELECT"}).status_code,400)
         self.assertFalse(ai.LOCK.locked())
 
+    def test_live_ais_chat_source_and_history_override(self):
+        from core import local_ai_maritime, local_ai_reception
+        live = {"kind": "maritime_chat", "radius_km": 25, "ais": {"status": "ok"}}
+        historical = {"period": "7d"}
+        with patch.object(ai, "enabled", return_value=True), patch.object(ai, "installed", return_value=True), patch.object(ai, "infer", return_value="answer") as infer, patch.object(local_ai_maritime, "chat_snapshot", return_value=live) as observe, patch.object(local_ai_reception, "read_evidence", return_value=historical) as read:
+            question = "Welke sleepboten zijn nu actief?"
+            result = self.client.post("/api/local-ai/chat", json={"question": question})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.get_json()["evidence"], live)
+            observe.assert_called_once_with(ai.ROOT, question)
+            infer.assert_called_once_with(question, evidence=live)
+            read.assert_not_called()
+            result = self.client.post("/api/local-ai/chat", json={"question": question, "reception_period": "7d"})
+            self.assertEqual(result.get_json()["evidence"], historical)
+            read.assert_called_once_with(ai.ROOT, "7d")
+            result = self.client.post("/api/local-ai/chat", json={"question": "AIS overzicht", "reception_period": "live_ais"})
+            self.assertEqual(result.get_json()["evidence"], live)
+            self.assertEqual(observe.call_count, 2)
+            result = self.client.post("/api/local-ai/chat", json={"question": question, "reception_period": "none"})
+            self.assertNotIn("evidence", result.get_json())
+            self.assertEqual(observe.call_count, 2)
+
     def test_application_help_direct_and_observational_routing(self):
         from core import local_ai_reception
         with patch.object(ai, "enabled", return_value=True), patch.object(ai, "installed", return_value=True), patch.object(ai, "infer", return_value="analysis") as infer, patch.object(local_ai_reception, "read_evidence", return_value={"period":"7d"}) as read:
