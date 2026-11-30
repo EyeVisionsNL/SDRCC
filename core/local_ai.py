@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import platform
 import secrets
+import signal
 import shutil
 import socket
 import sqlite3
@@ -37,9 +38,15 @@ ARCHIVES = {
 }
 GIB = 1024 ** 3
 MEMORY_LIMIT = 7 * GIB
+# RLIMIT_CPU counts aggregate CPU seconds across inference threads, not wall time.
+# Allow a full 300 s request on up to four CPU threads; retain a hard safety cap.
+INFERENCE_TIMEOUT = 300
+CPU_SOFT_LIMIT = 1200
+CPU_HARD_LIMIT = 1300
 LOCK = threading.Lock()
 _progress = ""
 _error = ""
+_last_inference = None
 _transfer = None
 _cancel = threading.Event()
 _installing = False
@@ -306,7 +313,7 @@ def local_request(port, key, path, payload=None, timeout=2):
 
 
 def infer(question, evidence=None):
-    global _progress
+    global _progress, _last_inference
     if not enabled() or not installed():
         raise RuntimeError("Install and enable Local AI first.")
     preflight()
@@ -318,7 +325,7 @@ def infer(question, evidence=None):
         port = sock.getsockname()[1]
     key = secrets.token_hex(32)
     limit = config["address_space_gib"] * GIB
-    cmd = ["nice", "-n", "15", "prlimit", f"--as={limit}", "--cpu=180:190", "--",
+    cmd = ["nice", "-n", "15", "prlimit", f"--as={limit}", f"--cpu={CPU_SOFT_LIMIT}:{CPU_HARD_LIMIT}", "--",
            str(server), "--model", str(AI_DIR / MODEL), "--host", "127.0.0.1",
            "--port", str(port), "--api-key", key, "--threads", threads,
            "--threads-batch", threads, "--ctx-size", "4096", "--parallel", "1",
@@ -326,6 +333,7 @@ def infer(question, evidence=None):
            "--reasoning", "off"]
     env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LD_LIBRARY_PATH": str(server.parent)}
     _progress = "Loading model..."
+    started = time.monotonic()
     # Inherit stderr so the service journal records native llama.cpp diagnostics.
     # Do not log command arguments (they include the ephemeral API key).
     process = subprocess.Popen(cmd, cwd=server.parent, env=env,
@@ -454,11 +462,40 @@ def infer(question, evidence=None):
                 {"role": "user", "content": question},
             ],
             "max_tokens": config["max_tokens"], "temperature": 0.6, "stream": False,
-        }, timeout=100)
+        }, timeout=INFERENCE_TIMEOUT)
         content = result["choices"][0]["message"].get("content")
         if not isinstance(content, str) or not content.strip():
             raise RuntimeError("Local AI returned an empty answer. Try a shorter question or increase Answer length in AI Settings.")
+        elapsed = round(time.monotonic() - started, 1)
+        _last_inference = {"state": "ok", "elapsed_seconds": elapsed, "error": None, "exit_code": None}
+        log.info("Local AI inference completed in %.1f s", elapsed)
         return content
+    except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException) as exc:
+        code = process.poll()
+        # A closed connection may reach the client just before the child is reaped.
+        if code is None and isinstance(exc, http.client.RemoteDisconnected):
+            try:
+                code = process.wait(timeout=0.25)
+            except subprocess.TimeoutExpired:
+                pass
+        elapsed = round(time.monotonic() - started, 1)
+        if isinstance(exc, TimeoutError):
+            detail = f"Local AI request timed out after {elapsed:g} s (HTTP timeout {INFERENCE_TIMEOUT} s)."
+        elif isinstance(code, int) and code < 0:
+            try:
+                name = signal.Signals(-code).name
+            except ValueError:
+                name = str(-code)
+            detail = f"Local AI engine exited with {name} ({code}) after {elapsed:g} s."
+            if code == -signal.SIGXCPU:
+                detail += " Aggregate CPU time limit reached."
+        elif code is not None:
+            detail = f"Local AI engine exited with code {code} after {elapsed:g} s."
+        else:
+            detail = f"Local AI inference failed after {elapsed:g} s: {type(exc).__name__}."
+        _last_inference = {"state": "error", "elapsed_seconds": elapsed, "error": detail, "exit_code": code}
+        log.warning("%s", detail)
+        raise RuntimeError(detail) from exc
     finally:
         if process.poll() is None:
             process.terminate()
@@ -476,8 +513,16 @@ def status():
     if transfer is not None:
         last = transfer.pop("last_data", None)
         transfer["seconds_since_data"] = round(max(0, time.monotonic() - last), 1) if last is not None else None
+    active = enabled()
+    present = installed()
+    runtime = ("disabled" if not active else "not_installed" if not present else
+               "loading" if _progress == "Loading model..." else
+               "analyzing" if _progress == "Generating answer..." else
+               "busy" if LOCK.locked() else
+               "error" if _last_inference and _last_inference["state"] == "error" else "standby")
     return {"download": transfer, "installing": _installing, "cancelling": _cancel.is_set(),
-            "enabled": enabled(), "installed": installed(), "busy": LOCK.locked(),
+            "enabled": active, "installed": present, "busy": LOCK.locked(),
+            "runtime_state": runtime, "last_inference": _last_inference,
             "progress": _progress, "error": _error, "model": MODEL,
             "has_assets": AI_DIR.exists() or AI_DIR.is_symlink(),
             "engine": ENGINE, "ram_gib": round(total / GIB, 1),

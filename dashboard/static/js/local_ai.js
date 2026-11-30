@@ -714,7 +714,10 @@
     }
     badge.textContent = s.busy ? "BUSY" : s.installed ? (s.enabled ? "ENABLED" : "DISABLED") : "NOT INSTALLED";
     badge.dataset.state = s.busy ? "busy" : s.installed && s.enabled ? "enabled" : "disabled";
-    status.textContent = [s.progress || (s.installed ? "Model and engine installed." : "AI is not installed."),
+    const runtimeLabels = {standby:"Standby · engine starts on demand", loading:"Loading model", analyzing:"Analyzing", busy:"Busy", error:"Last analysis failed", disabled:"Disabled", not_installed:"Not installed"};
+    const lastRun = s.last_inference;
+    status.textContent = [s.progress || runtimeLabels[s.runtime_state] || (s.installed ? "Model and engine installed." : "AI is not installed."),
+      lastRun?.state === "error" ? lastRun.error : lastRun?.state === "ok" ? "Last analysis: " + lastRun.elapsed_seconds + " s" : "",
       s.ram_gib + " GiB RAM · " + s.available_gib + " GiB available · " + s.architecture,
       s.error || ""].filter(Boolean).join(" · ");
     installError.textContent = actionError || s.error || "";

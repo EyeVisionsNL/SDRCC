@@ -23,6 +23,7 @@ class LocalAI(unittest.TestCase):
             (ai, "ROOT", root),
             (ai, "AI_DIR", self.assets),
             (ai, "_transfer", None),
+            (ai, "_last_inference", None),
         ):
             p = patch.object(obj, name, value)
             p.start()
@@ -153,16 +154,48 @@ class LocalAI(unittest.TestCase):
                 self.assertEqual(ai._progress, "Loading model...")
                 return {}
             self.assertEqual(ai._progress, "Generating answer...")
+            self.assertEqual(timeout, 300)
             return {"choices":[{"message":{"content":"OK"}}]}
         with patch.object(ai, "enabled", return_value=True), patch.object(ai, "installed", return_value=True), patch.object(ai, "preflight"), patch.object(ai, "binary", return_value=self.assets/"llama-server"), patch.object(ai.subprocess, "Popen", return_value=proc) as spawn, patch.object(ai, "local_request", side_effect=request):
             result = self.client.post("/api/local-ai/chat", json={"question":"OK"})
         self.assertEqual(result.get_json(), {"answer":"OK"})
         args, kwargs = spawn.call_args
         self.assertIn("--as=7516192768", args[0])
+        self.assertIn("--cpu=1200:1300", args[0])
+        self.assertIn("15", args[0])
+        self.assertEqual(ai._last_inference["state"], "ok")
         self.assertNotIn("--chat-template-kwargs", args[0])
         self.assertIsNone(kwargs["stderr"])
         proc.terminate.assert_called_once()
         self.assertEqual(ai._progress, "")
+
+    def test_inference_reports_cpu_signal_and_timeout(self):
+        import signal
+        from unittest.mock import MagicMock
+        for failure, code, message in (
+            (ai.http.client.RemoteDisconnected("closed"), -signal.SIGXCPU, "SIGXCPU"),
+            (TimeoutError("timed out"), None, "HTTP timeout 300 s"),
+        ):
+            with self.subTest(message=message):
+                proc = MagicMock()
+                proc.poll.return_value = None
+                def request(port, key, path, payload=None, timeout=2):
+                    if path == "/health":
+                        return {}
+                    proc.poll.return_value = code
+                    raise failure
+                with patch.object(ai, "enabled", return_value=True), patch.object(ai, "installed", return_value=True), patch.object(ai, "preflight"), patch.object(ai, "binary", return_value=self.assets/"llama-server"), patch.object(ai.subprocess, "Popen", return_value=proc), patch.object(ai, "local_request", side_effect=request):
+                    response = self.client.post("/api/local-ai/chat", json={"question": "OK"})
+                    self.assertEqual(response.status_code, 503)
+                    self.assertIn(message, response.get_json()["error"])
+                    state = self.client.get("/api/local-ai/status").get_json()
+                    self.assertEqual(state["runtime_state"], "error")
+                    self.assertEqual(state["last_inference"]["exit_code"], code)
+                    self.assertFalse(ai.LOCK.locked())
+                if code is None:
+                    proc.terminate.assert_called_once()
+                else:
+                    proc.terminate.assert_not_called()
 
     def test_reception_chat_evidence_and_disabled_gate(self):
         from core import local_ai_reception
