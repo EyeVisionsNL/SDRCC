@@ -100,6 +100,70 @@ class AnomalyTests(unittest.TestCase):
         self.assertEqual(obs["123456781"],(now-10,8))
         self.assertIsNone(anomaly.motion_observations(None,now))
 
+    def test_navigation_course_wrap_confirmation_and_missing_cog(self):
+        ident="123456781"
+        history={}
+        for i,course in enumerate((350,10,15,120,125)):
+            now=100+i*60
+            checks,history=anomaly.navigation_checks(history,{ident:(now,8,course,51.9,4.3+i*.001)},now)
+            if i<4:
+                self.assertNotEqual(checks["ais_course"]["state"],"bad")
+        self.assertEqual(checks["ais_course"]["state"],"bad")
+        self.assertNotIn(ident,str(checks))
+        checks,history=anomaly.navigation_checks(history,{ident:history[ident][-1]},now+1)
+        self.assertEqual(checks["ais_course"]["state"],"unknown")
+        self.assertEqual(len(history[ident]),5)
+        checks,history=anomaly.navigation_checks(history,None,now+60)
+        self.assertFalse(history)
+        self.assertEqual(checks["ais_course"]["state"],"unknown")
+        raw={"mmsi":ident,"shipname":"CARGO","lat":51.9,"lon":4.3,"speed":8,
+             "heading":120,"shiptype":70,"validated":1,"last_signal":10}
+        obs=anomaly.motion_observations([raw],now,navigation=True)
+        self.assertIsNone(obs[ident][2])
+
+    def test_navigation_possible_loop_and_consistency(self):
+        import math
+        ident="123456781"
+        history={}
+        for i in range(7):
+            angle=math.radians(i*60)
+            now=100+i*60
+            point=(now,8,(i*60)%360,51.9+.0015*math.sin(angle),4.3+.0024*math.cos(angle))
+            checks,history=anomaly.navigation_checks(history,{ident:point},now)
+            if i<6:
+                self.assertNotEqual(checks["ais_loop"]["state"],"bad")
+        self.assertEqual(checks["ais_loop"]["state"],"bad")
+        self.assertEqual(checks["ais_consistency"]["state"],"ok")
+        history={}
+        for i in range(3):
+            now=100+i*60
+            checks,history=anomaly.navigation_checks(history,{ident:(now,5,90,51.9,4.3+i*.1)},now)
+        self.assertEqual(checks["ais_consistency"]["state"],"bad")
+        self.assertNotEqual(checks["ais_course"]["state"],"bad")
+        self.assertNotIn(ident,str(checks))
+
+    def test_navigation_worker_persists_aggregate_and_resets_on_gap(self):
+        ident="123456781"
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            with patch.object(anomaly,"collect",side_effect=[
+                {"_navigation_observations":{ident:(100,8,0,51.9,4.3)}},
+                {"_navigation_observations":{ident:(160,8,100,51.9,4.301)}},
+                {"_navigation_observations":{ident:(220,8,105,51.9,4.302)}},
+                {"_navigation_observations":{ident:(500,8,105,51.9,4.303)}},
+            ]):
+                for now in (100,160,220):
+                    monitor.tick(lambda:True,now=now)
+                snapshot=monitor.snapshot()
+                self.assertEqual(snapshot["active"][0]["rule"],"ais_course")
+                self.assertNotIn(ident,str(snapshot))
+                self.assertNotIn(ident,(root/anomaly.SOURCE).read_text())
+                self.assertEqual(memory.snapshot(root)["total"],1)
+                monitor.tick(lambda:True,now=500)
+                self.assertEqual(monitor.snapshot()["checks"]["ais_course"]["state"],"unknown")
+                self.assertEqual(len(monitor.navigation_history[ident]),1)
+                self.assertEqual(len(monitor.snapshot()["active"]),1)
+
     def test_latest_rate_independent_of_comparison(self):
         now=1770000000
         with tempfile.TemporaryDirectory() as tmp:
