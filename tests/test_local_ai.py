@@ -252,6 +252,20 @@ class LocalAI(unittest.TestCase):
             self.assertNotIn("evidence", result.get_json())
             self.assertEqual(observe.call_count, 2)
 
+    def test_vessel_chat_requires_identity_and_uses_read_only_source(self):
+        from core import local_ai_maritime
+        data = {"kind": "vessel_history", "status": "ok", "matches": []}
+        with patch.object(ai, "enabled", return_value=True), patch.object(ai, "installed", return_value=True), patch.object(ai, "infer", return_value="answer") as infer, patch.object(local_ai_maritime, "vessel_snapshot", return_value=data) as observe:
+            r = self.client.post("/api/local-ai/chat", json={"question": "History?", "reception_period": "vessel"})
+            self.assertEqual(r.status_code, 400)
+            observe.assert_not_called()
+            r = self.client.post("/api/local-ai/chat", json={"question": "History?", "reception_period": "vessel", "vessel_query": "  CARGO ONE "})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.get_json()["evidence"], data)
+            observe.assert_called_once_with("CARGO ONE")
+            infer.assert_called_once_with("History?", evidence=data)
+        self.assertFalse(ai.LOCK.locked())
+
     def test_application_help_direct_and_observational_routing(self):
         from core import local_ai_reception
         with patch.object(ai, "enabled", return_value=True), patch.object(ai, "installed", return_value=True), patch.object(ai, "infer", return_value="analysis") as infer, patch.object(local_ai_reception, "read_evidence", return_value={"period":"7d"}) as read:

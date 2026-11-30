@@ -170,3 +170,144 @@ def chat_snapshot(root, question):
     data = snapshot(root, 25, question=question)
     data["kind"] = "maritime_chat"
     return data
+
+
+# Individual lookup is limited to recognizable ordinary commercial vessels.
+# Unclassified, emergency, patrol and special-service profiles are excluded.
+LOOKUP_PROFILES = frozenset({
+    "cargo", "tanker", "chemical_tanker", "powder_tanker", "gas_tanker",
+    "container", "barge_cargo", "barge_tanker", "chemical_barge", "powder_barge",
+    "container_barge", "gas_barge", "convoy_cargo", "convoy_tanker", "tug",
+    "pushboat", "passenger", "ferry", "cruise", "fishing", "dredger",
+})
+LOOKUP_LIMIT = 8
+LOOKUP_MAX_AGE = 86400
+
+
+def validate_vessel_query(query):
+    if not isinstance(query, str) or not 2 <= len(query.strip()) <= 70:
+        raise ValueError("Enter a vessel name (2–70 characters) or 9-digit MMSI.")
+    query = " ".join(query.split())
+    if not 2 <= len(query) <= 70 or (query.isdecimal() and not re.fullmatch(r"[0-9]{9}", query)):
+        raise ValueError("Enter a vessel name or 9-digit MMSI.")
+    return query
+
+
+def search_vessels(payload, query):
+    """Match identity before the map limit; never guess between multiple matches."""
+    from core import traffic_map, receiver_monitor
+    rows = receiver_monitor._extract_list(payload, ("ships", "vessels", "targets", "data"))
+    if not (isinstance(payload, list) or isinstance(payload, dict) and
+            (bool(rows) or any(isinstance(payload.get(k), (list, dict)) for k in ("ships", "vessels", "targets", "data")))):
+        return {"status": "unavailable", "matches": []}
+    if len(rows) > MAX_INPUT:
+        return {"status": "unavailable", "matches": [], "reason": "Feed exceeds observation limit."}
+    needle = query.casefold()
+    by_id = {}
+    for row in rows:
+        ident = receiver_monitor._valid_mmsi(row.get("mmsi"))
+        age = receiver_monitor._first_number(row, ("last_signal", "last_signal_seconds", "age"))
+        if not ident or age is None or not 0 <= age <= LOOKUP_MAX_AGE or finite(row.get("validated")) != 1:
+            continue
+        if ident not in by_id or age < by_id[ident][0]:
+            by_id[ident] = (age, row)
+    candidates = []
+    for ident, (_, row) in by_id.items():
+        name = " ".join(str(row.get("shipname") or row.get("name") or "").split()).casefold()
+        exact = ident == query if query.isdecimal() else name == needle
+        if exact or (not query.isdecimal() and needle in name):
+            candidates.append((exact, row))
+    # Filter identity candidates first, but refuse oversized ambiguous searches.
+    if len(candidates) > traffic_map.MAX_TARGETS:
+        return {"status": "too_many_matches", "matches": []}
+    exact_ids = {receiver_monitor._valid_mmsi(row.get("mmsi")) for exact, row in candidates if exact}
+    found = []
+    for v in traffic_map.vessels([row for _, row in candidates]):
+        if (v.get("render_profile") not in LOOKUP_PROFILES or v.get("shipclass") in (9,10,11,12)
+                or v.get("shiptype") in (35, 51, 55, 8442)
+                or v.get("validation_state") != "verified" or v.get("is_offshore_structure")
+                or str(v.get("id","")).startswith("99")
+                or v.get("age_seconds") is None or (v["lat"] == 0 and v["lon"] == 0)):
+            continue
+        found.append({
+            "name": str(v["name"])[:60], "mmsi": v["id"], "profile": v["render_profile"],
+            "last_report_age_seconds": v["age_seconds"],
+            "speed_knots": v.get("speed_knots"), "reported_course_deg": v.get("course"),
+            "reported_destination": str(v.get("destination") or "")[:60] or None,
+            "reported_navigation_status": str(v.get("nav_status") or "")[:40] or None,
+            "length_m": v.get("length_m"),
+        })
+    # Never substitute a partial match if an exact identity exists.
+    if exact_ids:
+        found = [v for v in found if v["mmsi"] in exact_ids]
+    found.sort(key=lambda v: (v["last_report_age_seconds"], v["mmsi"]))
+    return {"status": "ok" if len(found) == 1 else "ambiguous" if found else "not_found",
+            "match_count": len(found), "matches": found[:LOOKUP_LIMIT],
+            "matches_limited": len(found) > LOOKUP_LIMIT}
+
+
+def summarize_track(payload, mmsi, now):
+    """Summarize bounded native time-stamped positions; no raw route sent to AI."""
+    from core import traffic_map
+    window = traffic_map.TRACK_WINDOW_SECONDS
+    base = {"source": "Local AIS-Catcher path.geojson", "window_seconds": window,
+            "window_start_utc": local_ai_reception.utc(int(now-window)),
+            "window_end_utc": local_ai_reception.utc(int(now))}
+    if not isinstance(payload, dict) or payload.get("type") != "Feature":
+        return dict(base, status="unavailable")
+    geometry, props = payload.get("geometry"), payload.get("properties")
+    if (not isinstance(geometry, dict) or geometry.get("type") != "LineString"
+            or not isinstance(props, dict) or str(props.get("mmsi")) != mmsi):
+        return dict(base, status="unavailable")
+    coords, times = geometry.get("coordinates"), props.get("timestamps_start")
+    if not isinstance(coords, list) or not isinstance(times, list) or len(coords) != len(times) or len(coords) > 20000:
+        return dict(base, status="unavailable")
+    samples = {}
+    for point, ts in zip(coords, times):
+        if not isinstance(point, list) or len(point) < 2:
+            continue
+        lon, lat, recorded = finite(point[0]), finite(point[1]), finite(ts)
+        if (lon is None or lat is None or recorded is None
+                or not -180 <= lon <= 180 or not -90 <= lat <= 90
+                or (lat == 0 and lon == 0) or not now-window <= recorded <= now):
+            continue
+        samples.setdefault(recorded, (lat, lon))
+    ordered = sorted(samples.items())
+    if not ordered:
+        return dict(base, status="no_points", point_count=0)
+    distance, gaps, segments = 0.0, 0, 0
+    for (t1, p1), (t2, p2) in zip(ordered, ordered[1:]):
+        if t2-t1 > 900 or abs(p2[0]-p1[0]) > .3 or abs(p2[1]-p1[1]) > .3:
+            gaps += 1
+            continue
+        distance += distance_km(*p1, *p2)
+        segments += 1
+    return dict(base, status="ok", point_count=len(ordered),
+                first_point_utc=local_ai_reception.utc(int(ordered[0][0])),
+                last_point_utc=local_ai_reception.utc(int(ordered[-1][0])),
+                observed_span_seconds=round(ordered[-1][0]-ordered[0][0]),
+                observed_distance_km=round(distance, 2) if segments else None,
+                excluded_gaps=gaps, connected_intervals=segments)
+
+
+def vessel_snapshot(query, *, now=None):
+    """On-demand lookup and recent track for one unambiguous received vessel."""
+    from core import local_ai_health, receiver_monitor, traffic_map
+    query = validate_vessel_query(query)
+    now = time.time() if now is None else now
+    result = {"kind": "vessel_history", "source": "Local AIS-Catcher ships.json",
+              "observed_utc": local_ai_reception.utc(int(now)), "query": query,
+              "scope": "Retained validated ordinary vessel reports, station-wide, up to 24h report age; native track limited to last hour."}
+    state = local_ai_health.observe_service("AIS")
+    if state["state"] != "active":
+        return dict(result, status="inactive" if state["state"] == "inactive" else "unavailable",
+                    matches=[], history={"status": "not_requested"})
+    payload, _ = receiver_monitor._read_ais_ships()
+    result.update(search_vessels(payload, query))
+    if result["status"] != "ok":
+        return dict(result, history={"status": "not_requested"})
+    ident = result["matches"][0]["mmsi"]
+    if not re.fullmatch(r"[0-9]{9}", ident):
+        return dict(result, history={"status": "unavailable"})
+    track, _ = receiver_monitor._read_json_url(tuple(prefix+ident for prefix in traffic_map.TRACK_URL_PREFIXES), timeout=.75)
+    return dict(result, history=summarize_track(track, ident, now))
