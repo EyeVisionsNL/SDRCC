@@ -82,6 +82,25 @@
       evidenceText.textContent = (data.entries || []).join("\n\n");
       return;
     }
+    if (data.kind === "maritime_chat") {
+      evidence.querySelector("summary").textContent = "Live AIS · station observations";
+      const ais = data.ais || {};
+      const lines = [data.source, "Observed: " + data.observed_utc, "Radius: " + data.radius_km + " km", data.scope, "AIS: " + ais.status];
+      if (ais.reason) lines.push(ais.reason);
+      if (ais.status === "ok") {
+        lines.push("Validated targets: " + ais.validated_targets + " · Moving: " + ais.moving + " · Stationary / slow: " + ais.stationary_or_slow,
+          "By profile: " + JSON.stringify(ais.by_profile),
+          "Examples: " + ais.example_selection + (ais.examples_limited ? " (limited)" : ""));
+        for (const vessel of ais.vessel_examples || []) {
+          lines.push(vessel.name + " · " + vessel.profile + " · " + vessel.distance_km + " km · " +
+            (vessel.speed_knots == null ? "Speed unavailable" : vessel.speed_knots + " kn") +
+            (vessel.reported_destination ? " · Destination: " + vessel.reported_destination : ""));
+        }
+      }
+      lines.push("ATIS (24h, station-wide): " + (data.atis?.status || "unavailable"));
+      evidenceText.textContent = lines.join("\n");
+      return;
+    }
     evidence.querySelector("summary").textContent = "Reception Analytics · verified source data";
     const display = v => v == null ? "Unavailable" : String(v);
     const lines = [

@@ -78,6 +78,25 @@ class MaritimeTests(unittest.TestCase):
         self.assertEqual(maritime.summarize(None,home,10)["status"],"unavailable")
         self.assertEqual(maritime.summarize({"ships":[]},{},10)["status"],"unavailable")
 
+    def test_live_chat_selection_and_explicit_history(self):
+        self.assertTrue(maritime.is_live_question("Welke sleepboten zijn nu actief?"))
+        self.assertTrue(maritime.is_live_question("Which ships are currently active?"))
+        self.assertFalse(maritime.is_live_question("Welke schepen afgelopen week?"))
+        self.assertFalse(maritime.is_live_question("AIS last week"))
+        self.assertFalse(maritime.is_live_question("Current AIS and ADS-B"))
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        rows=[self.row("123456781",shipname="CARGO ONE"),
+              self.row("123456786",shiptype=52,shipname="TUG",destination="ROTTERDAM"),
+              self.row("123456787",shiptype=55,shipname="POLICE")]
+        data=maritime.summarize({"ships":rows},home,10,question="Welke sleepboten zijn nu actief?")
+        self.assertEqual(data["validated_targets"],3)
+        self.assertEqual(data["example_selection"],"question_text_matches")
+        self.assertEqual(data["text_match_count"],1)
+        self.assertEqual([r["name"] for r in data["vessel_examples"]],["TUG"])
+        self.assertEqual(data["vessel_examples"][0]["reported_destination"],"ROTTERDAM")
+        data=maritime.summarize({"ships":rows},home,10,question="POLICE")
+        self.assertNotIn("POLICE",[r["name"] for r in data["vessel_examples"]])
+
     def test_atis_read_only_legacy_missing_disabled(self):
         now=1770000000
         with tempfile.TemporaryDirectory() as tmp:
