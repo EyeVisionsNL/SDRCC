@@ -172,8 +172,8 @@ def chat_snapshot(root, question):
     return data
 
 
-# Individual lookup is limited to recognizable ordinary commercial vessels.
-# Unclassified, emergency, patrol and special-service profiles are excluded.
+# Individual lookup supports ordinary commercial vessels, including AIS Other.
+# Emergency, patrol and special-service profiles remain excluded.
 LOOKUP_PROFILES = frozenset({
     "cargo", "tanker", "chemical_tanker", "powder_tanker", "gas_tanker",
     "container", "barge_cargo", "barge_tanker", "chemical_barge", "powder_barge",
@@ -203,27 +203,42 @@ def search_vessels(payload, query):
     if len(rows) > MAX_INPUT:
         return {"status": "unavailable", "matches": [], "reason": "Feed exceeds observation limit."}
     needle = query.casefold()
-    by_id = {}
+    # Resolve exact/partial identity against the feed BEFORE eligibility filters.
+    # An unvalidated exact match must not silently become a different vessel.
+    raw = []
     for row in rows:
+        if not isinstance(row, dict):
+            continue
         ident = receiver_monitor._valid_mmsi(row.get("mmsi"))
+        name = " ".join(str(row.get("shipname") or row.get("name") or "").strip(" @").split()).casefold()
+        exact = ident == query if query.isdecimal() else name == needle
+        if exact or (not query.isdecimal() and needle in name):
+            raw.append((exact, ident, row))
+    exact_match = any(exact for exact, _, _ in raw)
+    if exact_match:
+        raw = [item for item in raw if item[0]]
+    if not raw:
+        return {"status": "not_found", "match_count": 0, "matches": [], "matches_limited": False}
+    by_id = {}
+    for _, ident, row in raw:
         age = receiver_monitor._first_number(row, ("last_signal", "last_signal_seconds", "age"))
         if not ident or age is None or not 0 <= age <= LOOKUP_MAX_AGE or finite(row.get("validated")) != 1:
             continue
         if ident not in by_id or age < by_id[ident][0]:
             by_id[ident] = (age, row)
-    candidates = []
-    for ident, (_, row) in by_id.items():
-        name = " ".join(str(row.get("shipname") or row.get("name") or "").split()).casefold()
-        exact = ident == query if query.isdecimal() else name == needle
-        if exact or (not query.isdecimal() and needle in name):
-            candidates.append((exact, row))
-    # Filter identity candidates first, but refuse oversized ambiguous searches.
-    if len(candidates) > traffic_map.MAX_TARGETS:
+    if len(by_id) > traffic_map.MAX_TARGETS:
         return {"status": "too_many_matches", "matches": []}
-    exact_ids = {receiver_monitor._valid_mmsi(row.get("mmsi")) for exact, row in candidates if exact}
+    if not by_id:
+        return {"status": "report_not_eligible", "matches": [], "match_count": 0,
+                "reason": "Matching AIS data lacks a valid recent report (identity, validation or report age)."}
     found = []
-    for v in traffic_map.vessels([row for _, row in candidates]):
-        if (v.get("render_profile") not in LOOKUP_PROFILES or v.get("shipclass") in (9,10,11,12)
+    for v in traffic_map.vessels([row for _, row in by_id.values()]):
+        # A generic map profile is eligible when explicitly reported as AIS
+        # type Other (90–99); keep special-service and fixed-target exclusions.
+        shiptype = v.get("shiptype")
+        other = (v.get("render_profile") == "vessel" and isinstance(shiptype, int)
+                 and 90 <= shiptype <= 99)
+        if ((v.get("render_profile") not in LOOKUP_PROFILES and not other) or v.get("shipclass") in (9,10,11,12)
                 or v.get("shiptype") in (35, 51, 55, 8442)
                 or v.get("validation_state") != "verified" or v.get("is_offshore_structure")
                 or str(v.get("id","")).startswith("99")
@@ -237,13 +252,20 @@ def search_vessels(payload, query):
             "reported_navigation_status": str(v.get("nav_status") or "")[:40] or None,
             "length_m": v.get("length_m"),
         })
-    # Never substitute a partial match if an exact identity exists.
-    if exact_ids:
-        found = [v for v in found if v["mmsi"] in exact_ids]
+    if not found:
+        return {"status": "report_not_eligible", "matches": [], "match_count": 0,
+                "reason": "Matching AIS data does not meet the supported vessel type or position requirements."}
     found.sort(key=lambda v: (v["last_report_age_seconds"], v["mmsi"]))
-    return {"status": "ok" if len(found) == 1 else "ambiguous" if found else "not_found",
-            "match_count": len(found), "matches": found[:LOOKUP_LIMIT],
-            "matches_limited": len(found) > LOOKUP_LIMIT}
+    # Multiple exact identities must be resolved by MMSI even if one of
+    # their reports was filtered. Never fetch the wrong individual track.
+    raw_identities = {ident for _, ident, _ in raw}
+    ambiguous = len(found) > 1 or (exact_match and len(raw_identities) > 1)
+    result = {"status": "ambiguous" if ambiguous else "ok",
+              "match_count": len(found), "matches": found[:LOOKUP_LIMIT],
+              "matches_limited": len(found) > LOOKUP_LIMIT}
+    if ambiguous and len(found) < len(raw_identities):
+        result["reason"] = "Some matching AIS reports were not eligible; select a specific MMSI."
+    return result
 
 
 def summarize_track(payload, mmsi, now):

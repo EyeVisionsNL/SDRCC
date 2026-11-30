@@ -86,6 +86,7 @@
     if (data.kind === "vessel_history") {
       evidence.querySelector("summary").textContent = "Vessel Search & History · station observations";
       const lines = [data.source, "Observed: " + data.observed_utc, data.scope, "Search: " + data.status];
+      if (data.reason) lines.push(data.reason);
       for (const vessel of data.matches || []) {
         lines.push(vessel.name + " · MMSI " + vessel.mmsi + " · " + vessel.profile,
           "Last report: " + vessel.last_report_age_seconds + " s · Speed: " + (vessel.speed_knots ?? "Unavailable") + " kn",

@@ -66,6 +66,7 @@
 #tab-intelligence .control-button:focus-visible,
 #tab-intelligence textarea:focus-visible,
 #tab-intelligence select:focus-visible,
+#tab-intelligence #local-ai-vessel-query:focus-visible,
 #tab-intelligence summary:focus-visible,
 #tab-intelligence #local-ai-answer:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
 #tab-intelligence [hidden] { display: none !important; }
@@ -83,6 +84,7 @@
 #tab-intelligence .ai-heading h3 { margin: 0; font-size: 1rem; color: color-mix(in srgb, var(--ai-accent) 78%, #e2e8f0); }
 #tab-intelligence .ai-field { display: grid; gap: 4px; min-width: 0; font-size: .76rem; color: #a5b6ca; }
 #tab-intelligence textarea,
+#tab-intelligence #local-ai-vessel-query,
 #tab-intelligence select {
     width: 100%;
     min-width: 0;
@@ -97,7 +99,9 @@
     font-size: .86rem;
 }
 #tab-intelligence textarea { resize: vertical; min-height: 58px; line-height: 1.45; }
-#tab-intelligence textarea::placeholder { color: #8295ab; }
+#tab-intelligence textarea::placeholder,
+#tab-intelligence #local-ai-vessel-query::placeholder { color: #8295ab; }
+#tab-intelligence #local-ai-vessel-query { box-sizing: border-box; }
 #tab-intelligence .ai-query-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 7px 10px; margin: 8px 0 10px; }
 #tab-intelligence .ai-query-toolbar .ai-field { flex: 0 1 205px; }
 #tab-intelligence .ai-scope { margin-left: auto; align-self: center; }
