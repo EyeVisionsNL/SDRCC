@@ -97,6 +97,44 @@ class MaritimeTests(unittest.TestCase):
         data=maritime.summarize({"ships":rows},home,10,question="POLICE")
         self.assertNotIn("POLICE",[r["name"] for r in data["vessel_examples"]])
 
+    def test_vessel_lookup_exact_ambiguity_and_exclusions(self):
+        rows = [self.row("123456781", shipname="CARGO ONE"),
+                self.row("123456782", shipname="CARGO TWO"),
+                self.row("123456783", shipname="CARGO ONE", last_signal=90),
+                self.row("123456784", shipname="POLICE", shiptype=55),
+                self.row("123456785", shipname="CARGO OLD", last_signal=86401),
+                self.row("123456786", shipname="CARGO INVALID", validated=0)]
+        result = maritime.search_vessels({"ships": rows}, "cargo")
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertEqual(result["match_count"], 3)
+        result = maritime.search_vessels(rows, "cargo one")
+        self.assertEqual(result["match_count"], 2)
+        result = maritime.search_vessels(rows, "123456782")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["matches"][0]["name"], "CARGO TWO")
+        self.assertEqual(maritime.search_vessels(rows, "POLICE")["status"], "not_found")
+        self.assertEqual(maritime.search_vessels(None, "cargo")["status"], "unavailable")
+
+    def test_vessel_native_history_bounds_and_no_ambiguous_request(self):
+        now = 1770000000
+        ident = "123456781"
+        payload = {"type":"Feature","properties":{"mmsi":ident,"timestamps_start":[now-3700,now-1000,now-990,now-20,now+1]},
+                   "geometry":{"type":"LineString","coordinates":[[4.3,51.9],[4.3,51.9],[4.31,51.9],[4.32,51.9],[4.33,51.9]]}}
+        data = maritime.summarize_track(payload, ident, now)
+        self.assertEqual(data["point_count"], 3)
+        self.assertEqual(data["excluded_gaps"], 1)
+        self.assertGreater(data["observed_distance_km"], 0)
+        self.assertEqual(maritime.summarize_track(payload,"123456782",now)["status"],"unavailable")
+        rows=[self.row(ident,shipname="CARGO ONE"),self.row("123456782",shipname="CARGO TWO")]
+        with patch.object(health,"observe_service",return_value={"state":"active"}), patch("core.receiver_monitor._read_ais_ships",return_value=(rows,None)), patch("core.receiver_monitor._read_json_url",return_value=(payload,None)) as track:
+            self.assertEqual(maritime.vessel_snapshot("cargo",now=now)["status"],"ambiguous")
+            track.assert_not_called()
+            self.assertEqual(maritime.vessel_snapshot(ident,now=now)["history"]["point_count"],3)
+            track.assert_called_once()
+        with patch.object(health,"observe_service",return_value={"state":"inactive"}), patch("core.receiver_monitor._read_ais_ships") as feed:
+            self.assertEqual(maritime.vessel_snapshot(ident,now=now)["status"],"inactive")
+            feed.assert_not_called()
+
     def test_atis_read_only_legacy_missing_disabled(self):
         now=1770000000
         with tempfile.TemporaryDirectory() as tmp:

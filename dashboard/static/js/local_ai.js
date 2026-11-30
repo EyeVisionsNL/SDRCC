@@ -9,6 +9,7 @@
   const question = by("local-ai-question"), answer = by("local-ai-answer");
   const page = by("tab-intelligence");
   const period = by("local-ai-period"), evidence = by("local-ai-evidence");
+  const vesselQuery = by("local-ai-vessel-query"), vesselField = by("local-ai-vessel-field");
   const evidenceText = by("local-ai-evidence-text");
   // Small Markdown subset; model output is never interpreted as HTML or URLs.
   function renderAIAnswer(target, value, meta = {}) {
@@ -80,6 +81,24 @@
     if (data.kind === "application_knowledge") {
       evidence.querySelector("summary").textContent = "Application Knowledge · verified help";
       evidenceText.textContent = (data.entries || []).join("\n\n");
+      return;
+    }
+    if (data.kind === "vessel_history") {
+      evidence.querySelector("summary").textContent = "Vessel Search & History · station observations";
+      const lines = [data.source, "Observed: " + data.observed_utc, data.scope, "Search: " + data.status];
+      for (const vessel of data.matches || []) {
+        lines.push(vessel.name + " · MMSI " + vessel.mmsi + " · " + vessel.profile,
+          "Last report: " + vessel.last_report_age_seconds + " s · Speed: " + (vessel.speed_knots ?? "Unavailable") + " kn",
+          "Reported destination: " + (vessel.reported_destination || "Unavailable"));
+      }
+      if (data.status === "ambiguous") lines.push("Multiple matches; search by MMSI." + (data.matches_limited ? " Results limited." : ""));
+      const h = data.history || {};
+      lines.push("Native track (last hour): " + h.status);
+      if (h.status === "ok") {
+        lines.push("Points: " + h.point_count + " · " + h.first_point_utc + " → " + h.last_point_utc,
+          "Observed distance: " + (h.observed_distance_km == null ? "Unavailable" : h.observed_distance_km + " km") + " · Excluded gaps: " + h.excluded_gaps);
+      }
+      evidenceText.textContent = lines.join("\n");
       return;
     }
     if (data.kind === "maritime_chat") {
@@ -800,6 +819,8 @@
     toggle.disabled = busy || !s?.installed;
     remove.disabled = busy || !s || (!s.installed && !s.has_assets);
     question.disabled = send.disabled = period.disabled = busy || !s?.enabled || !s?.installed;
+    vesselField.hidden = period.value !== "vessel";
+    vesselQuery.disabled = question.disabled || vesselField.hidden;
     inspectRefresh.disabled = inspectAnalyze.disabled = inspectQuestion.disabled = radius.disabled = missionPeriod.disabled = briefingDate.disabled = advisorHours.disabled = busy || !s?.enabled || !s?.installed;
     renderMemoryControls(busy || !s?.enabled || !s?.installed);
     renderRFControls(busy || !s?.enabled || !s?.installed);
@@ -883,12 +904,20 @@
   remove.addEventListener("click", () => {
     if (confirm("Remove the local AI model and engine? Receiver configuration is not affected.")) act("remove");
   });
+  period.addEventListener("change", render);
   send.addEventListener("click", async () => {
-    const q = question.value.trim();
+    const vesselMode = period.value === "vessel";
+    const lookup = vesselQuery.value.trim();
+    const q = question.value.trim() || (vesselMode ? "Summarize the vessel and its recent observed history." : "");
     if (!q || pending || send.disabled) return;
+    if (vesselMode && lookup.length < 2) {
+      answer.textContent = "Enter a vessel name or 9-digit MMSI.";
+      vesselQuery.focus();
+      return;
+    }
     epoch++; pending = true; chatting = true; answer.textContent = ""; showEvidence(null); render(); schedule();
     try {
-      const data = await api("chat", {question: q, reception_period: period.value});
+      const data = await api("chat", {question: q, reception_period: period.value, ...(vesselMode ? {vessel_query: lookup} : {})});
       renderAIAnswer(answer, data.answer, data);
       answer.scrollTop = 0;
       showEvidence(data.evidence || (data.source ? {kind:"application_knowledge", entries:[data.source + " · direct answer (no model inference)"]} : null));
