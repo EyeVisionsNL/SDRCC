@@ -31,6 +31,8 @@ RULES={
     "analytics":"Reception history freshness",
     "ais_rate":"AIS message rate",
     "adsb_rate":"ADS-B message rate",
+    "ais_density":"AIS received traffic density",
+    "ais_motion":"AIS abrupt reported speed drop",
     "ram":"Available RAM",
     "disk":"Free disk space",
     "temperature":"CPU temperature",
@@ -43,7 +45,8 @@ def result(state, detail, **metrics):
 
 
 def confirmation_count(key):
-    return RATE_CONFIRM if key in ("ais_rate","adsb_rate") else CONFIRM
+    # Motion has its own same-vessel, three-distinct-report confirmation.
+    return 1 if key=="ais_motion" else RATE_CONFIRM if key in ("ais_rate","adsb_rate","ais_density") else CONFIRM
 
 
 def severity(key):
@@ -53,6 +56,8 @@ def severity(key):
 ADVICE = {
     "ais_rate":"Compare vessel activity and reception statistics; check antenna and RF path if the decrease persists.",
     "adsb_rate":"Compare aircraft activity and reception statistics; check antenna and RF path if the decrease persists.",
+    "ais_density":"Compare reception coverage and normal port traffic patterns. This is a received-count anomaly, not proof of congestion or a fault.",
+    "ais_motion":"Check ordinary vessel observations in AIS-Catcher. Port manoeuvres and stale or incorrect AIS fields can explain a speed change; this is not a distress alert.",
     "ais_service":"Check AIS service logs and receiver recovery history. Use existing recovery controls only when safe.",
     "adsb_service":"Check ADS-B service logs and receiver recovery history. Use existing recovery controls only when safe.",
     "usb_identity":"Check receiver presence, USB connection and binding; do not change bindings during a mission.",
@@ -149,8 +154,36 @@ def latest_rate(db, service, now):
                 reason="Latest active reception sample")
 
 
+def density_window(db, end):
+    """Mean simultaneous validated AIS targets, active minute samples only."""
+    count, active, valid, avg = db.execute(
+        "SELECT COUNT(*), SUM(CASE WHEN ais_on=1 THEN 1 ELSE 0 END), "
+        "COUNT(CASE WHEN ais_on=1 AND typeof(ais_fresh) IN ('integer','real') AND ais_fresh BETWEEN 0 AND 1000000 THEN 1 END), "
+        "AVG(CASE WHEN ais_on=1 AND typeof(ais_fresh) IN ('integer','real') AND ais_fresh BETWEEN 0 AND 1000000 THEN ais_fresh END) "
+        "FROM samples WHERE ts>? AND ts<=?", (end-900,end)).fetchone()
+    return avg if 10<=count<=20 and active==count and valid>=10 and valid>=count*.8 else None
+
+
+def density_check(db, now):
+    current=density_window(db,now)
+    prior=[v for d in range(1,8) if (v:=density_window(db,now-d*86400)) is not None]
+    if current is None or len(prior)<3:
+        return result("unknown",f"Comparable active AIS target windows: {len(prior)}/3 prior days; current {'available' if current is not None else 'unavailable'}")
+    baseline=statistics.median(prior)
+    if baseline<10:
+        return result("unknown","Baseline below 10 simultaneous AIS targets")
+    ratio=current/baseline
+    delta=current-baseline
+    # Require both a substantial absolute and relative change.
+    bad=abs(delta)>=10 and (ratio<=.5 or ratio>=2)
+    normal=.7<=ratio<=1.5 or abs(delta)<5
+    return result("bad" if bad else "ok" if normal else "hold",
+                  f"15-min mean {current:.1f} simultaneous targets; baseline {baseline:.1f} ({len(prior)} prior days); {100*(ratio-1):+.1f}%",
+                  current=current,baseline=baseline,prior_days=len(prior),change_pct=round(100*(ratio-1),1))
+
+
 def history_checks(root, now):
-    checks={key:result("unknown","Reception history unavailable") for key in ("analytics","ais_rate","adsb_rate")}
+    checks={key:result("unknown","Reception history unavailable") for key in ("analytics","ais_rate","adsb_rate","ais_density")}
     path=root/reception.SOURCE
     if not path.is_file():
         return checks
@@ -166,6 +199,10 @@ def history_checks(root, now):
             age=now-newest
             checks["analytics"]=result("bad" if age>180 else "ok",f"Latest sample age: {int(age)} s")
             cols={r[1] for r in db.execute("PRAGMA table_info(samples)")}
+            if age<=180 and {"ais_on","ais_fresh"}<=cols:
+                checks["ais_density"]=density_check(db,now)
+            elif age>180:
+                checks["ais_density"]=result("unknown","Reception history is stale")
             for service in ("ais","adsb"):
                 key=service+"_rate"
                 required={service+"_on",key}|({"ais_fresh"} if service=="ais" else set())
@@ -207,6 +244,89 @@ def history_checks(root, now):
     return checks
 
 
+# Keep only clearly categorized ordinary cargo/passenger traffic for movement
+# observations. No identities, coordinates or vessel tracks in alert persistence.
+MOTION_PROFILES=frozenset({"cargo","container","tanker","chemical_tanker","powder_tanker","gas_tanker",
+                          "passenger","ferry","cruise","convoy_cargo","convoy_tanker"})
+MOTION_MAX_AGE=60
+MOTION_EVENT_SECONDS=600
+
+
+def motion_observations(payload, now):
+    from core import traffic_map, receiver_monitor
+    from core.local_ai_maritime import finite, MAX_INPUT
+    rows=receiver_monitor._extract_list(payload,("ships","vessels","targets","data"))
+    if not (isinstance(payload,list) or isinstance(payload,dict) and
+            (bool(rows) or any(isinstance(payload.get(k),(list,dict)) for k in ("ships","vessels","targets","data")))):
+        return None
+    if len(rows)>MAX_INPUT:
+        return None
+    selected={}
+    for row in rows:
+        ident=receiver_monitor._valid_mmsi(row.get("mmsi"))
+        age=receiver_monitor._first_number(row,("last_signal","last_signal_seconds","age"))
+        if not ident or age is None or not 0<=age<=MOTION_MAX_AGE or finite(row.get("validated"))!=1:
+            continue
+        if ident not in selected or age<selected[ident][0]:
+            selected[ident]=(age,row)
+    if len(selected)>traffic_map.MAX_TARGETS:
+        return None
+    observations={}
+    for vessel in traffic_map.vessels([row for _,row in selected.values()]):
+        ident=vessel["id"]
+        speed=vessel.get("speed_knots")
+        if (vessel.get("render_profile") not in MOTION_PROFILES or vessel.get("shipclass") in (9,10,11,12)
+                or vessel.get("shiptype") in (35,51,55,8442) or vessel.get("validation_state")!="verified"
+                or vessel.get("is_offshore_structure") or ident.startswith("99") or speed is None
+                or (vessel["lat"]==0 and vessel["lon"]==0)):
+            continue
+        observations[ident]=(now-selected[ident][0],speed)
+    return observations
+
+
+def motion_check(previous, pending, observations, now):
+    """Pure bounded state: compare fresh reports; require same-vessel confirmation."""
+    if not observations:
+        return result("unknown","No eligible fresh commercial AIS speed observations"),{},{}
+    next_pending={}
+    comparable=confirmed=waiting=0
+    for ident,(stamp,speed) in observations.items():
+        old=previous.get(ident)
+        candidate=pending.get(ident)
+        # A fresh-looking cached report must not advance confirmation.
+        if old is None or not 5<=stamp-old[0]<=150:
+            if old is not None and 0<=stamp-old[0]<5 and candidate and now-candidate[0]<=MOTION_EVENT_SECONDS:
+                next_pending[ident]=candidate
+                waiting+=1
+            continue
+        comparable+=1
+        if speed>.5:
+            continue
+        if candidate and now-candidate[0]<=MOTION_EVENT_SECONDS:
+            first,count=candidate
+            count=min(3,count+1)
+        elif old[1]>=6:
+            first,count=stamp,1
+        else:
+            continue
+        next_pending[ident]=(first,count)
+        if count>=3 and stamp-first>=90:
+            confirmed+=1
+        else:
+            waiting+=1
+    if confirmed:
+        check=result("bad",f"{confirmed} ordinary commercial vessel(s) reported a drop from >=6 kn to <=0.5 kn, confirmed by three distinct fresh reports. Manoeuvres or AIS errors may explain this.",
+                     confirmed_count=confirmed,pending_count=waiting)
+    elif waiting:
+        check=result("hold",f"{waiting} possible reported speed drop(s); awaiting fresh same-vessel confirmation",pending_count=waiting)
+    elif comparable:
+        check=result("ok",f"{comparable} comparable fresh commercial vessel reports; no confirmed abrupt speed drop in the recent observation window")
+    else:
+        check=result("unknown","Waiting for distinct fresh speed reports from the same vessels")
+    # Keep only last observation per identity, never write this state to disk.
+    return check,observations,next_pending
+
+
 def collect(root, now):
     checks=history_checks(root,now)
     from core import receiver_manager
@@ -220,6 +340,15 @@ def collect(root, now):
             checks[key+"_rate"]=result("unknown","Service not active; reception comparison paused",
                                        latest_sample={"rate":None,"state":"inactive" if service["state"]=="inactive" else "unavailable",
                                                       "reason":"Decoder is not currently verified active"})
+            if key=="ais":
+                checks["ais_density"]=result("unknown","AIS not active; traffic comparison paused")
+        elif key=="ais":
+            from core import receiver_monitor
+            try:
+                payload,_=receiver_monitor._read_ais_ships()
+                checks["_motion_observations"]=motion_observations(payload,now)
+            except (OSError,ValueError,TypeError,KeyError,OverflowError):
+                checks["_motion_observations"]=None
     usb=health.usb_observation()
     checks["usb_identity"]=result({"attention":"bad","ok":"ok"}.get(usb["status"],"unknown"),"Kernel USB identity: "+usb["status"])
     resources=health.resources(root)
@@ -343,6 +472,12 @@ class Monitor:
         self.running=False
         self.state=None
         self.generation=0
+        self.motion_previous={}
+        self.motion_pending={}
+
+    def reset_motion(self):
+        self.motion_previous={}
+        self.motion_pending={}
 
     def get_state(self):
         if self.state is None:
@@ -359,6 +494,7 @@ class Monitor:
             self.state=state
             self.generation+=1
             self.streak.clear()
+            self.reset_motion()
             self.running=False
             return self.snapshot()
 
@@ -385,6 +521,8 @@ class Monitor:
             self.state=candidate
             if action=="reset":
                 self.streak.pop(rule,None)
+                if rule=="ais_motion":
+                    self.reset_motion()
                 self.generation+=1
             return self.snapshot()
 
@@ -395,7 +533,9 @@ class Monitor:
             if not permitted() or not self.get_state()["enabled"]:
                 raise ValueError("Monitoring is paused.")
             generation=self.generation
-        checks=collect(self.root,now)
+        checks=dict(collect(self.root,now))
+        checks.pop("_motion_observations",None)
+        checks["ais_motion"]=result("unknown","Movement confirmation only advances during scheduled observations")
         with self.lock:
             if generation!=self.generation or not permitted():
                 raise ValueError("Monitor changed; retry the recheck.")
@@ -419,7 +559,7 @@ class Monitor:
                                        severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()},
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 5 consecutive minute observations open reception-rate warnings, 3 open other alerts and 3 normal observations clear any alert. Operator reset is not a repair. Missing/idle data does not prove recovery. Rates compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Drop >=60%, clear when current rate reaches >=60% of baseline. Traffic, schedules and RF conditions vary. No automatic repair."}
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. No distress or wrongdoing inferred. Density is simultaneous received targets, not unique vessels: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now
@@ -428,20 +568,26 @@ class Monitor:
             if not permitted() or not state["enabled"]:
                 self.running=False
                 self.streak.clear()
+                self.reset_motion()
                 return
             generation=self.generation
-        checks=collect(self.root,now)
+        checks=dict(collect(self.root,now))
+        observations=checks.pop("_motion_observations",None)
         with self.lock:
             if generation!=self.generation:
                 return
             if not permitted() or not self.get_state()["enabled"]:
                 self.running=False
                 self.streak.clear()
+                self.reset_motion()
                 return
             candidate=deepcopy(self.get_state())
             streak=deepcopy(self.streak)
             if self.last_epoch is None or not 0<now-self.last_epoch<=150:
                 streak.clear()
+                self.reset_motion()
+            checks["ais_motion"], self.motion_previous, self.motion_pending=motion_check(
+                self.motion_previous,self.motion_pending,observations,now)
             events=advance(candidate,streak,checks,now)
             if events:
                 save(self.root,candidate)
@@ -478,6 +624,7 @@ class Monitor:
                     self.error=f"{type(exc).__name__}: {exc}"[:160]
                     self.running=False
                     self.streak.clear()
+                    self.reset_motion()
                 LOG.warning("Anomaly monitor observation failed: %s",exc)
             time.sleep(INTERVAL)
 
