@@ -51,6 +51,55 @@ class AnomalyTests(unittest.TestCase):
             self.assertEqual(anomaly.history_checks(root,now)["ais_rate"]["state"],"unknown")
             self.assertEqual(anomaly.history_checks(root,now+600)["analytics"]["state"],"bad")
 
+    def test_density_comparison_and_coverage(self):
+        now=1770000000
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE samples(ts INTEGER PRIMARY KEY, ais_on INTEGER, ais_fresh INTEGER)")
+            for day in range(4):
+                db.executemany("INSERT INTO samples VALUES(?,?,?)",
+                    [(now-day*86400-i*60,1,25 if day==0 else 60) for i in range(15)])
+            self.assertEqual(anomaly.density_check(db,now)["state"],"bad")
+            db.execute("UPDATE samples SET ais_fresh=130 WHERE ts>? AND ts<=?",(now-900,now))
+            self.assertEqual(anomaly.density_check(db,now)["state"],"bad")
+            db.execute("UPDATE samples SET ais_fresh=60 WHERE ts>? AND ts<=?",(now-900,now))
+            self.assertEqual(anomaly.density_check(db,now)["state"],"ok")
+            db.execute("UPDATE samples SET ais_on=0 WHERE ts=?",(now-60,))
+            self.assertEqual(anomaly.density_check(db,now)["state"],"unknown")
+
+    def test_motion_requires_distinct_same_vessel_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            ident="123456781"
+            # One underway sample, then three distinct stopped reports.
+            samples=[(100,8),(160,.2),(160,.2),(280,.2),(340,.2)]
+            with patch.object(anomaly,"collect",side_effect=[{"_motion_observations":{ident:(stamp,speed)}} for stamp,speed in samples]):
+                for i in range(4):
+                    monitor.tick(lambda:True,now=100+i*60)
+                    self.assertFalse(monitor.snapshot()["active"])
+                monitor.tick(lambda:True,now=340)
+            data=monitor.snapshot()
+            self.assertEqual(data["active"][0]["rule"],"ais_motion")
+            self.assertNotIn(ident,str(data))
+            self.assertNotIn(ident,(root/anomaly.SOURCE).read_text())
+            self.assertEqual(memory.snapshot(root)["total"],1)
+            with patch.object(anomaly,"collect",return_value={"_motion_observations":None}):
+                monitor.tick(lambda:True,now=400)
+            self.assertEqual(monitor.snapshot()["checks"]["ais_motion"]["state"],"unknown")
+            self.assertEqual(len(monitor.snapshot()["active"]),1)
+
+    def test_motion_ordinary_validated_only(self):
+        now=1770000000
+        def row(ident,kind,**extra):
+            return dict({"mmsi":ident,"shipname":"TEST","lat":51.9,"lon":4.3,"speed":8,
+                         "shiptype":kind,"validated":1,"last_signal":10},**extra)
+        rows=[row("123456781",70),row("123456782",55),row("123456783",51),
+              row("123456784",70,validated=0),row("123456785",70,last_signal=61),
+              row("123456786",52)]
+        obs=anomaly.motion_observations({"ships":rows},now)
+        self.assertEqual(set(obs),{"123456781"})
+        self.assertEqual(obs["123456781"],(now-10,8))
+        self.assertIsNone(anomaly.motion_observations(None,now))
+
     def test_latest_rate_independent_of_comparison(self):
         now=1770000000
         with tempfile.TemporaryDirectory() as tmp:

@@ -452,6 +452,9 @@ def infer(question, evidence=None):
                     "Reception latest_sample is the newest minute sample, separate from the historical comparison. "
                     "An unknown comparison does not imply missing reception. Positive rate means receiving; zero is an observed zero, null is unavailable. "
                     "Rate variations may reflect traffic, schedules or propagation, not a proven fault. "
+                    "AIS traffic density refers to simultaneous received targets, not unique ships. "
+                    "AIS movement warnings refer to reported speed changes confirmed on distinct reports, not distress, wrongdoing or a verified physical stop. "
+                    "Normal harbour manoeuvres or stale AIS fields can explain observations. No individual identity or route is supplied. "
                     "Summarize normal checks together; focus on non-normal checks and safe next steps. "
                     "Do not invent values, run commands, control receivers or make repairs."
                 )
