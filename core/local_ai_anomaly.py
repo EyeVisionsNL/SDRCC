@@ -33,6 +33,9 @@ RULES={
     "adsb_rate":"ADS-B message rate",
     "ais_density":"AIS received traffic density",
     "ais_motion":"AIS abrupt reported speed drop",
+    "ais_course":"AIS abrupt reported course change",
+    "ais_loop":"AIS possible circular movement",
+    "ais_consistency":"AIS inconsistent speed / position reports",
     "ram":"Available RAM",
     "disk":"Free disk space",
     "temperature":"CPU temperature",
@@ -45,8 +48,8 @@ def result(state, detail, **metrics):
 
 
 def confirmation_count(key):
-    # Motion has its own same-vessel, three-distinct-report confirmation.
-    return 1 if key=="ais_motion" else RATE_CONFIRM if key in ("ais_rate","adsb_rate","ais_density") else CONFIRM
+    # Navigation checks already require distinct same-vessel reports.
+    return 1 if key in ("ais_motion","ais_course","ais_loop","ais_consistency") else RATE_CONFIRM if key in ("ais_rate","adsb_rate","ais_density") else CONFIRM
 
 
 def severity(key):
@@ -58,6 +61,9 @@ ADVICE = {
     "adsb_rate":"Compare aircraft activity and reception statistics; check antenna and RF path if the decrease persists.",
     "ais_density":"Compare reception coverage and normal port traffic patterns. This is a received-count anomaly, not proof of congestion or a fault.",
     "ais_motion":"Check ordinary vessel observations in AIS-Catcher. Port manoeuvres and stale or incorrect AIS fields can explain a speed change; this is not a distress alert.",
+    "ais_course":"Review received course reports; harbour turns and navigation manoeuvres may be normal.",
+    "ais_loop":"Review the quality and coverage of received tracks. Circular manoeuvres may be normal; no intent is inferred.",
+    "ais_consistency":"Check AIS report freshness, decoder data quality and RF reception. Inconsistent fields are not proof of spoofing or interference.",
     "ais_service":"Check AIS service logs and receiver recovery history. Use existing recovery controls only when safe.",
     "adsb_service":"Check ADS-B service logs and receiver recovery history. Use existing recovery controls only when safe.",
     "usb_identity":"Check receiver presence, USB connection and binding; do not change bindings during a mission.",
@@ -252,7 +258,7 @@ MOTION_MAX_AGE=60
 MOTION_EVENT_SECONDS=600
 
 
-def motion_observations(payload, now):
+def motion_observations(payload, now, *, navigation=False):
     from core import traffic_map, receiver_monitor
     from core.local_ai_maritime import finite, MAX_INPUT
     rows=receiver_monitor._extract_list(payload,("ships","vessels","targets","data"))
@@ -280,7 +286,17 @@ def motion_observations(payload, now):
                 or vessel.get("is_offshore_structure") or ident.startswith("99") or speed is None
                 or (vessel["lat"]==0 and vessel["lon"]==0)):
             continue
-        observations[ident]=(now-selected[ident][0],speed)
+        stamp=now-selected[ident][0]
+        if navigation:
+            # COG only: true heading is not a substitute. Report age is the
+            # feed's last-signal estimate, not guaranteed position-field age.
+            raw=selected[ident][1]
+            course=next((v for key in ("cog","course") if (v:=finite(raw.get(key))) is not None),None)
+            if course is not None and not 0<=course<360:
+                course=None
+            observations[ident]=(stamp,speed,course,vessel["lat"],vessel["lon"])
+        else:
+            observations[ident]=(stamp,speed)
     return observations
 
 
@@ -327,6 +343,110 @@ def motion_check(previous, pending, observations, now):
     return check,observations,next_pending
 
 
+NAV_RULES=("ais_course","ais_loop","ais_consistency")
+NAV_WINDOW_SECONDS=1200
+NAV_MAX_POINTS=24
+NAV_EVENT_SECONDS=600
+
+
+def course_delta(a,b):
+    """Signed shortest angular difference, including 359/0 wrap."""
+    return (b-a+180)%360-180
+
+
+def navigation_interval(a,b):
+    from core.local_ai_maritime import distance_km
+    dt=b[0]-a[0]
+    distance=distance_km(a[3],a[4],b[3],b[4])
+    implied=distance*3600/(1.852*dt)
+    # Large disagreement with BOTH reported speeds; not proof of bad RF or
+    # spoofing. Field ages may differ in the compact AIS feed.
+    conflict=implied>70 and implied>3*max(a[1],b[1])+20
+    return distance,conflict
+
+
+def navigation_checks(previous, observations, now):
+    """Bounded in-memory history; aggregate results only, no identities in alerts."""
+    titles={
+        "ais_course":"abrupt course change confirmed by a following report",
+        "ais_loop":"possible circular movement in recent reported positions",
+        "ais_consistency":"two consecutive inconsistent speed/position intervals",
+    }
+    if not observations:
+        return {key:result("unknown","No eligible fresh commercial AIS navigation reports") for key in NAV_RULES},{}
+    history={}
+    eligible={key:0 for key in NAV_RULES}
+    hits={key:0 for key in NAV_RULES}
+    for ident,point in observations.items():
+        old=[p for p in previous.get(ident,[]) if 0<=now-p[0]<=NAV_WINDOW_SECONDS]
+        if old:
+            delta=point[0]-old[-1][0]
+            if delta<0 or delta>150:
+                old=[]
+            elif delta<15:
+                # Duplicate/cached report never advances or replaces evidence.
+                history[ident]=old
+                continue
+        points=(old+[point])[-NAV_MAX_POINTS:]
+        history[ident]=points
+        if len(points)<3:
+            continue
+        intervals=[navigation_interval(a,b) for a,b in zip(points,points[1:])]
+        # Check recent triples; do not combine different vessels or windows.
+        course_possible=consistency_hit=course_hit=False
+        for i in range(len(points)-2):
+            a,b,c=points[i:i+3]
+            if now-c[0]>NAV_EVENT_SECONDS:
+                continue
+            if intervals[i][1] and intervals[i+1][1]:
+                consistency_hit=True
+            if (min(a[1],b[1],c[1])>=3 and all(p[2] is not None for p in (a,b,c))
+                    and not intervals[i][1] and not intervals[i+1][1]
+                    and min(intervals[i][0],intervals[i+1][0])>=.02):
+                course_possible=True
+                if abs(course_delta(a[2],b[2]))>=90 and abs(course_delta(b[2],c[2]))<=30:
+                    course_hit=True
+        eligible["ais_consistency"]+=1
+        hits["ais_consistency"]+=int(consistency_hit)
+        eligible["ais_course"]+=int(course_possible)
+        hits["ais_course"]+=int(course_hit)
+        # Possible loop: contiguous track, at least seven fresh moving COG
+        # reports, coherent turn direction, plausible positions, and near
+        # return relative to path length. Never claim a completed circle.
+        loop_possible=loop_hit=False
+        from core.local_ai_maritime import distance_km
+        for start in range(max(0,len(points)-NAV_MAX_POINTS),len(points)-6):
+            segment=points[start:]
+            legs=intervals[start:]
+            if (segment[-1][0]-segment[0][0]<300 or
+                    any(p[1]<3 or p[2] is None for p in segment) or
+                    any(bad or dist<.02 for dist,bad in legs)):
+                continue
+            loop_possible=True
+            turns=[course_delta(a[2],b[2]) for a,b in zip(segment,segment[1:])]
+            total=sum(turns)
+            absolute=sum(abs(v) for v in turns)
+            path=sum(dist for dist,_ in legs)
+            displacement=distance_km(segment[0][3],segment[0][4],segment[-1][3],segment[-1][4])
+            if (abs(total)>=300 and absolute and abs(total)/absolute>=.8 and
+                    all(abs(v)<=120 for v in turns) and path>=.5 and displacement<=.35*path):
+                loop_hit=True
+                break
+        eligible["ais_loop"]+=int(loop_possible)
+        hits["ais_loop"]+=int(loop_hit)
+    checks={}
+    for key in NAV_RULES:
+        if hits[key]:
+            checks[key]=result("bad",f"{hits[key]} eligible ordinary vessel(s): {titles[key]}. Normal manoeuvres or AIS data quality may explain this.",
+                               confirmed_count=hits[key],comparable_count=eligible[key])
+        elif eligible[key]:
+            checks[key]=result("ok",f"{eligible[key]} comparable vessel observation sequence(s); no confirmed pattern in the retained window",
+                               comparable_count=eligible[key])
+        else:
+            checks[key]=result("unknown","Waiting for sufficient distinct fresh reports and required AIS fields")
+    return checks,history
+
+
 def collect(root, now):
     checks=history_checks(root,now)
     from core import receiver_manager
@@ -346,9 +466,12 @@ def collect(root, now):
             from core import receiver_monitor
             try:
                 payload,_=receiver_monitor._read_ais_ships()
-                checks["_motion_observations"]=motion_observations(payload,now)
+                navigation=motion_observations(payload,now,navigation=True)
+                checks["_navigation_observations"]=navigation
+                checks["_motion_observations"]=None if navigation is None else {ident:p[:2] for ident,p in navigation.items()}
             except (OSError,ValueError,TypeError,KeyError,OverflowError):
                 checks["_motion_observations"]=None
+                checks["_navigation_observations"]=None
     usb=health.usb_observation()
     checks["usb_identity"]=result({"attention":"bad","ok":"ok"}.get(usb["status"],"unknown"),"Kernel USB identity: "+usb["status"])
     resources=health.resources(root)
@@ -474,10 +597,12 @@ class Monitor:
         self.generation=0
         self.motion_previous={}
         self.motion_pending={}
+        self.navigation_history={}
 
     def reset_motion(self):
         self.motion_previous={}
         self.motion_pending={}
+        self.navigation_history={}
 
     def get_state(self):
         if self.state is None:
@@ -521,7 +646,7 @@ class Monitor:
             self.state=candidate
             if action=="reset":
                 self.streak.pop(rule,None)
-                if rule=="ais_motion":
+                if rule=="ais_motion" or rule in NAV_RULES:
                     self.reset_motion()
                 self.generation+=1
             return self.snapshot()
@@ -535,7 +660,9 @@ class Monitor:
             generation=self.generation
         checks=dict(collect(self.root,now))
         checks.pop("_motion_observations",None)
-        checks["ais_motion"]=result("unknown","Movement confirmation only advances during scheduled observations")
+        checks.pop("_navigation_observations",None)
+        for key in ("ais_motion",*NAV_RULES):
+            checks[key]=result("unknown","Movement confirmation only advances during scheduled observations")
         with self.lock:
             if generation!=self.generation or not permitted():
                 raise ValueError("Monitor changed; retry the recheck.")
@@ -559,7 +686,7 @@ class Monitor:
                                        severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()},
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. No distress or wrongdoing inferred. Density is simultaneous received targets, not unique vessels: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. Density is simultaneous received targets, not unique vessels: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now
@@ -573,6 +700,7 @@ class Monitor:
             generation=self.generation
         checks=dict(collect(self.root,now))
         observations=checks.pop("_motion_observations",None)
+        navigation=checks.pop("_navigation_observations",None)
         with self.lock:
             if generation!=self.generation:
                 return
@@ -588,6 +716,8 @@ class Monitor:
                 self.reset_motion()
             checks["ais_motion"], self.motion_previous, self.motion_pending=motion_check(
                 self.motion_previous,self.motion_pending,observations,now)
+            nav_checks,self.navigation_history=navigation_checks(self.navigation_history,navigation,now)
+            checks.update(nav_checks)
             events=advance(candidate,streak,checks,now)
             if events:
                 save(self.root,candidate)
