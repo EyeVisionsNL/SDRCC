@@ -376,6 +376,7 @@ def infer(question, evidence=None):
                     "No external feeds, tools, commands or receiver control. "
                     "This search is restricted to retained validated ordinary vessel reports; absence is not proof a vessel is absent. "
                     "If ambiguous, list candidate names and MMSIs and ask the user to select one; never guess. "
+                    "If report_not_eligible, a matching feed entry exists but does not meet lookup requirements; never say the vessel was not received. "
                     "If no match, inactive or unavailable, explain the limitation without inventing vessel data. "
                     "A last report may be old; state report age and do not claim a current location. "
                     "Reported speed, course, navigation status and destination are self-reported, not predictions or confirmed route. "

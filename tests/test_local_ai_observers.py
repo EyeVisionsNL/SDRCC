@@ -112,8 +112,29 @@ class MaritimeTests(unittest.TestCase):
         result = maritime.search_vessels(rows, "123456782")
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["matches"][0]["name"], "CARGO TWO")
-        self.assertEqual(maritime.search_vessels(rows, "POLICE")["status"], "not_found")
+        self.assertEqual(maritime.search_vessels(rows, "POLICE")["status"], "report_not_eligible")
         self.assertEqual(maritime.search_vessels(None, "cargo")["status"], "unavailable")
+
+    def test_vessel_other_profile_and_ineligible_exact_match(self):
+        rows = [self.row("123456781", shipname="RIGEL", shiptype=99, speed=0, last_signal=11),
+                self.row("123456782", shipname="RIGEL STAR", shiptype=70),
+                self.row("123456783", shipname="STALE", last_signal=86401),
+                self.row("123456784", shipname="UNVERIFIED", validated=0)]
+        result = maritime.search_vessels(rows, "rigel")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["matches"][0]["mmsi"], "123456781")
+        self.assertEqual(result["matches"][0]["speed_knots"], 0)
+        self.assertEqual(result["matches"][0]["profile"], "vessel")
+        rows[0]["validated"] = 0
+        result = maritime.search_vessels(rows, "RIGEL")
+        self.assertEqual(result["status"], "report_not_eligible")
+        self.assertEqual(result["matches"], [])
+        self.assertEqual(maritime.search_vessels(rows, "STALE")["status"], "report_not_eligible")
+        self.assertEqual(maritime.search_vessels(rows, "UNVERIFIED")["status"], "report_not_eligible")
+        self.assertEqual(maritime.search_vessels(rows, "UNKNOWN")["status"], "not_found")
+        rows[0]["validated"] = 1
+        rows.append(self.row("123456785", shipname="RIGEL", shiptype=99, validated=0))
+        self.assertEqual(maritime.search_vessels(rows, "RIGEL")["status"], "ambiguous")
 
     def test_vessel_native_history_bounds_and_no_ambiguous_request(self):
         now = 1770000000
