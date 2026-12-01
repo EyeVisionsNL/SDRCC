@@ -108,9 +108,9 @@ def atis_history(root, now, period="24h"):
                 return dict(base, status="unavailable")
             fields = ("decoded","ais_matched","photo_found")
             projections = [f"SUM(CASE WHEN {c}=1 THEN 1 ELSE 0 END)" if c in cols else "NULL" for c in fields]
-            n, *values = db.execute("SELECT COUNT(*), "+",".join(projections)+" FROM (SELECT * FROM atis_events WHERE ts > ? AND ts <= ? LIMIT 60001)", (now-86400,now)).fetchone()
+            n, *values = db.execute("SELECT COUNT(*), "+",".join(projections)+" FROM (SELECT * FROM atis_events WHERE ts > ? AND ts <= ? LIMIT 60001)", (start,now)).fetchone()
             if n > 60000:
-                return dict(base,status="unavailable")
+                return dict(base,status="unavailable",reason="ATIS event limit exceeded; select a shorter period.")
             data={c: (v if v is not None else (0 if c in cols and n == 0 else None)) for c,v in zip(fields,values)}
             decoded,matched,photos=(data[c] for c in fields)
             return dict(base,status="ok" if n else "no_events",candidates=n,**data,
