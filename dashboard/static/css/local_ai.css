@@ -320,3 +320,18 @@
 
 #tab-intelligence .ai-assessment-stale { color:#fcd34d; background:#28253a; border:1px solid #79582c; border-radius:6px; padding:7px 9px; margin-bottom:8px; white-space:normal; }
 #tab-intelligence .ai-assessment-stale[hidden] { display:none !important; }
+
+/* Intelligence Feed: existing observer layout, category accents and expandable AI text. */
+#tab-intelligence .ai-subnav [data-ai-view="intelligence_feed"] { --ai-tab-accent:#38bdf8; }
+#tab-intelligence .ai-feed-entry { border:1px solid #26364b; border-left:3px solid #a78bfa; border-radius:7px; padding:8px 10px; margin:6px 0; overflow-wrap:anywhere; }
+#tab-intelligence .ai-feed-entry[data-category="maritime"] { border-left-color:#2dd4bf; }
+#tab-intelligence .ai-feed-entry[data-category="aviation"] { border-left-color:#60a5fa; }
+#tab-intelligence .ai-feed-entry[data-category="recovery"] { border-left-color:#86efac; }
+#tab-intelligence .ai-feed-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:5px 10px; color:#7dd3fc; }
+#tab-intelligence .ai-feed-entry p { margin:4px 0; }
+#tab-intelligence .ai-feed-state { font-size:.72rem; color:#94a3b8; font-weight:600; }
+#tab-intelligence .ai-feed-state[data-state="open"] { color:#fbbf24; }
+#tab-intelligence .ai-feed-state[data-state="failed"],#tab-intelligence .ai-feed-state[data-state="manual_failed"] { color:#fca5a5; }
+#tab-intelligence .ai-feed-state[data-state="cleared"],#tab-intelligence .ai-feed-state[data-state="verified"] { color:#86efac; }
+#tab-intelligence .ai-feed-analysis { margin-top:6px; border-top:1px solid #26364b; padding-top:5px; }
+#tab-intelligence .ai-feed-analysis summary { color:#c4b5fd; cursor:pointer; }

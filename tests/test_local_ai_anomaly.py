@@ -31,6 +31,44 @@ class AnomalyTests(unittest.TestCase):
         self.assertTrue(compact["open_alerts"][0]["acknowledged"])
         self.assertIsNone(anomaly.model_evidence({"status": "unavailable"})["open_alert_count"])
 
+    def test_feed_groups_alerts_assessments_and_recovery(self):
+        from core import local_ai_recovery as recovery
+        now=1770000000
+        stamp=anomaly.reception.utc
+        first={"id":"episode","rule":"ais_course","title":"Course","transition":"opened","timestamp":stamp(now-180),"detail":"Course change",
+               "local_vessels":[{"name":"TEST CARGO","mmsi":"123456789","measurement":"100 deg"}]}
+        cleared=dict(first,transition="cleared",timestamp=stamp(now-60),detail="Normal observation")
+        open_event={"id":"other","rule":"adsb_samples","title":"Samples","transition":"opened","timestamp":stamp(now-120),"detail":"Zero samples"}
+        job={"id":"episode","rule":"ais_course","opened_utc":first["timestamp"],"observation":first["detail"],"status":"completed","answer":"Generated assessment"}
+        source={"status":"monitoring","active":[open_event],"history":[cleared,open_event,first],"incident_jobs":[job],"observed_utc":stamp(now)}
+        rec={"status":"observed","recent":[{"receiver":"RX02","outcome":"verified","time_utc":stamp(now-30),"attempts":1,"seconds":10}],"last_scan_utc":stamp(now)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with patch.object(anomaly,"instance") as monitor,patch.object(recovery,"snapshot",return_value=rec):
+                monitor.return_value.snapshot.return_value=source
+                data=anomaly.feed_snapshot(root,now=now)
+                self.assertEqual(data["matched"],3)
+                self.assertEqual(data["open_alert_count"],1)
+                self.assertEqual(data["analysis_count"],1)
+                self.assertEqual([e["state"] for e in data["entries"]],["verified","cleared","open"])
+                row=data["entries"][1]
+                self.assertEqual(row["observation"],"Course change")
+                self.assertEqual(row["latest_detail"],"Normal observation")
+                self.assertEqual(row["analysis"]["answer"],"Generated assessment")
+                self.assertEqual(row["local_vessels"][0]["mmsi"],"123456789")
+                compact=anomaly.feed_model_evidence(data)
+                self.assertNotIn("123456789",str(compact))
+                self.assertNotIn("Generated assessment",str(compact))
+                self.assertEqual(anomaly.feed_snapshot(root,"open",now=now)["matched"],1)
+                self.assertEqual(anomaly.feed_snapshot(root,"maritime",now=now)["matched"],1)
+                self.assertEqual(anomaly.feed_snapshot(root,"station",now=now)["matched"],0)
+                self.assertEqual(list(root.iterdir()),[])
+                monitor.return_value.snapshot.return_value={"status":"unavailable"}
+                data=anomaly.feed_snapshot(root,now=now)
+                self.assertEqual(data["status"],"partial")
+                self.assertIsNone(data["open_alert_count"])
+                self.assertEqual(data["matched"],1)
+
     def test_history_comparison_and_active_coverage(self):
         now=1770000000
         with tempfile.TemporaryDirectory() as tmp:

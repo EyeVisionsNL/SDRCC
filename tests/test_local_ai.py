@@ -311,7 +311,7 @@ class LocalAI(unittest.TestCase):
         import re
         template = (Path(__file__).resolve().parents[1] / "dashboard/templates/index.html").read_text()
         labels = re.findall(r'data-ai-view="[^"]+" aria-pressed="(?:true|false)">([^<]+)</button>', template)
-        self.assertEqual(len(labels), 11)
+        self.assertEqual(len(labels), 12)
         self.assertTrue(set(labels).issubset({row[0] for row in knowledge.ENTRIES}))
         self.assertIsNone(knowledge.direct_answer("Hoeveel AIS berichten vandaag via RF Optimization?", {}))
         self.assertIsNone(knowledge.direct_answer("Stop Radio Receiver", {}))
@@ -419,6 +419,22 @@ class LocalAI(unittest.TestCase):
             self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":"reset","rule":"ram","id":"episode"}).status_code,200)
             monitor.alert_action.assert_called_once_with("reset","ram","episode")
             self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":"reset","rule":"ram","id":"episode"},headers={"Origin":"https://foreign.example"}).status_code,403)
+
+    def test_intelligence_feed_api(self):
+        from core import local_ai_anomaly
+        evidence={"kind":"intelligence_feed","entries":[]}
+        compact={"kind":"intelligence_feed","excerpt_count":0}
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(local_ai_anomaly,"feed_snapshot",return_value=evidence) as read,patch.object(local_ai_anomaly,"feed_model_evidence",return_value=compact),patch.object(ai,"infer",return_value="summary") as infer:
+            result=self.client.post("/api/local-ai/inspect",json={"kind":"intelligence_feed","feed_category":"aviation"})
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(result.get_json()["evidence"],evidence)
+            read.assert_called_once_with(ai.ROOT,"aviation")
+            infer.assert_not_called()
+            result=self.client.post("/api/local-ai/inspect",json={"kind":"intelligence_feed","feed_category":"open","question":"Summarize"})
+            self.assertEqual(result.get_json()["answer"],"summary")
+            infer.assert_called_once_with("Summarize",evidence=compact)
+            self.assertEqual(self.client.post("/api/local-ai/inspect",json={"kind":"intelligence_feed","feed_category":"invalid"}).status_code,400)
+            self.assertEqual(self.client.post("/api/local-ai/inspect",json={"kind":"intelligence_feed","feed_category":[]} ).status_code,400)
 
     def test_daily_briefing_api(self):
         from core import local_ai_briefing
