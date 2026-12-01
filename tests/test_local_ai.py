@@ -252,6 +252,25 @@ class LocalAI(unittest.TestCase):
             self.assertNotIn("evidence", result.get_json())
             self.assertEqual(observe.call_count, 2)
 
+    def test_atis_chat_uses_existing_correlation_history(self):
+        from core import local_ai_maritime, local_ai_reception
+        evidence={"kind":"atis_analysis","status":"ok","period":"7d"}
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer",return_value="answer") as infer,patch.object(local_ai_maritime,"atis_snapshot",return_value=evidence) as read,patch.object(local_ai_reception,"read_evidence",return_value={"period":"7d"}) as reception:
+            q="Hoeveel ATIS matches afgelopen week?"
+            result=self.client.post("/api/local-ai/chat",json={"question":q})
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(result.get_json()["evidence"],evidence)
+            read.assert_called_once_with(ai.ROOT,"7d")
+            infer.assert_called_once_with(q,evidence=evidence)
+            reception.assert_not_called()
+            result=self.client.post("/api/local-ai/chat",json={"question":"Summarize","reception_period":"atis_30d"})
+            self.assertEqual(result.status_code,200)
+            read.assert_called_with(ai.ROOT,"30d")
+            result=self.client.post("/api/local-ai/chat",json={"question":q,"reception_period":"7d"})
+            self.assertEqual(result.get_json()["evidence"],{"period":"7d"})
+            reception.assert_called_once_with(ai.ROOT,"7d")
+            self.assertEqual(read.call_count,2)
+
     def test_live_adsb_chat_and_comparison_routing(self):
         from core import local_ai_aviation, local_ai_reception
         live={"kind":"aviation","status":"ok","aircraft":0}

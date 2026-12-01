@@ -133,6 +133,12 @@
       evidenceText.textContent = lines.join("\n");
       return;
     }
+    if (data.kind === "atis_analysis") {
+      evidence.querySelector("summary").textContent = "ATIS / AIS Correlation · recorded statistics";
+      evidenceText.textContent = [data.source, data.window_start_utc+" → "+data.window_end_utc,
+        "Status: "+data.status,data.scope,...atisEvidenceLines(data)].join("\n");
+      return;
+    }
     if (data.kind === "maritime_chat") {
       evidence.querySelector("summary").textContent = "Live AIS · station observations";
       const ais = data.ais || {};
@@ -148,7 +154,7 @@
             (vessel.reported_destination ? " · Destination: " + vessel.reported_destination : ""));
         }
       }
-      lines.push("ATIS (24h, station-wide): " + (data.atis?.status || "unavailable"));
+      lines.push("ATIS (24h, station-wide): " + (data.atis?.status || "unavailable"),...atisEvidenceLines(data.atis||{}));
       evidenceText.textContent = lines.join("\n");
       return;
     }
@@ -234,6 +240,12 @@
     const name = document.createElement("span"), val = document.createElement("strong");
     name.textContent = label; val.textContent = display(value);
     tile.append(name, val); inspectMetrics.append(tile);
+  }
+  function atisEvidenceLines(a) {
+    return ["Candidates: "+display(a.candidates)+" · Decoded: "+display(a.decoded)+" · AIS matched: "+display(a.ais_matched)+" · Photos found: "+display(a.photo_found),
+      "Decode / candidates: "+numberUnit(a.decode_pct,"%")+" · AIS match / decoded: "+numberUnit(a.ais_match_pct,"%")+" · Photos / decoded: "+numberUnit(a.photo_pct,"%"),
+      "Decoded without recorded match: "+display(a.decoded_without_match),
+      "Recorded events, not unique vessels or all voice transmissions. No per-channel data or confirmed speaker identification."];
   }
   const signedPct = value => value == null ? "Unavailable" : (value > 0 ? "+" : "") + value + "%";
   function detailTable(title, headers, rows, outcomeColumn = -1) {
@@ -799,8 +811,13 @@
         lines.push("", "Nearest ordinary vessel examples" + (ais.examples_limited ? " (limited)" : "") + ":");
         for (const row of ais.nearest_examples) lines.push(row.name + " · " + row.profile + " · " + row.distance_km + " km · " + numberUnit(row.speed_knots, "kn"));
       }
-      lines.push("", "ATIS history (station-wide): " + atis.status,
-        "Candidates: " + display(atis.candidates) + " · decoded: " + display(atis.decoded) + " · photos: " + display(atis.photo_found));
+      lines.push("", "ATIS history (station-wide): " + atis.status,...atisEvidenceLines(atis));
+      detailTable("ATIS / AIS correlation · last 24h",["Stage","Recorded events","Ratio"],[
+        ["ATIS-like candidates",atis.candidates,"—"],["Decoded",atis.decoded,numberUnit(atis.decode_pct,"%")+" of candidates"],
+        ["AIS matched",atis.ais_matched,numberUnit(atis.ais_match_pct,"%")+" of decoded"],
+        ["Photos found",atis.photo_found,numberUnit(atis.photo_pct,"%")+" of decoded"],
+        ["Decoded without recorded match",atis.decoded_without_match,"—"]
+      ]);
     }
     if (data.kind === "station_health" && data.recovery_history) {
       const recovery = data.recovery_history;
@@ -1025,7 +1042,8 @@
     const lookup = vesselQuery.value.trim();
     const q = question.value.trim() || (vesselMode ? "Summarize the vessel and its recent observed history." :
       period.value==="live_adsb" ? "Summarize current aviation observations." :
-      period.value==="adsb_compare" ? "Compare the observed ADS-B reception statistics." : "");
+      period.value==="adsb_compare" ? "Compare the observed ADS-B reception statistics." :
+      period.value.startsWith("atis_") ? "Summarize the recorded ATIS decoding and AIS correlation statistics." : "");
     if (!q || pending || send.disabled) return;
     if (vesselMode && lookup.length < 2) {
       answer.textContent = "Enter a vessel name or 9-digit MMSI.";

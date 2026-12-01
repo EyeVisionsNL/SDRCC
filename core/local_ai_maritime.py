@@ -59,9 +59,39 @@ def finite(value):
         return None
 
 
-def atis_history(root, now):
+ATIS_MODES = {"atis_24h":"24h","atis_7d":"7d","atis_30d":"30d"}
+ATIS_QUERY = re.compile(r"\b(?:atis|marifoon|vhf)\b",re.I)
+ATIS_METRIC = re.compile(r"\b(?:hoeveel|how many|percentage|percent|ratio|rate|statistiek\w*|statistics|decode\w*|gedecodeerd|gematcht|matches|matchpercentage|match\w*|correlat\w*|koppeling\w*)\b",re.I)
+ATIS_HELP = re.compile(r"\b(?:knop|button|menu|tabblad|install\w*|instell\w*|settings|configur\w*|how to|hoe werkt|waar vind)\b",re.I)
+ATIS_OTHER_TIME = re.compile(r"\b(?:gisteren|eergisteren|yesterday|vandaag|today|sinds|since|vorige|previous|tomorrow|morgen)\b",re.I)
+
+
+def atis_question_period(question):
+    """Only unambiguous statistics requests; application help stays separate."""
+    if not ATIS_QUERY.search(question) or not ATIS_METRIC.search(question) or ATIS_HELP.search(question) or AVIATION_WORDS.search(question):
+        return None
+    periods=[period for period,pattern in local_ai_reception.PERIODS if re.search(pattern,question,re.I)]
+    if len(periods)==1 and not ATIS_OTHER_TIME.search(question):
+        return periods[0]
+    if periods or ATIS_OTHER_TIME.search(question) or HISTORY_WORDS.search(question):
+        return None
+    return "24h"
+
+
+def _ratio(n,d):
+    return round(100*n/d,1) if n is not None and d is not None and 0<=n<=d and d>0 else None
+
+
+def atis_history(root, now, period="24h"):
+    """Read the existing decoder/match/photo funnel once; no new collector."""
+    if period not in local_ai_reception.WINDOWS:
+        raise ValueError("Unsupported ATIS history period")
     source = "data/analytics/atis_statistics.sqlite3"
-    base = {"source": source, "period": "24h", "scope": "Station-wide events, not unique vessels or radius-filtered counts"}
+    start=now-local_ai_reception.WINDOWS[period]
+    base = {"source": source, "period": period,
+            "window_start_utc":local_ai_reception.utc(int(start)),
+            "window_end_utc":local_ai_reception.utc(int(now)),
+            "scope": "Station-wide recorded events, not unique vessels, voice transmissions or radius-filtered counts. Match means existing unique recent AIS correlation, not confirmed speaker identity. No per-channel history or monitoring coverage is recorded."}
     if not features.feature_enabled("traffic_voice"):
         return dict(base, status="disabled")
     path = root / source
@@ -81,10 +111,20 @@ def atis_history(root, now):
             n, *values = db.execute("SELECT COUNT(*), "+",".join(projections)+" FROM (SELECT * FROM atis_events WHERE ts > ? AND ts <= ? LIMIT 60001)", (now-86400,now)).fetchone()
             if n > 60000:
                 return dict(base,status="unavailable")
-            return dict(base,status="ok" if n else "no_events",candidates=n,
-                        **{c: (v if v is not None else (0 if c in cols and n == 0 else None)) for c,v in zip(fields,values)})
+            data={c: (v if v is not None else (0 if c in cols and n == 0 else None)) for c,v in zip(fields,values)}
+            decoded,matched,photos=(data[c] for c in fields)
+            return dict(base,status="ok" if n else "no_events",candidates=n,**data,
+                        decode_pct=_ratio(decoded,n),ais_match_pct=_ratio(matched,decoded),
+                        photo_pct=_ratio(photos,decoded),
+                        decoded_without_match=(decoded-matched if decoded is not None and matched is not None and 0<=matched<=decoded else None))
     except (OSError,sqlite3.Error):
         return dict(base,status="unavailable")
+
+
+def atis_snapshot(root, period, *, now=None):
+    now=time.time() if now is None else now
+    return dict(atis_history(root,now,period),kind="atis_analysis",
+                observed_utc=local_ai_reception.utc(int(now)))
 
 
 def summarize(payload, home, radius, *, question=None):
