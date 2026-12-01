@@ -38,6 +38,7 @@ RULES={
     "adsb_density":"ADS-B received traffic density",
     "adsb_samples":"ADS-B raw sample flow",
     "adsb_drops":"ADS-B dropped samples",
+    "adsb_fields":"ADS-B reported field quality",
     "ais_density":"AIS received traffic density",
     "ais_motion":"AIS abrupt reported speed drop",
     "ais_course":"AIS abrupt reported course change",
@@ -69,6 +70,7 @@ ADVICE = {
     "adsb_density":"Compare receiver availability and normal aviation traffic. Received counts are not total traffic or unique flights.",
     "adsb_samples":"Check readsb raw sample counters, receiver connection and service logs. Zero aircraft alone is not a sample-flow failure.",
     "adsb_drops":"Review readsb statistics and CPU/USB load. Dropped samples are a decoder observation, not proof of the underlying cause.",
+    "adsb_fields":"Check readsb data quality and decoder logs. Local plausibility bounds are not flight safety limits; missing or asynchronous fields are not proof of a fault.",
     "ais_density":"Compare reception coverage and normal port traffic patterns. This is a received-count anomaly, not proof of congestion or a fault.",
     "ais_motion":"Check ordinary vessel observations in AIS-Catcher. Port manoeuvres and stale or incorrect AIS fields can explain a speed change; this is not a distress alert.",
     "ais_course":"Review received course reports; harbour turns and navigation manoeuvres may be normal.",
@@ -528,8 +530,23 @@ def adsb_window_checks(window):
     return {"adsb_samples":flow,"adsb_drops":quality}
 
 
+def adsb_field_check(data):
+    if data.get("status")!="ok":
+        return result("unknown",data.get("reason","Fresh aircraft fields unavailable"))
+    n=data["comparable"]
+    bad=data["outside_rows"]
+    detail=f"{bad}/{n} reports outside local diagnostic field bounds; {data['eligible']} eligible reports; station-wide"
+    if n<10:
+        return result("unknown","Insufficient comparable reports; "+detail)
+    ratio=bad/n
+    state="bad" if bad>=5 and ratio>=.2 else "ok" if ratio<=.05 else "hold"
+    return result(state,detail,snapshot_epoch=data["snapshot_epoch"],
+                  comparable_count=n,outside_count=bad,outside_pct=round(100*ratio,2))
+
+
 def collect(root, now):
     checks=history_checks(root,now)
+    checks["adsb_fields"]=result("unknown","ADS-B not verified active; observation paused")
     checks.update({key:result("unknown","ADS-B not verified active; observation paused") for key in ADSB_WINDOW_RULES})
     from core import receiver_manager
     for label,key in (("AIS","ais"),("ADS-B","adsb")):
@@ -548,6 +565,8 @@ def collect(root, now):
             if service["status"]=="ok":
                 stats=local_ai_aviation.fresh_json(receiver_monitor.READSB_STATS_FILES,now,15)
                 checks.update(adsb_window_checks(local_ai_aviation.decoder_window(stats,now)))
+                aircraft=local_ai_aviation.fresh_json(receiver_monitor.READSB_AIRCRAFT_FILES,now,5)
+                checks["adsb_fields"]=adsb_field_check(local_ai_aviation.quality_snapshot(aircraft,now))
         elif key=="ais":
             from core import receiver_monitor
             try:
@@ -743,12 +762,14 @@ class Monitor:
         self.navigation_history={}
         self.incident_running=None
         self.adsb_window_end=None
+        self.adsb_field_stamp=None
 
     def reset_motion(self):
         self.motion_previous={}
         self.motion_pending={}
         self.navigation_history={}
         self.adsb_window_end=None
+        self.adsb_field_stamp=None
 
     def get_state(self):
         if self.state is None:
@@ -844,7 +865,7 @@ class Monitor:
                                        severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()},
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown; no automatic recovery. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown; no automatic recovery. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now
@@ -887,6 +908,12 @@ class Monitor:
                         checks[key]=result("unknown","Waiting for a distinct fresh readsb statistics interval")
                 else:
                     self.adsb_window_end=end
+            stamp=checks.get("adsb_fields",{}).get("snapshot_epoch")
+            if stamp is not None:
+                if self.adsb_field_stamp is not None and stamp-self.adsb_field_stamp<30:
+                    checks["adsb_fields"]=result("unknown","Waiting for a distinct fresh aircraft snapshot")
+                else:
+                    self.adsb_field_stamp=stamp
             events=advance(candidate,streak,checks,now)
             if events:
                 save(self.root,candidate)

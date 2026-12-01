@@ -117,6 +117,33 @@ class AnomalyTests(unittest.TestCase):
             db.execute("UPDATE samples SET adsb_on=0 WHERE ts=?",(now-60,))
             self.assertEqual(anomaly.density_check(db,now,"adsb")["state"],"unknown")
 
+    def test_adsb_field_quality_confirmation_and_unknown(self):
+        now=1770000000
+        def reading(stamp,n,bad):
+            return {"adsb_fields":anomaly.adsb_field_check({"status":"ok","snapshot_epoch":stamp,
+                        "comparable":n,"outside_rows":bad,"eligible":n})}
+        self.assertEqual(reading(now,9,9)["adsb_fields"]["state"],"unknown")
+        self.assertEqual(reading(now,20,4)["adsb_fields"]["state"],"hold")
+        self.assertEqual(reading(now,20,5)["adsb_fields"]["state"],"bad")
+        self.assertEqual(reading(now,20,1)["adsb_fields"]["state"],"ok")
+        with tempfile.TemporaryDirectory() as tmp:
+            monitor=anomaly.Monitor(Path(tmp))
+            with patch.object(anomaly,"collect",side_effect=[
+                reading(now,20,5),reading(now,20,5),reading(now+120,20,5),
+                reading(now+180,20,5),reading(now+240,20,5),
+                reading(now+300,0,0),reading(now+360,20,0),
+                reading(now+420,20,0),reading(now+480,20,0)]):
+                for i in range(4):
+                    monitor.tick(lambda:True,now=now+i*60)
+                    self.assertFalse(monitor.snapshot()["active"])
+                monitor.tick(lambda:True,now=now+240)
+                self.assertEqual(monitor.snapshot()["active"][0]["rule"],"adsb_fields")
+                monitor.tick(lambda:True,now=now+300)
+                self.assertEqual(len(monitor.snapshot()["active"]),1)
+                for i in (6,7,8):
+                    monitor.tick(lambda:True,now=now+i*60)
+                self.assertFalse(monitor.snapshot()["active"])
+
     def test_adsb_sample_flow_and_drop_ratio(self):
         from core import local_ai_aviation as aviation
         now=1770000000

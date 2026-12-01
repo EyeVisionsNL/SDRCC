@@ -96,7 +96,8 @@
           "Vertical motion: "+JSON.stringify(data.vertical_motion||{}),
           "Altitude bands: "+JSON.stringify(data.altitude_bands),"Categories: "+JSON.stringify(data.categories),
           "Mean altitude: "+numberUnit(data.altitude_mean_ft,"ft")+" · Mean speed: "+numberUnit(data.speed_mean_knots,"kn"),
-          "Max range: "+numberUnit(data.max_range_nm,"NM")+" · Station rate: "+numberUnit(data.message_rate_station,"msg/s"));
+          "Max range: "+numberUnit(data.max_range_nm,"NM")+" · Station rate: "+numberUnit(data.message_rate_station,"msg/s"),
+          ...aviationFieldLines(data.field_quality));
       }
       evidenceText.textContent=lines.join("\n");
       return;
@@ -342,6 +343,13 @@
     }
     inspectData.append(block);
   }
+  function aviationFieldLines(q) {
+    if(!q)return [];
+    return ["Field quality: "+display(q.outside_rows)+"/"+display(q.comparable)+" comparable reports outside local diagnostic bounds",
+      ...Object.entries(q.fields||{}).map(([k,v])=>k+": "+v.usable+" usable / "+v.missing+" missing / "+v.outside+" outside"),
+      "Barometric/geometric altitude differences >=5000 ft: "+q.altitude_disagreements+"/"+q.altitude_pairs+" pairs",
+      "Vertical rate differences >=6000 ft/min: "+q.vertical_rate_disagreements+"/"+q.vertical_rate_pairs+" pairs",q.scope];
+  }
   function renderAviation(data) {
     metric("Radius",numberUnit(data.radius_km,"km"));
     metric("Positioned aircraft",data.aircraft,data.status==="ok"?"ok":"unknown");
@@ -358,6 +366,12 @@
     distribution("Reported vertical motion · excluding reported ground",data.vertical_motion||{});
     note("Climb / descent threshold: ±500 ft/min; missing rates are unknown. This is not a flight path or landing/takeoff detection.");
     distribution("Altitude distribution · excluding reported ground",data.altitude_bands);
+    const q=data.field_quality;
+    if(q){
+      detailTable("Reported field quality · selected radius",["Field","Usable","Missing","Outside bounds"],
+        Object.entries(q.fields).map(([key,v])=>[key,v.usable,v.missing,v.outside]));
+      note(aviationFieldLines(q).filter((_,i)=>i===0||i>Object.keys(q.fields).length).join("\n"));
+    }
     distribution("Reported / inferred aircraft category",data.categories);
     note("Mean speed: "+numberUnit(data.speed_mean_knots,"kn")+" · altitude samples: "+data.altitude_samples+" · speed samples: "+data.speed_samples);
     note("Station message rate: "+numberUnit(data.message_rate_station,"msg/s")+" · excluded surface targets: "+data.surface_targets_excluded);
@@ -539,7 +553,7 @@
       ["ais_density","ais_motion","ais_course","ais_loop","ais_consistency"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");
     detailTable("Aviation & decoder observations · advisory alerts",["Check","Status","Observation"],
-      ["adsb_density","adsb_samples","adsb_drops"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
+      ["adsb_density","adsb_samples","adsb_drops","adsb_fields"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
     note("Raw sample flow is independent of aircraft count. Missing or repeated statistics windows do not confirm a warning or recovery.");
     activeAlerts(data);
     metric("Auto AI",data.auto_analysis?"Enabled":"Off");

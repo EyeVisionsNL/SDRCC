@@ -52,6 +52,30 @@ class AviationTests(unittest.TestCase):
         for q in ("ADS-B afgelopen week","Welke schepen en vliegtuigen zie ik nu?","Waar vind ik de ADS-B knop?","How many flights yesterday?"):
             self.assertFalse(aviation.is_live_question(q))
 
+    def test_field_quality_uses_shared_freshness_and_excludes_ground(self):
+        now=1770000000
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        def row(i,**kw):
+            return dict({"hex":f"{i:06x}","lat":51.9,"lon":4.31,"seen":1,"seen_pos":1,
+                         "category":"A3","alt_baro":10000,"gs":200},**kw)
+        payload={"now":now,"aircraft":[row(1,alt_geom=16000,baro_rate=1000,geom_rate=-6000),
+            row(2,gs=-10,alt_baro=999999),row(3,alt_baro=None,gs=None),
+            row(4,alt_baro="ground",gs=-1),row(5,category="C1",gs=-1),
+            row(6,seen_pos=40,gs=-1),row(1,seen_pos=10,gs=-1),row(7,lat=54,gs=-1)]}
+        local=aviation.summarize(payload,home,25,now)["field_quality"]
+        self.assertEqual(local["eligible"],3)
+        self.assertEqual(local["comparable"],2)
+        self.assertEqual(local["outside_rows"],1)
+        self.assertEqual(local["fields"]["gs"],{"usable":1,"missing":1,"outside":1})
+        self.assertEqual(local["altitude_disagreements"],1)
+        self.assertEqual(local["vertical_rate_disagreements"],1)
+        station=aviation.quality_snapshot(payload,now)
+        self.assertEqual(station["outside_rows"],2)
+        self.assertEqual(station["eligible"],4)
+        self.assertNotIn("000001",json.dumps(station))
+        self.assertEqual(aviation.quality_snapshot(payload,now+6)["status"],"unavailable")
+        self.assertIsNone(aviation.field_quality([])["outside_pct"])
+
     def test_comparison_adsb_only_and_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
