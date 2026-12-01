@@ -177,6 +177,40 @@ class MaritimeTests(unittest.TestCase):
             with patch.object(maritime.features,"feature_enabled",return_value=False):
                 self.assertEqual(maritime.atis_history(root,now)["status"],"disabled")
 
+    def test_atis_periods_ratios_and_missing_fields(self):
+        now=1770000000
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); path=root/"data/analytics/atis_statistics.sqlite3"
+            path.parent.mkdir(parents=True)
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE atis_events(ts REAL,decoded INTEGER,ais_matched INTEGER,photo_found INTEGER)")
+                db.executemany("INSERT INTO atis_events VALUES(?,?,?,?)",[
+                    (now-10,1,1,1),(now-20,1,0,0),(now-30,0,0,0),
+                    (now-2*86400,1,1,0),(now-10*86400,1,0,0),(now+1,1,1,1)])
+            before=path.read_bytes()
+            with patch.object(maritime.features,"feature_enabled",return_value=True):
+                a=maritime.atis_snapshot(root,"24h",now=now)
+                self.assertEqual(a["kind"],"atis_analysis")
+                self.assertEqual(a["candidates"],3)
+                self.assertEqual(a["decode_pct"],66.7)
+                self.assertEqual(a["ais_match_pct"],50)
+                self.assertEqual(a["photo_pct"],50)
+                self.assertEqual(a["decoded_without_match"],1)
+                self.assertEqual(maritime.atis_history(root,now,"7d")["candidates"],4)
+                self.assertEqual(maritime.atis_history(root,now,"30d")["candidates"],5)
+                self.assertIsNone(maritime.atis_history(root,now-31*86400)["decode_pct"])
+                self.assertEqual(maritime.atis_history(root,now-31*86400)["status"],"no_events")
+                self.assertEqual(path.read_bytes(),before)
+            with self.assertRaises(ValueError):
+                maritime.atis_history(root,now,"invalid")
+        self.assertEqual(maritime.atis_question_period("Hoeveel ATIS matches afgelopen week?"),"7d")
+        self.assertEqual(maritime.atis_question_period("ATIS decode percentage"),"24h")
+        self.assertIsNone(maritime.atis_question_period("Hoe werkt de ATIS knop?"))
+        self.assertIsNone(maritime.atis_question_period("Hoeveel ATIS gisteren?"))
+        self.assertIsNone(maritime.atis_question_period("Hoeveel ATIS en ADS-B?"))
+        self.assertIsNone(maritime._ratio(2,1))
+        self.assertIsNone(maritime._ratio(None,1))
+
     def test_stopped_ais_does_not_read_feed(self):
         with patch.object(health,"observe_service",return_value={"state":"inactive"}), patch("core.receiver_monitor._read_ais_ships") as feed, patch.object(maritime,"atis_history",return_value={"status":"unavailable"}):
             data=maritime.snapshot(Path("/unused"),25,now=1770000000)
