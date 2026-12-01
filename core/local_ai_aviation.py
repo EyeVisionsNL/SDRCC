@@ -79,8 +79,8 @@ def decoder_window(payload,now):
             "samples_lost":counter(local.get("samples_lost")),"messages":counter(sample.get("messages"))}
 
 
-def summarize(payload, home, radius, now):
-    from core import traffic_map
+def positioned_rows(payload, now):
+    """Reuse the same freshness and deduplication for all aircraft observations."""
     if not isinstance(payload,dict) or not isinstance(payload.get("aircraft"),list):
         return {"status":"unavailable","reason":"Fresh aircraft data unavailable."}
     stamp=finite(payload.get("now"))
@@ -89,9 +89,6 @@ def summarize(payload, home, radius, now):
     rows=payload["aircraft"]
     if len(rows)>MAX_ROWS:
         return {"status":"unavailable","reason":"Aircraft observation limit exceeded."}
-    lat,lon=finite(home.get("latitude")),finite(home.get("longitude"))
-    if not home.get("configured") or lat is None or lon is None or abs(lat)>90 or abs(lon)>180:
-        return {"status":"unavailable","reason":"Configure SDRCC Home Position."}
     targets={}
     for row in rows:
         if not isinstance(row,dict):
@@ -106,7 +103,71 @@ def summarize(payload, home, radius, now):
             continue
         previous=targets.get(ident)
         if previous is None or pos_age<previous[0]:
-            targets[ident]=(pos_age,row,distance_km(lat,lon,a,b))
+            targets[ident]=(pos_age,row)
+    return {"status":"ok","stamp":stamp,"rows":[v[1] for v in targets.values()],"source_rows":len(rows)}
+
+
+# Same broad plausibility ranges as the existing aggregate aviation view.
+# These are local diagnostic bounds, not airworthiness or flight limits.
+FIELD_BOUNDS={"alt_baro":(-2000,70000),"alt_geom":(-2000,70000),
+              "gs":(0,2000),"baro_rate":(-15000,15000),"geom_rate":(-15000,15000)}
+
+
+def field_quality(rows):
+    fields={key:{"usable":0,"missing":0,"outside":0} for key in FIELD_BOUNDS}
+    eligible=comparable=affected=alt_pairs=alt_diff=rate_pairs=rate_diff=0
+    for row in rows:
+        if str(row.get("category") or "").upper() in ("C1","C2","C3","C4","C5") or row.get("alt_baro")=="ground":
+            continue
+        eligible+=1
+        values={}
+        outside=False
+        present=False
+        for key,(low,high) in FIELD_BOUNDS.items():
+            raw=row.get(key)
+            value=finite(raw)
+            if raw is None:
+                fields[key]["missing"]+=1
+            elif value is None or not low<=value<=high:
+                fields[key]["outside"]+=1
+                outside=True
+                present=True
+            else:
+                fields[key]["usable"]+=1
+                values[key]=value
+                present=True
+        comparable+=int(present)
+        affected+=int(outside)
+        if "alt_baro" in values and "alt_geom" in values:
+            alt_pairs+=1
+            alt_diff+=int(abs(values["alt_baro"]-values["alt_geom"])>=5000)
+        if "baro_rate" in values and "geom_rate" in values:
+            rate_pairs+=1
+            rate_diff+=int(abs(values["baro_rate"]-values["geom_rate"])>=6000)
+    return {"eligible":eligible,"comparable":comparable,"outside_rows":affected,
+            "outside_pct":round(100*affected/comparable,2) if comparable else None,
+            "fields":fields,"altitude_pairs":alt_pairs,"altitude_disagreements":alt_diff,
+            "vertical_rate_pairs":rate_pairs,"vertical_rate_disagreements":rate_diff,
+            "scope":"Fresh positioned reports excluding explicit ground and surface categories; local diagnostic field bounds only. Barometric/geometric differences may be normal or reflect different field ages. No identity, trajectory, verified manoeuvre or cause inferred."}
+
+
+def quality_snapshot(payload,now):
+    selected=positioned_rows(payload,now)
+    if selected["status"]!="ok":
+        return selected
+    return dict(field_quality(selected["rows"]),status="ok",snapshot_epoch=selected["stamp"])
+
+
+def summarize(payload, home, radius, now):
+    from core import traffic_map
+    selected=positioned_rows(payload,now)
+    if selected["status"]!="ok":
+        return selected
+    lat,lon=finite(home.get("latitude")),finite(home.get("longitude"))
+    if not home.get("configured") or lat is None or lon is None or abs(lat)>90 or abs(lon)>180:
+        return {"status":"unavailable","reason":"Configure SDRCC Home Position."}
+    local=[(row,distance_km(lat,lon,finite(row["lat"]),finite(row["lon"]))) for row in selected["rows"]]
+    local=[(row,distance) for row,distance in local if distance<=radius]
     bins=dict.fromkeys(("Below 5,000 ft","5,000–14,999 ft","15,000–24,999 ft","25,000+ ft","Unknown"),0)
     cats=Counter()
     vertical=dict.fromkeys(("Climbing","Descending","Near level","Unknown"),0)
@@ -115,9 +176,7 @@ def summarize(payload, home, radius, now):
     speeds=[]
     ranges=[]
     ground=helicopters=surface=aircraft_count=0
-    for _,row,distance in targets.values():
-        if distance>radius:
-            continue
+    for row,distance in local:
         category=str(row.get("category") or "").upper()
         if category in ("C1","C2","C3","C4","C5"):
             surface+=1
@@ -166,7 +225,8 @@ def summarize(payload, home, radius, now):
             "altitude_samples":len(altitudes),"speed_mean_knots":round(sum(speeds)/len(speeds),1) if speeds else None,
             "speed_samples":len(speeds),"max_range_nm":round(max(ranges)/1.852,1) if ranges else None,
             "altitude_bands":bins,"categories":dict(sorted(cats.items())),"vertical_motion":vertical,
-            "vertical_rate_sources":vertical_sources,"vertical_threshold_fpm":500,"source_rows":len(rows)}
+            "vertical_rate_sources":vertical_sources,"vertical_threshold_fpm":500,"source_rows":selected["source_rows"],
+            "field_quality":field_quality(row for row,_ in local)}
 
 
 def snapshot(root, radius, *, now=None):
