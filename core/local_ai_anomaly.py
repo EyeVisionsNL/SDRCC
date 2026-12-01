@@ -251,7 +251,7 @@ def history_checks(root, now):
 
 
 # Keep only clearly categorized ordinary cargo/passenger traffic for movement
-# observations. No identities, coordinates or vessel tracks in alert persistence.
+# observations. Only bounded ordinary-vessel evidence is stored locally for navigation alerts; no coordinates or tracks in alert persistence.
 MOTION_PROFILES=frozenset({"cargo","container","tanker","chemical_tanker","powder_tanker","gas_tanker",
                           "passenger","ferry","cruise","convoy_cargo","convoy_tanker"})
 MOTION_MAX_AGE=60
@@ -294,7 +294,9 @@ def motion_observations(payload, now, *, navigation=False):
             course=next((v for key in ("cog","course") if (v:=finite(raw.get(key))) is not None),None)
             if course is not None and not 0<=course<360:
                 course=None
-            observations[ident]=(stamp,speed,course,vessel["lat"],vessel["lon"])
+            name=str(vessel.get("name") or "")
+            name=" ".join("".join(c for c in name if 32<=ord(c)<=126).split())[:40]
+            observations[ident]=(stamp,speed,course,vessel["lat"],vessel["lon"],name if name!=ident else "")
         else:
             observations[ident]=(stamp,speed)
     return observations
@@ -365,8 +367,20 @@ def navigation_interval(a,b):
     return distance,conflict
 
 
+LOCAL_VESSEL_LIMIT=3
+
+
+def local_vessel_evidence(ident,first,last,detail):
+    """Bounded local evidence, separate from model and MQTT summaries."""
+    name=last[5] if len(last)>5 else ""
+    return {"mmsi":ident,"name":name or None,
+            "first_report_utc":reception.utc(int(first[0])),
+            "confirm_report_utc":reception.utc(int(last[0])),
+            "measurement":detail}
+
+
 def navigation_checks(previous, observations, now):
-    """Bounded in-memory history; aggregate results only, no identities in alerts."""
+    """Bounded in-memory history and limited local evidence for verification."""
     titles={
         "ais_course":"abrupt course change confirmed by a following report",
         "ais_loop":"possible circular movement in recent reported positions",
@@ -377,6 +391,7 @@ def navigation_checks(previous, observations, now):
     history={}
     eligible={key:0 for key in NAV_RULES}
     hits={key:0 for key in NAV_RULES}
+    examples={key:[] for key in NAV_RULES}
     for ident,point in observations.items():
         old=[p for p in previous.get(ident,[]) if 0<=now-p[0]<=NAV_WINDOW_SECONDS]
         if old:
@@ -394,18 +409,28 @@ def navigation_checks(previous, observations, now):
         intervals=[navigation_interval(a,b) for a,b in zip(points,points[1:])]
         # Check recent triples; do not combine different vessels or windows.
         course_possible=consistency_hit=course_hit=False
+        course_example=consistency_example=None
         for i in range(len(points)-2):
             a,b,c=points[i:i+3]
             if now-c[0]>NAV_EVENT_SECONDS:
                 continue
             if intervals[i][1] and intervals[i+1][1]:
                 consistency_hit=True
+                implied1=intervals[i][0]*3600/(1.852*(b[0]-a[0]))
+                implied2=intervals[i+1][0]*3600/(1.852*(c[0]-b[0]))
+                consistency_example=local_vessel_evidence(ident,a,c,
+                    f"Reported SOG {a[1]:.1f}/{b[1]:.1f}/{c[1]:.1f} kn; position-implied {implied1:.1f}/{implied2:.1f} kn")
             if (min(a[1],b[1],c[1])>=3 and all(p[2] is not None for p in (a,b,c))
                     and not intervals[i][1] and not intervals[i+1][1]
                     and min(intervals[i][0],intervals[i+1][0])>=.02):
                 course_possible=True
                 if abs(course_delta(a[2],b[2]))>=90 and abs(course_delta(b[2],c[2]))<=30:
                     course_hit=True
+                    course_example=local_vessel_evidence(ident,a,c,
+                        f"COG {a[2]:.1f} -> {b[2]:.1f} -> {c[2]:.1f} deg; change {abs(course_delta(a[2],b[2])):.1f} deg; SOG {a[1]:.1f}/{b[1]:.1f}/{c[1]:.1f} kn")
+        for key,example in (("ais_course",course_example),("ais_consistency",consistency_example)):
+            if example is not None and len(examples[key])<LOCAL_VESSEL_LIMIT:
+                examples[key].append(example)
         eligible["ais_consistency"]+=1
         hits["ais_consistency"]+=int(consistency_hit)
         eligible["ais_course"]+=int(course_possible)
@@ -431,6 +456,9 @@ def navigation_checks(previous, observations, now):
             if (abs(total)>=300 and absolute and abs(total)/absolute>=.8 and
                     all(abs(v)<=120 for v in turns) and path>=.5 and displacement<=.35*path):
                 loop_hit=True
+                if len(examples["ais_loop"])<LOCAL_VESSEL_LIMIT:
+                    examples["ais_loop"].append(local_vessel_evidence(ident,segment[0],segment[-1],
+                        f"{len(segment)} reports; signed COG turn {total:.1f} deg; sampled path {path:.2f} km; displacement {displacement:.2f} km"))
                 break
         eligible["ais_loop"]+=int(loop_possible)
         hits["ais_loop"]+=int(loop_hit)
@@ -438,7 +466,8 @@ def navigation_checks(previous, observations, now):
     for key in NAV_RULES:
         if hits[key]:
             checks[key]=result("bad",f"{hits[key]} eligible ordinary vessel(s): {titles[key]}. Normal manoeuvres or AIS data quality may explain this.",
-                               confirmed_count=hits[key],comparable_count=eligible[key])
+                               confirmed_count=hits[key],comparable_count=eligible[key],
+                               local_vessels=examples[key],local_vessels_omitted=hits[key]-len(examples[key]))
         elif eligible[key]:
             checks[key]=result("ok",f"{eligible[key]} comparable vessel observation sequence(s); no confirmed pattern in the retained window",
                                comparable_count=eligible[key])
@@ -515,6 +544,21 @@ def load(root):
                 or not all(isinstance(event.get(k),str) for k in ("id","title","timestamp","detail"))):
             raise ValueError("Invalid stored anomaly event")
         datetime.fromisoformat(event["timestamp"])
+        if "local_vessels" in event:
+            examples=event["local_vessels"]
+            if (event["rule"] not in NAV_RULES or not isinstance(examples,list)
+                    or len(examples)>LOCAL_VESSEL_LIMIT
+                    or type(event.get("local_vessels_omitted")) is not int
+                    or not 0<=event["local_vessels_omitted"]<=2000):
+                raise ValueError("Invalid local vessel evidence")
+            for item in examples:
+                if (not isinstance(item,dict) or not isinstance(item.get("mmsi"),str)
+                        or len(item["mmsi"])!=9 or not item["mmsi"].isascii() or not item["mmsi"].isdigit()
+                        or (item.get("name") is not None and (not isinstance(item["name"],str) or len(item["name"])>40))
+                        or not isinstance(item.get("measurement"),str) or len(item["measurement"])>200
+                        or not all(isinstance(item.get(k),str) and len(item[k])<=40
+                                   for k in ("first_report_utc","confirm_report_utc"))):
+                    raise ValueError("Invalid local vessel evidence row")
     if any(e["rule"]!=k or e["transition"]!="opened" for k,e in state["active"].items()):
         raise ValueError("Invalid open anomaly episode")
     return state
@@ -546,6 +590,9 @@ def advance(state, streak, checks, now):
         if status=="bad" and count>=confirmation_count(key) and key not in state["active"]:
             event={"id":uuid4().hex,"rule":key,"title":title,"transition":"opened",
                    "timestamp":reception.utc(int(now)),"detail":reading["detail"]}
+            if key in NAV_RULES and reading.get("local_vessels"):
+                event["local_vessels"]=deepcopy(reading["local_vessels"][:LOCAL_VESSEL_LIMIT])
+                event["local_vessels_omitted"]=reading.get("local_vessels_omitted",0)
             state["active"][key]=event
             events.append(event)
         elif status=="ok" and count>=CLEAR and key in state["active"]:
@@ -560,7 +607,8 @@ def advance(state, streak, checks, now):
 def record_transition(state,event):
     state["history"]=([event]+state["history"])[:HISTORY]
     if len(state["outbox"])<MAX_PENDING:
-        state["outbox"].append(event)
+        # Station Memory and its model context retain aggregate text only.
+        state["outbox"].append({k:v for k,v in event.items() if k not in ("local_vessels","local_vessels_omitted")})
     else:
         state["memory_overflow"]=True
 
