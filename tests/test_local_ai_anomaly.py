@@ -176,6 +176,64 @@ class AnomalyTests(unittest.TestCase):
                 self.assertEqual(anomaly.Monitor(root).snapshot()["history"][0]["local_vessels"][0],evidence)
                 self.assertNotIn(ident,str(anomaly.load(root)["outbox"]))
 
+    def test_automatic_incident_opt_in_persistence_and_cooldown(self):
+        from core import local_ai
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            now=1770000000
+            bad={"ram":anomaly.result("bad","1 GiB"),"disk":anomaly.result("bad","1 GiB")}
+            with patch.object(anomaly,"collect",return_value=bad):
+                for i in range(3):
+                    monitor.tick(lambda:True,now=now+i*60)
+                self.assertEqual(monitor.snapshot()["incident_jobs"],[])
+                for event in monitor.snapshot()["active"]:
+                    monitor.alert_action("reset",event["rule"],event["id"],now=now+121)
+                monitor.configure(True,False,True)
+                for i in range(3):
+                    monitor.tick(lambda:True,now=now+180+i*60)
+            self.assertEqual(len(monitor.snapshot()["incident_jobs"]),2)
+            self.assertEqual(len(anomaly.Monitor(root).snapshot()["incident_jobs"]),2)
+            with patch.object(local_ai,"preflight"),patch.object(local_ai,"infer",return_value="Advisory assessment") as infer:
+                self.assertTrue(local_ai.LOCK.acquire(blocking=False))
+                try:
+                    monitor.incident_tick(lambda:True,now=now+301)
+                    infer.assert_not_called()
+                finally:
+                    local_ai.LOCK.release()
+                monitor.incident_tick(lambda:True,now=now+301)
+                infer.assert_called_once()
+                self.assertEqual(infer.call_args.kwargs["evidence"]["kind"],"incident_analysis")
+                self.assertFalse(local_ai.LOCK.locked())
+                monitor.incident_tick(lambda:True,now=now+400)
+                infer.assert_called_once()
+                monitor.incident_tick(lambda:True,now=now+1202)
+                self.assertEqual(infer.call_count,2)
+            again=anomaly.Monitor(root)
+            self.assertEqual({j["status"] for j in again.snapshot()["incident_jobs"]},{"completed"})
+            self.assertEqual(again.snapshot()["incident_jobs"][0]["answer"],"Advisory assessment")
+
+    def test_automatic_incident_preflight_cancel_and_failure(self):
+        from core import local_ai
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            now=1770000000
+            monitor.configure(True,False,True)
+            with patch.object(anomaly,"collect",return_value={"ram":anomaly.result("bad","low RAM")}):
+                for i in range(3):
+                    monitor.tick(lambda:True,now=now+i*60)
+            with patch.object(local_ai,"preflight",side_effect=RuntimeError("busy")),patch.object(local_ai,"infer") as infer:
+                monitor.incident_tick(lambda:True,now=now+121)
+                infer.assert_not_called()
+                self.assertEqual(monitor.snapshot()["incident_jobs"][0]["status"],"queued")
+            with patch.object(local_ai,"preflight"),patch.object(local_ai,"infer",side_effect=RuntimeError("failed")) as infer:
+                monitor.incident_tick(lambda:True,now=now+122)
+                self.assertEqual(monitor.snapshot()["incident_jobs"][0]["status"],"failed")
+                monitor.incident_tick(lambda:True,now=now+2000)
+                infer.assert_called_once()
+            self.assertFalse(local_ai.LOCK.locked())
+            monitor.configure(True,False,False)
+            self.assertFalse(monitor.snapshot()["auto_analysis"])
+
     def test_latest_rate_independent_of_comparison(self):
         now=1770000000
         with tempfile.TemporaryDirectory() as tmp:
