@@ -109,7 +109,9 @@ class AnomalyTests(unittest.TestCase):
             if i<4:
                 self.assertNotEqual(checks["ais_course"]["state"],"bad")
         self.assertEqual(checks["ais_course"]["state"],"bad")
-        self.assertNotIn(ident,str(checks))
+        evidence=checks["ais_course"]["local_vessels"][0]
+        self.assertEqual(evidence["mmsi"],ident)
+        self.assertIn("105.0 deg",evidence["measurement"])
         checks,history=anomaly.navigation_checks(history,{ident:history[ident][-1]},now+1)
         self.assertEqual(checks["ais_course"]["state"],"unknown")
         self.assertEqual(len(history[ident]),5)
@@ -120,6 +122,7 @@ class AnomalyTests(unittest.TestCase):
              "heading":120,"shiptype":70,"validated":1,"last_signal":10}
         obs=anomaly.motion_observations([raw],now,navigation=True)
         self.assertIsNone(obs[ident][2])
+        self.assertEqual(obs[ident][5],"CARGO")
 
     def test_navigation_possible_loop_and_consistency(self):
         import math
@@ -140,29 +143,38 @@ class AnomalyTests(unittest.TestCase):
             checks,history=anomaly.navigation_checks(history,{ident:(now,5,90,51.9,4.3+i*.1)},now)
         self.assertEqual(checks["ais_consistency"]["state"],"bad")
         self.assertNotEqual(checks["ais_course"]["state"],"bad")
-        self.assertNotIn(ident,str(checks))
+        self.assertEqual(checks["ais_consistency"]["local_vessels"][0]["mmsi"],ident)
 
-    def test_navigation_worker_persists_aggregate_and_resets_on_gap(self):
+    def test_navigation_worker_persists_local_evidence_and_resets_on_gap(self):
         ident="123456781"
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); monitor=anomaly.Monitor(root)
             with patch.object(anomaly,"collect",side_effect=[
-                {"_navigation_observations":{ident:(100,8,0,51.9,4.3)}},
-                {"_navigation_observations":{ident:(160,8,100,51.9,4.301)}},
-                {"_navigation_observations":{ident:(220,8,105,51.9,4.302)}},
+                {"_navigation_observations":{ident:(100,8,0,51.9,4.3,"TEST CARGO")}},
+                {"_navigation_observations":{ident:(160,8,100,51.9,4.301,"TEST CARGO")}},
+                {"_navigation_observations":{ident:(220,8,105,51.9,4.302,"TEST CARGO")}},
                 {"_navigation_observations":{ident:(500,8,105,51.9,4.303)}},
             ]):
                 for now in (100,160,220):
                     monitor.tick(lambda:True,now=now)
                 snapshot=monitor.snapshot()
                 self.assertEqual(snapshot["active"][0]["rule"],"ais_course")
-                self.assertNotIn(ident,str(snapshot))
-                self.assertNotIn(ident,(root/anomaly.SOURCE).read_text())
+                evidence=snapshot["active"][0]["local_vessels"][0]
+                self.assertEqual(evidence["mmsi"],ident)
+                self.assertEqual(evidence["name"],"TEST CARGO")
+                self.assertIn("100.0 deg",evidence["measurement"])
+                self.assertEqual(anomaly.Monitor(root).snapshot()["active"][0]["local_vessels"][0],evidence)
+                self.assertNotIn(ident,str(anomaly.model_evidence(snapshot)))
+                self.assertNotIn(ident,str(memory.snapshot(root)))
                 self.assertEqual(memory.snapshot(root)["total"],1)
                 monitor.tick(lambda:True,now=500)
                 self.assertEqual(monitor.snapshot()["checks"]["ais_course"]["state"],"unknown")
                 self.assertEqual(len(monitor.navigation_history[ident]),1)
                 self.assertEqual(len(monitor.snapshot()["active"]),1)
+                event=monitor.snapshot()["active"][0]
+                monitor.alert_action("reset","ais_course",event["id"],now=501)
+                self.assertEqual(anomaly.Monitor(root).snapshot()["history"][0]["local_vessels"][0],evidence)
+                self.assertNotIn(ident,str(anomaly.load(root)["outbox"]))
 
     def test_latest_rate_independent_of_comparison(self):
         now=1770000000

@@ -401,6 +401,14 @@
       inspectStatus.textContent=err.message;
     } finally {epoch++;pending=false;render();schedule();}
   }
+  function localVesselLines(event) {
+    const rows = (event.local_vessels || []).map(v =>
+      (v.name || "Name unavailable") + " · MMSI " + v.mmsi + " · " + v.measurement +
+      " · Reports (local, estimated): " + localHealthTime(v.first_report_utc) + " → " + localHealthTime(v.confirm_report_utc));
+    if (event.local_vessels_omitted) rows.push(event.local_vessels_omitted + " additional matching vessel(s) not retained.");
+    if (!rows.length && ["ais_course","ais_loop","ais_consistency"].includes(event.rule)) rows.push("Vessel evidence not retained for this alert.");
+    return rows;
+  }
   function activeAlerts(data) {
     const section=document.createElement("section");section.className="ai-active-alerts";
     const heading=document.createElement("h4");heading.textContent="Active Technical Alerts";section.append(heading);
@@ -423,6 +431,7 @@
       const line=text=>{const el=document.createElement("p");el.textContent=text;card.append(el);};
       line("Opened: "+localHealthTime(event.timestamp)+" (local)"+(event.acknowledged_at?" · Acknowledged":""));
       line("At opening: "+event.detail);
+      for (const text of localVesselLines(event)) line("Opening evidence: "+text);
       line("Latest scheduled observation: "+(check.detail||"Unavailable"));
       if(check.current!=null && check.baseline!=null && check.baseline>0) {
         const gauge=document.createElement("div");gauge.className="ai-alert-gauge";
@@ -475,7 +484,7 @@
     activeAlerts(data);
     const active=new Set(data.active.map(a=>a.rule));
     detailTable("Current observations",["Check","Status","Streak","Observation"],Object.entries(data.checks).map(([key,c])=>[c.title,active.has(key)?"OPEN · "+c.state:c.state,c.consecutive,c.detail]));
-    detailTable("Recent transitions",["Time (local)","Event","Check","Observation"],data.history.map(e=>[localHealthTime(e.timestamp),e.transition,e.title,e.detail]),1);
+    detailTable("Recent transitions",["Time (local)","Event","Check","Observation"],data.history.map(e=>[localHealthTime(e.timestamp),e.transition,e.title,[e.detail,...localVesselLines(e)].join(" · ")]),1);
     note(data.scope||"");
   }
   async function updateAnomalyBadge(){
