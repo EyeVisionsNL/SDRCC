@@ -10,6 +10,7 @@
   const page = by("tab-intelligence");
   const period = by("local-ai-period"), evidence = by("local-ai-evidence");
   const vesselQuery = by("local-ai-vessel-query"), vesselField = by("local-ai-vessel-field");
+  const vesselPeriod=by("local-ai-vessel-period"), vesselPeriodField=by("local-ai-vessel-period-field");
   const chatAviationRadius=by("local-ai-chat-aviation-radius"), chatAviationField=by("local-ai-chat-aviation-field");
   const evidenceText = by("local-ai-evidence-text");
   // Small Markdown subset; model output is never interpreted as HTML or URLs.
@@ -126,10 +127,16 @@
       }
       if (data.status === "ambiguous") lines.push("Multiple matches; search by MMSI." + (data.matches_limited ? " Results limited." : ""));
       const h = data.history || {};
-      lines.push("Native track (last hour): " + h.status);
+      lines.push("Native history requested: "+(data.history_period||h.period||"1h")+" · "+h.status);
+      if(h.window_start_utc)lines.push("Requested window (UTC): "+h.window_start_utc+" → "+h.window_end_utc);
+      if(h.native_first_utc)lines.push("Available native point bounds (UTC): "+h.native_first_utc+" → "+h.native_last_utc);
+      lines.push("Retention and continuous coverage are not guaranteed. Missing data does not establish absence.");
       if (h.status === "ok") {
         lines.push("Points: " + h.point_count + " · " + h.first_point_utc + " → " + h.last_point_utc,
-          "Observed distance: " + (h.observed_distance_km == null ? "Unavailable" : h.observed_distance_km + " km") + " · Excluded gaps: " + h.excluded_gaps);
+          "Observed distance: " + (h.observed_distance_km == null ? "Unavailable" : h.observed_distance_km + " km") + " · Excluded gaps: " + h.excluded_gaps,
+          "Observation groups: "+display(h.observation_groups)+" · Days with points: "+display(h.days_with_points),
+          "Recorded points per UTC day: "+JSON.stringify(h.points_by_utc_day||{}),
+          "Connected interval seconds: "+display(h.connected_interval_seconds)+" (not dwell time)");
       }
       evidenceText.textContent = lines.join("\n");
       return;
@@ -964,6 +971,8 @@
     question.disabled = send.disabled = period.disabled = busy || !s?.enabled || !s?.installed;
     vesselField.hidden = period.value !== "vessel";
     vesselQuery.disabled = question.disabled || vesselField.hidden;
+    vesselPeriodField.hidden=vesselField.hidden;
+    vesselPeriod.disabled=vesselQuery.disabled;
     chatAviationField.hidden=period.value!=="live_adsb";
     chatAviationRadius.disabled=question.disabled||chatAviationField.hidden;
     inspectRefresh.disabled = inspectAnalyze.disabled = inspectQuestion.disabled = radius.disabled = missionPeriod.disabled = briefingDate.disabled = advisorHours.disabled = busy || !s?.enabled || !s?.installed;
@@ -1066,7 +1075,7 @@
     }
     epoch++; pending = true; chatting = true; answer.textContent = ""; showEvidence(null); render(); schedule();
     try {
-      const data = await api("chat", {question: q, reception_period: period.value, ...(vesselMode ? {vessel_query: lookup} : {}), ...(period.value==="live_adsb"?{aviation_radius_km:Number(chatAviationRadius.value)}:{})});
+      const data = await api("chat", {question: q, reception_period: period.value, ...(vesselMode ? {vessel_query: lookup,vessel_period:vesselPeriod.value} : {}), ...(period.value==="live_adsb"?{aviation_radius_km:Number(chatAviationRadius.value)}:{})});
       renderAIAnswer(answer, data.answer, data);
       answer.scrollTop = 0;
       showEvidence(data.evidence || (data.source ? {kind:"application_knowledge", entries:[data.source + " · direct answer (no model inference)"]} : null));

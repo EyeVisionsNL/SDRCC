@@ -307,6 +307,13 @@ class LocalAI(unittest.TestCase):
             self.assertEqual(r.get_json()["evidence"], data)
             observe.assert_called_once_with("CARGO ONE")
             infer.assert_called_once_with("History?", evidence=data)
+            r=self.client.post("/api/local-ai/chat",json={"question":"History?","reception_period":"vessel","vessel_query":"CARGO ONE","vessel_period":"7d"})
+            self.assertEqual(r.status_code,200)
+            observe.assert_called_with("CARGO ONE",period="7d")
+            for bad in ("90d",[],True):
+                r=self.client.post("/api/local-ai/chat",json={"question":"History?","reception_period":"vessel","vessel_query":"CARGO ONE","vessel_period":bad})
+                self.assertEqual(r.status_code,400)
+            self.assertEqual(observe.call_count,2)
         self.assertFalse(ai.LOCK.locked())
 
     def test_application_help_direct_and_observational_routing(self):

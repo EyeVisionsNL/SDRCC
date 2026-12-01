@@ -381,9 +381,10 @@ def infer(question, evidence=None):
                     "If no match, inactive or unavailable, explain the limitation without inventing vessel data. "
                     "A last report may be old; state report age and do not claim a current location. "
                     "Reported speed, course, navigation status and destination are self-reported, not predictions or confirmed route. "
-                    "Native track covers at most the last hour; point count and UTC times are observations, not continuous coverage. "
-                    "Observed distance sums connected position intervals only, excluding gaps; not total traveled distance. "
-                    "Null means unavailable. Do not infer prior days, exact locations, routes, port visits, stop duration or future movement."
+                    "Requested native history period does not guarantee retention or coverage. State requested period and actual first/last observed point; missing days are unknown. "
+                    "Points by UTC day are counts of recorded points, not visits, voyages or continuous coverage. Observation groups are split at excluded gaps, not port calls. "
+                    "Observed distance and connected interval seconds sum accepted consecutive position intervals only, not total traveled distance or dwell time. "
+                    "Null means unavailable. Do not infer exact locations, routes, port visits, stop duration or future movement."
                 )
             if kind == "atis_analysis":
                 system = (
@@ -710,6 +711,7 @@ def api_chat():
     mode = body.get("reception_period", "auto")
     try:
         vessel_query = local_ai_maritime.validate_vessel_query(body.get("vessel_query")) if mode == "vessel" else None
+        vessel_period = local_ai_maritime.validate_track_period(body.get("vessel_period","1h")) if mode=="vessel" else None
         atis_period = local_ai_maritime.ATIS_MODES.get(mode) if isinstance(mode,str) else None
         if mode=="auto":
             atis_period=local_ai_maritime.atis_question_period(question)
@@ -742,7 +744,8 @@ def api_chat():
             evidence = local_ai_aviation.snapshot(ROOT, aviation_radius)
         elif vessel_query is not None:
             _progress = "Reading vessel observations and native track..."
-            evidence = local_ai_maritime.vessel_snapshot(vessel_query)
+            evidence = (local_ai_maritime.vessel_snapshot(vessel_query) if vessel_period=="1h"
+                        else local_ai_maritime.vessel_snapshot(vessel_query,period=vessel_period))
         elif live_ais:
             _progress = "Reading live AIS observations..."
             evidence = local_ai_maritime.chat_snapshot(ROOT, question)

@@ -156,6 +156,31 @@ class MaritimeTests(unittest.TestCase):
             self.assertEqual(maritime.vessel_snapshot(ident,now=now)["status"],"inactive")
             feed.assert_not_called()
 
+    def test_extended_native_history_uses_requested_window_not_retention_claim(self):
+        now=1770000000
+        ident="123456781"
+        payload={"type":"Feature","properties":{"mmsi":ident,"timestamps_start":[now-8*86400,now-2*86400,now-2*86400+60,now-7200,now-60,now+1]},
+                 "geometry":{"type":"LineString","coordinates":[[4.3,51.9],[4.3,51.9],[4.31,51.9],[4.32,51.9],[4.33,51.9],[4.34,51.9]]}}
+        self.assertEqual(maritime.summarize_track(payload,ident,now)["point_count"],1)
+        self.assertEqual(maritime.summarize_track(payload,ident,now,"6h")["point_count"],2)
+        data=maritime.summarize_track(payload,ident,now,"7d")
+        self.assertEqual(data["point_count"],4)
+        self.assertEqual(data["excluded_gaps"],2)
+        self.assertEqual(data["observation_groups"],3)
+        self.assertEqual(data["connected_interval_seconds"],60)
+        self.assertEqual(sum(data["points_by_utc_day"].values()),4)
+        self.assertEqual(data["coverage"],"unknown")
+        self.assertEqual(data["native_first_utc"],maritime.local_ai_reception.utc(now-8*86400))
+        self.assertNotIn("coordinates",str(data))
+        with self.assertRaises(ValueError):
+            maritime.summarize_track(payload,ident,now,"90d")
+        rows=[self.row(ident,shipname="CARGO ONE")]
+        with patch.object(health,"observe_service",return_value={"state":"active"}),patch("core.receiver_monitor._read_ais_ships",return_value=(rows,None)),patch("core.receiver_monitor._read_json_url",return_value=(payload,None)) as track:
+            result=maritime.vessel_snapshot(ident,now=now,period="7d")
+            self.assertEqual(result["history"]["point_count"],4)
+            self.assertEqual(result["history_period"],"7d")
+            track.assert_called_once()
+
     def test_atis_read_only_legacy_missing_disabled(self):
         now=1770000000
         with tempfile.TemporaryDirectory() as tmp:
