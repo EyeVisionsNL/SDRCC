@@ -1723,6 +1723,7 @@
         </section>
         <nav class="ai-subnav" aria-label="Intelligence views">
             <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="ask" aria-pressed="true">Ask AI</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="intelligence_feed" aria-pressed="false">Intelligence Feed</button>
             <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="station_health" aria-pressed="false">Station Health</button>
             <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="anomaly_detection" aria-pressed="false">Anomaly Detection</button>
             <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="station_memory" aria-pressed="false">Station Memory</button>
@@ -1826,6 +1827,9 @@
             <div class="ai-heading">
                 <h3 id="local-ai-inspect-title">Station Health</h3>
                 <div class="ai-observer-actions">
+                    <label class="ai-field" id="local-ai-feed-category-field" hidden><span>Category</span>
+                        <select id="local-ai-feed-category"><option value="all" selected>All incidents</option><option value="open">Open alerts</option><option value="maritime">Maritime</option><option value="aviation">Aviation</option><option value="station">Station Health</option><option value="recovery">Receiver Recovery</option></select>
+                    </label>
                     <label class="ai-field" id="local-ai-radius-field" hidden><span>Radius from Home Position</span>
                         <select id="local-ai-radius"><option value="10">10 km</option><option value="25" selected>25 km</option><option value="50">50 km</option><option value="100">100 km</option><option value="200" id="local-ai-radius-200" hidden disabled>200 km</option></select>
                     </label>

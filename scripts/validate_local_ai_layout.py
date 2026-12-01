@@ -53,9 +53,9 @@ try {
     const observer = by("local-ai-inspect-view");
     assert(observer.hidden && getComputedStyle(observer).display === "none", "Observer must not enlarge Ask AI");
     const navButtons=[...ai.querySelectorAll("[data-ai-view]")];
-    assert(navButtons.length === 11, "Missing Intelligence subviews");
+    assert(navButtons.length === 12, "Missing Intelligence subviews");
     const navOrder=navButtons.map(b=>b.dataset.aiView);
-    assert(navOrder.join(",") === "ask,station_health,anomaly_detection,station_memory,daily_briefing,maritime,aviation,reception_performance,rf_optimization,mission_analyst,mission_advisor", "Intelligence navigation order");
+    assert(navOrder.join(",") === "ask,intelligence_feed,station_health,anomaly_detection,station_memory,daily_briefing,maritime,aviation,reception_performance,rf_optimization,mission_analyst,mission_advisor", "Intelligence navigation order");
     assert(parseFloat(getComputedStyle(navButtons[0]).borderTopWidth) >= 2, "Intelligence tab border too thin");
     const activeFill=getComputedStyle(navButtons[0]).backgroundImage;
     navButtons[0].setAttribute("aria-pressed","false");
@@ -65,6 +65,10 @@ try {
     observer.hidden = false;
     assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Observer answer starts too low");
     assert(document.documentElement.scrollWidth <= innerWidth + 2, "Observer horizontal overflow");
+    assert(by("local-ai-feed-category-field").hidden, "Feed filter must start hidden");
+    by("local-ai-feed-category-field").hidden=false;
+    assert(document.documentElement.scrollWidth <= innerWidth+2,"Feed filter horizontal overflow");
+    by("local-ai-feed-category-field").hidden=true;
     assert(by("local-ai-mission-period-field").hidden, "Mission filter must start hidden");
     assert(ai.querySelector('[data-ai-view="reception_performance"]') && ai.querySelector('[data-ai-view="mission_analyst"]'), "Missing historical views");
     by("local-ai-mission-period-field").hidden = false;

@@ -189,8 +189,9 @@
   const inspectQuestion = by("local-ai-inspect-question"), inspectAnswer = by("local-ai-inspect-answer");
   const inspectMetrics = by("local-ai-inspect-metrics"), inspectData = by("local-ai-inspect-data");
   const radius = by("local-ai-radius"), missionPeriod = by("local-ai-mission-period"), briefingDate = by("local-ai-briefing-date"), advisorHours = by("local-ai-advisor-hours");
-  const viewNames = {station_health:"Station Health",maritime:"Maritime Intelligence",reception_performance:"Reception Performance",mission_analyst:"Mission Analyst",aviation:"Aviation Intelligence",station_memory:"Station Memory",anomaly_detection:"Anomaly Detection",daily_briefing:"Daily Briefing",mission_advisor:"Mission Advisor",rf_optimization:"RF Optimization"};
+  const viewNames = {intelligence_feed:"Intelligence Feed",station_health:"Station Health",maritime:"Maritime Intelligence",reception_performance:"Reception Performance",mission_analyst:"Mission Analyst",aviation:"Aviation Intelligence",station_memory:"Station Memory",anomaly_detection:"Anomaly Detection",daily_briefing:"Daily Briefing",mission_advisor:"Mission Advisor",rf_optimization:"RF Optimization"};
   const defaultQuestions = {
+    intelligence_feed:"Summarize recent retained incidents, open alerts and receiver recovery outcomes. Explain limitations and safe checks.",
     station_health:"Assess station health, explain any findings and recommend safe checks.",
     maritime:"Summarize the observed maritime traffic and ATIS activity. Explain limitations.",
     reception_performance:"Compare AIS and ADS-B reception with the preceding seven days. Explain changes, coverage and safe checks without claiming a cause.",
@@ -698,12 +699,51 @@
     const body=document.createElement("div");body.textContent=parts.join("\n");
     block.append(title,body);inspectData.append(block);
   }
+  function renderFeed(data) {
+    metric("Open alerts · all",data.open_alert_count,data.open_alert_count==null?"unknown":data.open_alert_count?"attention":"ok");
+    metric("Retained incidents",data.retained_total);
+    metric("Matching filter",data.matched);
+    metric("Completed AI · all",data.analysis_count);
+    metric("Anomaly monitor",data.monitor_status,data.monitor_status==="monitoring"?"ok":"unknown");
+    metric("Recovery history",data.recovery_status,data.recovery_status==="observed"?"ok":"unknown");
+    note("Last anomaly observation (local): "+localHealthTime(data.monitor_observed_utc)+" · Last recovery scan: "+localHealthTime(data.recovery_scan_utc));
+    if(data.status!=="ok")note("One or more sources are stale, paused or unavailable. Retained incidents are not a complete record.");
+    if(data.incident_overflow)note("Automatic AI queue previously reached capacity; some alerts were not analyzed.");
+    const labels={maritime:"Maritime",aviation:"Aviation",station:"Station Health",recovery:"Receiver Recovery"};
+    if(!data.entries.length)note("No retained incidents match this filter. This does not establish that no events occurred.");
+    for(const entry of data.entries){
+      const card=document.createElement("article");card.className="ai-feed-entry";card.dataset.category=entry.category;
+      const head=document.createElement("div");head.className="ai-feed-head";
+      const title=document.createElement("strong");title.textContent=entry.title;
+      const state=document.createElement("span");state.className="ai-feed-state";state.dataset.state=entry.state;
+      state.textContent=(entry.state==="open" && entry.acknowledged?"OPEN · ACKNOWLEDGED":entry.state.replaceAll("_"," ").toUpperCase());
+      head.append(title,state);card.append(head);
+      const add=(text,cls)=>{const p=document.createElement("p");if(cls)p.className=cls;p.textContent=text;card.append(p);};
+      add(labels[entry.category]+" · "+entry.source+" · "+localHealthTime(entry.time_utc)+" (local; "+(entry.category==="recovery"?"episode start":"latest retained transition")+")","ai-subtitle");
+      add((entry.opening_retained?"Opening observation: ":"Retained observation: ")+entry.observation);
+      if(entry.opened_utc && entry.opened_utc!==entry.time_utc)add("Opened: "+localHealthTime(entry.opened_utc),"ai-subtitle");
+      if(entry.latest_detail && entry.latest_detail!==entry.observation)add("Latest transition: "+entry.latest_detail);
+      for(const line of localVesselLines(entry))add("Local evidence: "+line);
+      if(entry.category==="recovery")add("Service: "+(entry.service||"Unavailable")+" · Attempts: "+display(entry.attempts)+" · Duration: "+numberUnit(entry.duration_seconds,"s"),"ai-subtitle");
+      if(entry.analysis){
+        const detail=document.createElement("details");detail.className="ai-feed-analysis";
+        const summary=document.createElement("summary");summary.textContent="Automatic AI assessment · "+entry.analysis.status;
+        detail.append(summary);
+        if(entry.analysis.answer){const p=document.createElement("p");p.textContent=entry.analysis.answer;detail.append(p);}
+        card.append(detail);
+      }
+      inspectData.append(card);
+    }
+    if(data.matched>data.entries.length)note("Showing "+data.entries.length+" of "+data.matched+" matching retained incidents. Select a category to narrow the feed.");
+    note(data.scope+" AI sees at most eight aggregate entries, not individual vessel evidence or previous generated answers.");
+  }
   function renderObservation(data) {
     inspectMetrics.replaceChildren(); inspectData.textContent = "";
     rfCurrent=null;
     if (!data) return;
     const lines = [];
     inspectStatus.textContent = "Observed " + (["station_health","anomaly_detection"].includes(data.kind) ? localHealthTime(data.observed_utc) + " (local)" : data.observed_utc) + " · " + (data.status || "Read-only snapshot");
+    if (data.kind === "intelligence_feed") { renderFeed(data); return; }
     if (data.kind === "rf_optimization") { renderRF(data); return; }
     if (data.kind === "mission_advisor") { renderAdvisor(data); return; }
     if (data.kind === "daily_briefing") { renderBriefing(data); return; }
@@ -775,13 +815,15 @@
       const pre=document.createElement("div");pre.style.whiteSpace="pre-wrap";pre.textContent=lines.join("\n");inspectData.append(pre);
     } else inspectData.textContent = lines.join("\n");
   }
-  let lastHealthRead = 0;
+  let lastHealthRead = 0, lastFeedRead = 0;
+  const feedCategory=by("local-ai-feed-category");
   async function inspect(analyze = false, automatic = false) {
     if (view === "ask" || pending || !snapshot?.enabled || !snapshot?.installed || snapshot.busy) return;
     const kind = view;
     if (kind === "station_health") lastHealthRead = Date.now();
     if (kind === "anomaly_detection") lastAnomalyRead = Date.now();
-    const body = {kind, radius_km: Number(radius.value), mission_period: missionPeriod.value, memory_query:memoryFilter, memory_page:memoryPage, briefing_date:briefingDate.value, advisor_hours:Number(advisorHours.value), rf_id:rfId};
+    if (kind === "intelligence_feed") lastFeedRead = Date.now();
+    const body = {kind, radius_km: Number(radius.value), mission_period: missionPeriod.value, memory_query:memoryFilter, memory_page:memoryPage, briefing_date:briefingDate.value, advisor_hours:Number(advisorHours.value), rf_id:rfId, feed_category:feedCategory.value};
     if (analyze) body.question = inspectQuestion.value.trim() || defaultQuestions[kind];
     epoch++; pending = true; inspecting = true; chatting = analyze; render(); schedule();
     const scroll = inspectData.scrollTop;
@@ -791,8 +833,10 @@
       inspectAnswer.dataset.state = "pending";
       inspectAnswer.textContent = "Analyzing with local AI…";
     } else if (kind !== "station_health" && kind !== "anomaly_detection") {
-      inspectAnswer.textContent = "";
-      inspectAnswer.removeAttribute("data-state");
+      if(kind!=="intelligence_feed" || !automatic){
+        inspectAnswer.textContent = "";
+        inspectAnswer.removeAttribute("data-state");
+      }
     }
     try {
       const data = await api("inspect", body);
@@ -830,6 +874,7 @@
     view = next;
     by("local-ai-ask-view").hidden = next !== "ask";
     inspectView.hidden = next === "ask";
+    by("local-ai-feed-category-field").hidden=next!=="intelligence_feed";
     by("local-ai-radius-field").hidden = next !== "maritime" && next !== "aviation";
     const radius200=by("local-ai-radius-200"); radius200.hidden=radius200.disabled=next!=="aviation";
     if(next==="maritime" && radius.value==="200") radius.value="100";
@@ -850,6 +895,7 @@
   }
   tabs.forEach(t => t.addEventListener("click", () => switchView(t.dataset.aiView)));
   inspectRefresh.addEventListener("click", () => inspect());
+  feedCategory.addEventListener("change",()=>inspect());
   inspectAnalyze.addEventListener("click", () => inspect(true));
   radius.addEventListener("change", () => inspect());
   missionPeriod.addEventListener("change", () => inspect());
@@ -890,6 +936,7 @@
     chatAviationField.hidden=period.value!=="live_adsb";
     chatAviationRadius.disabled=question.disabled||chatAviationField.hidden;
     inspectRefresh.disabled = inspectAnalyze.disabled = inspectQuestion.disabled = radius.disabled = missionPeriod.disabled = briefingDate.disabled = advisorHours.disabled = busy || !s?.enabled || !s?.installed;
+    feedCategory.disabled=busy || !s?.enabled || !s?.installed;
     renderMemoryControls(busy || !s?.enabled || !s?.installed);
     renderRFControls(busy || !s?.enabled || !s?.installed);
     anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed;
@@ -951,8 +998,8 @@
     } catch (err) {
       if (requestEpoch === epoch) { status.textContent = err.message; }
     } finally { refreshing = false; schedule(); }
-    if (visible() && (view === "station_health" || view === "anomaly_detection") && !pending && !snapshot?.busy &&
-        snapshot?.enabled && snapshot?.installed && Date.now() - (view==="station_health"?lastHealthRead:lastAnomalyRead) >= 60000) {
+    if (visible() && (view === "station_health" || view === "anomaly_detection" || view === "intelligence_feed") && !pending && !snapshot?.busy &&
+        snapshot?.enabled && snapshot?.installed && Date.now() - (view==="station_health"?lastHealthRead:view==="intelligence_feed"?lastFeedRead:lastAnomalyRead) >= 60000) {
       void inspect(false, true);
     }
   }

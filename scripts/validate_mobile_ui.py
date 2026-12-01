@@ -282,7 +282,8 @@ def validate() -> None:
             with app.test_request_context(path):
                 rendered = render_template_string(template, features={}, asset_version="test")
             require(rendered.count('id="tab-intelligence"') == 1 and
-                    rendered.count('data-ai-view=') == 11,
+                    rendered.count('data-ai-view=') == 12 and
+                    rendered.count('data-ai-view="intelligence_feed"') == 1,
                     "Both layouts must expose every Intelligence view exactly once")
             require(('class="mobile-intelligence-embed"' in rendered) == embedded,
                     "Mobile layout flag not respected")

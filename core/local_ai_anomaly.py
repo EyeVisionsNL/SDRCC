@@ -823,7 +823,7 @@ class Monitor:
             data["recheck"]={"observed_utc":reception.utc(int(now)),"checks":checks}
             return data
 
-    def snapshot(self):
+    def snapshot(self, *, history_limit=12):
         with self.lock:
             try:
                 state=self.get_state()
@@ -837,7 +837,7 @@ class Monitor:
                     "incident_jobs":[dict(job,title=RULES[job["rule"]],
                         status="running" if job["id"]==self.incident_running and job["status"]=="interrupted" else job["status"])
                         for job in state.get("incident_jobs",[])],
-                    "active":list(state["active"].values()),"history":state["history"][:12],
+                    "active":list(state["active"].values()),"history":state["history"][:history_limit],
                     "checks":{key:dict(self.checks.get(key,result("unknown","Not observed")),title=title,
                                        consecutive=self.streak.get(key,("",0))[1],
                                        confirm_required=confirmation_count(key),clear_required=CLEAR,
@@ -1016,6 +1016,94 @@ class Monitor:
                     self.reset_motion()
                 LOG.warning("Anomaly monitor observation failed: %s",exc)
             time.sleep(INTERVAL)
+
+
+FEED_CATEGORIES=("all","maritime","aviation","station","recovery","open")
+FEED_LIMIT=40
+
+
+def feed_category(rule):
+    if rule.startswith("ais_") and rule!="ais_service":
+        return "maritime"
+    if rule.startswith("adsb_") and rule!="adsb_service":
+        return "aviation"
+    return "station"
+
+
+def feed_snapshot(root, category="all", *, now=None):
+    """Merge existing read-only retained incidents; never start an observer or model."""
+    from core import local_ai_recovery as recovery
+    if category not in FEED_CATEGORIES:
+        raise ValueError("Invalid Intelligence Feed filter.")
+    now=time.time() if now is None else now
+    observed=instance(root).snapshot(history_limit=HISTORY)
+    recovered=recovery.snapshot(root,now=now)
+    available=observed["status"]!="unavailable"
+    active={e["id"]:e for e in observed.get("active",[])}
+    jobs={j["id"]:j for j in observed.get("incident_jobs",[])}
+    episodes={}
+    for event in observed.get("history",[]):
+        episodes.setdefault(event["id"],[]).append(event)
+    for ident,event in active.items():
+        episodes.setdefault(ident,[event])
+    for ident in jobs:
+        episodes.setdefault(ident,[])
+    entries=[]
+    for ident,events in episodes.items():
+        current=active.get(ident)
+        job=jobs.get(ident)
+        latest=events[0] if events else current
+        opening=next((e for e in events if e["transition"]=="opened"),None) or current
+        rule=(latest or job)["rule"]
+        transition=latest["transition"] if latest else "not_retained"
+        state=("open" if current else "cleared" if transition=="cleared" else
+               "reset" if transition=="reset" else "not_open" if available and latest else "unknown")
+        source=opening or latest or {}
+        row={"category":feed_category(rule),"source":"Anomaly Detection","rule":rule,
+             "title":RULES[rule],"time_utc":latest["timestamp"] if latest else job["opened_utc"],
+             "opened_utc":opening["timestamp"] if opening else job["opened_utc"] if job else None,
+             "state":state,"severity":severity(rule),"transition":transition,
+             "acknowledged":bool(current and current.get("acknowledged_at")),
+             "observation":opening["detail"] if opening else job["observation"] if job else latest["detail"],
+             "opening_retained":bool(opening or job),
+             "latest_detail":latest["detail"] if latest else None,
+             "local_vessels":source.get("local_vessels",[]),
+             "local_vessels_omitted":source.get("local_vessels_omitted",0),
+             "analysis":({"status":job["status"],"answer":job["answer"]} if job else None)}
+        entries.append(row)
+    for item in recovered.get("recent",[]):
+        outcome=item["outcome"]
+        entries.append({"category":"recovery","source":"Receiver recovery history","rule":"receiver_recovery",
+                        "title":item["receiver"]+" receiver recovery","time_utc":item["time_utc"],
+                        "opened_utc":None,"state":outcome,"severity":None,"transition":outcome,
+                        "acknowledged":False,"observation":recovery.outcome_text(outcome),
+                        "opening_retained":False,"latest_detail":None,"analysis":None,
+                        "service":item.get("service"),"attempts":item.get("attempts"),
+                        "duration_seconds":item.get("seconds")})
+    entries.sort(key=lambda e:datetime.fromisoformat(e["time_utc"]).timestamp(),reverse=True)
+    matched=[e for e in entries if category=="all" or (category=="open" and e["state"]=="open")
+             or e["category"]==category]
+    shown=matched[:FEED_LIMIT]
+    return {"kind":"intelligence_feed","observed_utc":reception.utc(int(now)),
+            "status":"ok" if available and recovered["status"]=="observed" else "partial" if available or recovered["status"]!="unavailable" else "unavailable",
+            "filter":category,"entries":shown,"matched":len(matched),"retained_total":len(entries),
+            "open_alert_count":len(active) if available else None,
+            "analysis_count":sum(j["status"]=="completed" for j in jobs.values()) if available else None,
+            "monitor_status":observed["status"],"monitor_observed_utc":observed.get("observed_utc"),
+            "recovery_status":recovered["status"],"recovery_scan_utc":recovered.get("last_scan_utc"),
+            "incident_overflow":observed.get("incident_overflow",False),
+            "scope":"Recent retained episodes: up to 40 alert transitions, all open alerts, 10 AI assessments and 10 receiver episodes (last 30 days). One row per alert identity, sorted by latest retained alert transition or receiver episode start, not AI completion time. Filter applies to retained entries only. Missing history does not prove no events. Closed/reset is not proof of repair; receiver verification is not proof of lasting repair. Read-only."}
+
+
+def feed_model_evidence(data):
+    """Bounded aggregate excerpt; local vessel identifiers and generated text stay out."""
+    rows=data["entries"][:8]
+    return {k:data[k] for k in ("kind","observed_utc","status","filter","matched","open_alert_count",
+                                "monitor_status","recovery_status","scope")}|{
+        "excerpt_count":len(rows),"entries":[{k:e.get(k) for k in
+            ("category","title","time_utc","state","transition","opening_retained","acknowledged")}|
+            {"observation":e["observation"][:180],"analysis_status":(e.get("analysis") or {}).get("status")}
+            for e in rows]}
 
 
 _instance=None
