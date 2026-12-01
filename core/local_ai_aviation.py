@@ -7,7 +7,28 @@ import re
 import time
 
 from core import local_ai_reception as reception
-from core.local_ai_maritime import distance_km, finite
+from core.local_ai_maritime import distance_km, finite, MARITIME_WORDS, HISTORY_WORDS, LIVE_WORDS
+
+AVIATION_QUERY=re.compile(r"\b(?:ads[- ]?b|vliegtuig\w*|luchtvaart|vluchten|aircraft|airplanes?|flights?|aviation|helicopter\w*|helikopter\w*)\b",re.I)
+CURRENT_QUERY=re.compile(r"\b(?:hoeveel|how many|stijg\w*|daal\w*|dalen|climb\w*|descend\w*|descending)\b",re.I)
+HELP_QUERY=re.compile(r"\b(?:knop|button|menu|tabblad|install\w*|instell\w*|settings|configur\w*|how to|hoe werkt|waar vind)\b",re.I)
+
+
+def is_live_question(question):
+    return bool(AVIATION_QUERY.search(question) and (LIVE_WORDS.search(question) or CURRENT_QUERY.search(question))
+                and not MARITIME_WORDS.search(question) and not HISTORY_WORDS.search(question)
+                and not HELP_QUERY.search(question))
+
+
+def comparison(root,*,now=None):
+    """Reuse read-only comparison engine; supply only aggregate ADS-B evidence."""
+    from core import local_ai_performance
+    data=local_ai_performance.snapshot(root,now=now)
+    adsb=data["services"]["adsb"]
+    return {"kind":"aviation_comparison","source":data["source"],"observed_utc":data["observed_utc"],
+            "current":data["current"],"baseline":data["baseline"],"adsb":adsb,
+            "status":"ok" if any(m["change_pct"] is not None for m in adsb["metrics"].values()) else "insufficient",
+            "scope":data["scope"]+" ADS-B station-wide; simultaneous sampled aircraft, not unique flights or local-radius history."}
 
 RADII = (10, 25, 50, 100, 200)
 MAX_BYTES = 8*1024*1024
@@ -63,6 +84,8 @@ def summarize(payload, home, radius, now):
             targets[ident]=(pos_age,row,distance_km(lat,lon,a,b))
     bins=dict.fromkeys(("Below 5,000 ft","5,000–14,999 ft","15,000–24,999 ft","25,000+ ft","Unknown"),0)
     cats=Counter()
+    vertical=dict.fromkeys(("Climbing","Descending","Near level","Unknown"),0)
+    vertical_sources=dict.fromkeys(("Barometric","Geometric"),0)
     altitudes=[]
     speeds=[]
     ranges=[]
@@ -90,6 +113,18 @@ def summarize(payload, home, radius, now):
         if row.get("alt_baro")=="ground":
             ground+=1
             continue
+        # Prefer reported barometric vertical rate; fall back to geometric.
+        # Neither altitude differences nor missing values substitute for rate.
+        rate=finite(row.get("baro_rate"))
+        source="Barometric"
+        if rate is None or abs(rate)>15000:
+            rate=finite(row.get("geom_rate"))
+            source="Geometric"
+        if rate is None or abs(rate)>15000:
+            vertical["Unknown"]+=1
+        else:
+            vertical_sources[source]+=1
+            vertical["Climbing" if rate>=500 else "Descending" if rate<=-500 else "Near level"]+=1
         altitude=finite(row.get("alt_baro"))
         if altitude is None:
             altitude=finite(row.get("alt_geom"))
@@ -105,7 +140,8 @@ def summarize(payload, home, radius, now):
             "surface_targets_excluded":surface,"altitude_mean_ft":round(sum(altitudes)/len(altitudes)) if altitudes else None,
             "altitude_samples":len(altitudes),"speed_mean_knots":round(sum(speeds)/len(speeds),1) if speeds else None,
             "speed_samples":len(speeds),"max_range_nm":round(max(ranges)/1.852,1) if ranges else None,
-            "altitude_bands":bins,"categories":dict(sorted(cats.items())),"source_rows":len(rows)}
+            "altitude_bands":bins,"categories":dict(sorted(cats.items())),"vertical_motion":vertical,
+            "vertical_rate_sources":vertical_sources,"vertical_threshold_fpm":500,"source_rows":len(rows)}
 
 
 def snapshot(root, radius, *, now=None):
@@ -116,7 +152,7 @@ def snapshot(root, radius, *, now=None):
     now=time.time() if now is None else now
     base={"kind":"aviation","observed_utc":reception.utc(int(now)),"radius_km":radius,
           "source":"Local readsb aircraft.json and stats.json",
-          "scope":"Received aircraft with positions and messages <=30s old; snapshot <=5s old. Counts are within radius, not total air traffic. Ground is explicit ADS-B ground status, surface categories excluded. Altitude/speed exclude reported ground aircraft. Categories are reported/inferred, not verified. Message rate is station-wide last-minute decoder data, not radius-filtered. No individual locations, identifiers or tracking.",
+          "scope":"Received aircraft with positions and messages <=30s old; snapshot <=5s old. Counts are within radius, not total air traffic. Ground is explicit ADS-B ground status, surface categories excluded. Altitude/speed exclude reported ground aircraft. Categories are reported/inferred, not verified. Vertical motion excludes explicit ground and uses reported baro_rate or geom_rate, >=500 ft/min climbing, <=-500 descending; unknown if unavailable. Vertical-rate field age is not separately guaranteed. Message rate is station-wide last-minute decoder data, not radius-filtered. No individual locations, identifiers or tracking.",
           "message_rate_station":None}
     if state["state"]!="active":
         return dict(base,status="inactive" if state["state"]=="inactive" else "unavailable",reason="ADS-B service not confirmed active.")

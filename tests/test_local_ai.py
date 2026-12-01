@@ -252,6 +252,30 @@ class LocalAI(unittest.TestCase):
             self.assertNotIn("evidence", result.get_json())
             self.assertEqual(observe.call_count, 2)
 
+    def test_live_adsb_chat_and_comparison_routing(self):
+        from core import local_ai_aviation, local_ai_reception
+        live={"kind":"aviation","status":"ok","aircraft":0}
+        comparison={"kind":"aviation_comparison","status":"insufficient"}
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer",return_value="answer") as infer,patch.object(local_ai_aviation,"snapshot",return_value=live) as observe,patch.object(local_ai_aviation,"comparison",return_value=comparison) as compare,patch.object(local_ai_reception,"read_evidence",return_value={"period":"7d"}) as read:
+            question="Hoeveel vliegtuigen ontvang ik nu?"
+            response=self.client.post("/api/local-ai/chat",json={"question":question})
+            self.assertEqual(response.get_json()["evidence"],live)
+            observe.assert_called_once_with(ai.ROOT,25)
+            infer.assert_called_once_with(question,evidence=live)
+            response=self.client.post("/api/local-ai/chat",json={"question":question,"reception_period":"live_adsb","aviation_radius_km":100})
+            self.assertEqual(response.status_code,200)
+            observe.assert_called_with(ai.ROOT,100)
+            response=self.client.post("/api/local-ai/chat",json={"question":question,"reception_period":"live_adsb","aviation_radius_km":True})
+            self.assertEqual(response.status_code,400)
+            response=self.client.post("/api/local-ai/chat",json={"question":question,"reception_period":"7d"})
+            self.assertEqual(response.get_json()["evidence"],{"period":"7d"})
+            read.assert_called_once_with(ai.ROOT,"7d")
+            response=self.client.post("/api/local-ai/chat",json={"question":"Compare ADS-B","reception_period":"adsb_compare"})
+            self.assertEqual(response.get_json()["evidence"],comparison)
+            compare.assert_called_once_with(ai.ROOT)
+            self.assertEqual(observe.call_count,2)
+        self.assertFalse(ai.LOCK.locked())
+
     def test_vessel_chat_requires_identity_and_uses_read_only_source(self):
         from core import local_ai_maritime
         data = {"kind": "vessel_history", "status": "ok", "matches": []}

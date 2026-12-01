@@ -35,6 +35,33 @@ class AviationTests(unittest.TestCase):
         self.assertEqual(aviation.summarize({"now":now,"aircraft":[]},home,25,now)["aircraft"],0)
         self.assertEqual(aviation.summarize({"now":now,"aircraft":[]},{},25,now)["status"],"unavailable")
 
+    def test_vertical_rates_and_live_question_routing(self):
+        now=1770000000
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        def row(i,**kw):
+            return dict({"hex":f"{i:06x}","lat":51.9,"lon":4.31,"seen":1,"seen_pos":1,
+                         "category":"A3","alt_baro":10000},**kw)
+        data=aviation.summarize({"now":now,"aircraft":[row(1,baro_rate=500,geom_rate=-1000),
+            row(2,geom_rate=-500),row(3,baro_rate=499),row(4,baro_rate=99999),
+            row(5,alt_baro="ground",baro_rate=1000),row(6,baro_rate=None)]},home,25,now)
+        self.assertEqual(data["vertical_motion"],{"Climbing":1,"Descending":1,"Near level":1,"Unknown":2})
+        self.assertEqual(data["vertical_rate_sources"],{"Barometric":2,"Geometric":1})
+        self.assertNotIn("000001",json.dumps(data))
+        for q in ("Hoeveel vliegtuigen ontvang ik nu?","Which aircraft are currently climbing?","Hoeveel helikopters?"):
+            self.assertTrue(aviation.is_live_question(q))
+        for q in ("ADS-B afgelopen week","Welke schepen en vliegtuigen zie ik nu?","Waar vind ik de ADS-B knop?","How many flights yesterday?"):
+            self.assertFalse(aviation.is_live_question(q))
+
+    def test_comparison_adsb_only_and_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            data=aviation.comparison(root,now=1770000000)
+            self.assertEqual(data["kind"],"aviation_comparison")
+            self.assertEqual(data["status"],"insufficient")
+            self.assertNotIn("ais",data)
+            self.assertEqual(list(root.iterdir()),[])
+            self.assertIsNone(data["adsb"]["metrics"]["targets"]["change_pct"])
+
     def test_stale_file_and_inactive_service(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"aircraft.json"

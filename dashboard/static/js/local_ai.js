@@ -10,6 +10,7 @@
   const page = by("tab-intelligence");
   const period = by("local-ai-period"), evidence = by("local-ai-evidence");
   const vesselQuery = by("local-ai-vessel-query"), vesselField = by("local-ai-vessel-field");
+  const chatAviationRadius=by("local-ai-chat-aviation-radius"), chatAviationField=by("local-ai-chat-aviation-field");
   const evidenceText = by("local-ai-evidence-text");
   // Small Markdown subset; model output is never interpreted as HTML or URLs.
   function renderAIAnswer(target, value, meta = {}) {
@@ -81,6 +82,33 @@
     if (data.kind === "application_knowledge") {
       evidence.querySelector("summary").textContent = "Application Knowledge · verified help";
       evidenceText.textContent = (data.entries || []).join("\n\n");
+      return;
+    }
+    if (data.kind === "aviation") {
+      evidence.querySelector("summary").textContent = "Live ADS-B · station observations";
+      const lines=[data.source,"Observed: "+data.observed_utc,"Radius: "+data.radius_km+" km","Status: "+data.status,data.scope];
+      if(data.reason)lines.push(data.reason);
+      if(data.status==="ok"){
+        lines.push("Positioned aircraft: "+data.aircraft+" · Ground: "+data.ground_aircraft+" · Rotorcraft: "+data.helicopters,
+          "Vertical motion: "+JSON.stringify(data.vertical_motion||{}),
+          "Altitude bands: "+JSON.stringify(data.altitude_bands),"Categories: "+JSON.stringify(data.categories),
+          "Mean altitude: "+numberUnit(data.altitude_mean_ft,"ft")+" · Mean speed: "+numberUnit(data.speed_mean_knots,"kn"),
+          "Max range: "+numberUnit(data.max_range_nm,"NM")+" · Station rate: "+numberUnit(data.message_rate_station,"msg/s"));
+      }
+      evidenceText.textContent=lines.join("\n");
+      return;
+    }
+    if (data.kind === "aviation_comparison") {
+      evidence.querySelector("summary").textContent = "ADS-B Traffic Comparison · verified source data";
+      const lines=[data.source,data.scope,"Status: "+data.status,
+        "Last 24h: "+data.current.window_start_utc+" → "+data.current.window_end_utc+" · Coverage "+numberUnit(data.current.coverage_pct,"%"),
+        "Prior 7d: "+data.baseline.window_start_utc+" → "+data.baseline.window_end_utc+" · Coverage "+numberUnit(data.baseline.coverage_pct,"%")];
+      for(const [key,label,unit] of [["targets","Simultaneous aircraft",""],["rate","Message rate","msg/s"],["range_nm","Range","NM"]]){
+        const m=data.adsb.metrics[key];
+        lines.push(label+": "+numberUnit(m.current_mean,unit)+" vs "+numberUnit(m.baseline_mean,unit)+" · "+(m.change_pct==null?m.status:signedPct(m.change_pct))+
+          " · Valid samples "+m.current_valid_samples+"/"+m.baseline_valid_samples);
+      }
+      evidenceText.textContent=lines.join("\n");
       return;
     }
     if (data.kind === "vessel_history") {
@@ -306,6 +334,8 @@
     metric("Mean altitude",numberUnit(data.altitude_mean_ft,"ft"));
     metric("Max range",numberUnit(data.max_range_nm,"NM"));
     if (data.status!=="ok") { note(data.reason || "Aviation data unavailable."); return; }
+    distribution("Reported vertical motion · excluding reported ground",data.vertical_motion||{});
+    note("Climb / descent threshold: ±500 ft/min; missing rates are unknown. This is not a flight path or landing/takeoff detection.");
     distribution("Altitude distribution · excluding reported ground",data.altitude_bands);
     distribution("Reported / inferred aircraft category",data.categories);
     note("Mean speed: "+numberUnit(data.speed_mean_knots,"kn")+" · altitude samples: "+data.altitude_samples+" · speed samples: "+data.speed_samples);
@@ -846,6 +876,8 @@
     question.disabled = send.disabled = period.disabled = busy || !s?.enabled || !s?.installed;
     vesselField.hidden = period.value !== "vessel";
     vesselQuery.disabled = question.disabled || vesselField.hidden;
+    chatAviationField.hidden=period.value!=="live_adsb";
+    chatAviationRadius.disabled=question.disabled||chatAviationField.hidden;
     inspectRefresh.disabled = inspectAnalyze.disabled = inspectQuestion.disabled = radius.disabled = missionPeriod.disabled = briefingDate.disabled = advisorHours.disabled = busy || !s?.enabled || !s?.installed;
     renderMemoryControls(busy || !s?.enabled || !s?.installed);
     renderRFControls(busy || !s?.enabled || !s?.installed);
@@ -933,7 +965,9 @@
   send.addEventListener("click", async () => {
     const vesselMode = period.value === "vessel";
     const lookup = vesselQuery.value.trim();
-    const q = question.value.trim() || (vesselMode ? "Summarize the vessel and its recent observed history." : "");
+    const q = question.value.trim() || (vesselMode ? "Summarize the vessel and its recent observed history." :
+      period.value==="live_adsb" ? "Summarize current aviation observations." :
+      period.value==="adsb_compare" ? "Compare the observed ADS-B reception statistics." : "");
     if (!q || pending || send.disabled) return;
     if (vesselMode && lookup.length < 2) {
       answer.textContent = "Enter a vessel name or 9-digit MMSI.";
@@ -942,7 +976,7 @@
     }
     epoch++; pending = true; chatting = true; answer.textContent = ""; showEvidence(null); render(); schedule();
     try {
-      const data = await api("chat", {question: q, reception_period: period.value, ...(vesselMode ? {vessel_query: lookup} : {})});
+      const data = await api("chat", {question: q, reception_period: period.value, ...(vesselMode ? {vessel_query: lookup} : {}), ...(period.value==="live_adsb"?{aviation_radius_km:Number(chatAviationRadius.value)}:{})});
       renderAIAnswer(answer, data.answer, data);
       answer.scrollTop = 0;
       showEvidence(data.evidence || (data.source ? {kind:"application_knowledge", entries:[data.source + " · direct answer (no model inference)"]} : null));
