@@ -21,6 +21,10 @@ RATE_CONFIRM=5
 CLEAR=3
 HISTORY=40
 MAX_PENDING=80
+INCIDENT_LIMIT=10
+INCIDENT_COOLDOWN=900
+INCIDENT_MAX_AGE=3600
+INCIDENT_TEXT_LIMIT=1200
 SOURCE="data/state/anomaly_monitor.json"
 UPDATE="data/state/update_service_state.json"
 LOG=logging.getLogger(__name__)
@@ -521,7 +525,8 @@ def collect(root, now):
 
 
 def defaults():
-    return {"enabled":True,"mqtt":False,"active":{},"history":[],"outbox":[]}
+    return {"enabled":True,"mqtt":False,"active":{},"history":[],"outbox":[],
+            "auto_analysis":False,"incident_jobs":[],"incident_last_attempt":0}
 
 
 def load(root):
@@ -561,6 +566,24 @@ def load(root):
                     raise ValueError("Invalid local vessel evidence row")
     if any(e["rule"]!=k or e["transition"]!="opened" for k,e in state["active"].items()):
         raise ValueError("Invalid open anomaly episode")
+    state.setdefault("auto_analysis",False)
+    state.setdefault("incident_jobs",[])
+    state.setdefault("incident_last_attempt",0)
+    if (type(state["auto_analysis"]) is not bool or not isinstance(state["incident_jobs"],list)
+            or len(state["incident_jobs"])>INCIDENT_LIMIT
+            or type(state["incident_last_attempt"]) not in (int,float)
+            or not math.isfinite(state["incident_last_attempt"]) or state["incident_last_attempt"]<0):
+        raise ValueError("Invalid automatic analysis settings")
+    ids=set()
+    for job in state["incident_jobs"]:
+        if (not isinstance(job,dict) or job.get("rule") not in RULES
+                or job.get("status") not in ("queued","interrupted","completed","failed","expired","cancelled")
+                or not all(isinstance(job.get(k),str) and len(job[k])<=n for k,n in
+                           (("id",64),("opened_utc",40),("observation",400),("answer",INCIDENT_TEXT_LIMIT)))
+                or job["id"] in ids):
+            raise ValueError("Invalid automatic analysis record")
+        datetime.fromisoformat(job["opened_utc"])
+        ids.add(job["id"])
     return state
 
 
@@ -604,7 +627,26 @@ def advance(state, streak, checks, now):
     return events
 
 
+def queue_incident(state,event):
+    # Only new confirmed opening events; no backlog from older releases.
+    if not state.get("auto_analysis") or event["transition"]!="opened":
+        return
+    jobs=state.setdefault("incident_jobs",[])
+    if any(job["id"]==event["id"] for job in jobs):
+        return
+    if len(jobs)>=INCIDENT_LIMIT:
+        old=next((i for i in range(len(jobs)-1,-1,-1) if jobs[i]["status"] not in ("queued","interrupted")),None)
+        if old is None:
+            # All slots reserved: retain alert normally, skip extra AI work.
+            state["incident_overflow"]=True
+            return
+        jobs.pop(old)
+    jobs.insert(0,{"id":event["id"],"rule":event["rule"],"opened_utc":event["timestamp"],
+                   "observation":event["detail"][:400],"status":"queued","answer":""})
+
+
 def record_transition(state,event):
+    queue_incident(state,event)
     state["history"]=([event]+state["history"])[:HISTORY]
     if len(state["outbox"])<MAX_PENDING:
         # Station Memory and its model context retain aggregate text only.
@@ -646,6 +688,7 @@ class Monitor:
         self.motion_previous={}
         self.motion_pending={}
         self.navigation_history={}
+        self.incident_running=None
 
     def reset_motion(self):
         self.motion_previous={}
@@ -657,12 +700,19 @@ class Monitor:
             self.state=load(self.root)
         return self.state
 
-    def configure(self,enabled,mqtt):
-        if type(enabled) is not bool or type(mqtt) is not bool:
+    def configure(self,enabled,mqtt,auto_analysis=None):
+        if (type(enabled) is not bool or type(mqtt) is not bool
+                or (auto_analysis is not None and type(auto_analysis) is not bool)):
             raise ValueError("Invalid monitoring settings")
         with self.lock:
             state=deepcopy(self.get_state())
             state.update(enabled=enabled,mqtt=mqtt)
+            if auto_analysis is not None:
+                state["auto_analysis"]=auto_analysis
+            if not enabled or not state.get("auto_analysis"):
+                for job in state.get("incident_jobs",[]):
+                    if job["status"]=="queued" or job["id"]==self.incident_running:
+                        job["status"]="cancelled"
             save(self.root,state)
             self.state=state
             self.generation+=1
@@ -727,6 +777,11 @@ class Monitor:
                         "enabled":False,"mqtt":False,"active":[],"history":[],"checks":{}}
             return {"kind":"anomaly_detection","status":"monitoring" if self.running and state["enabled"] else "paused",
                     "enabled":state["enabled"],"mqtt":state["mqtt"],"observed_utc":self.last,
+                    "auto_analysis":state.get("auto_analysis",False),
+                    "incident_overflow":state.get("incident_overflow",False),
+                    "incident_jobs":[dict(job,title=RULES[job["rule"]],
+                        status="running" if job["id"]==self.incident_running and job["status"]=="interrupted" else job["status"])
+                        for job in state.get("incident_jobs",[])],
                     "active":list(state["active"].values()),"history":state["history"][:12],
                     "checks":{key:dict(self.checks.get(key,result("unknown","Not observed")),title=title,
                                        consecutive=self.streak.get(key,("",0))[1],
@@ -793,6 +848,96 @@ class Monitor:
                 for event in events:
                     self.mqtt_result=emergency_monitor.publish_station_anomaly(event)
 
+    def incident_tick(self,permitted,*,now=None):
+        """One low-priority job; never hold the monitor lock during model inference."""
+        from core import local_ai
+        now=time.time() if now is None else now
+        with self.lock:
+            state=self.get_state()
+            if not permitted() or not state["enabled"] or not state.get("auto_analysis") or not self.running:
+                return
+            candidate=deepcopy(state)
+            changed=False
+            for job in candidate["incident_jobs"]:
+                age=now-datetime.fromisoformat(job["opened_utc"]).timestamp()
+                if job["status"]=="queued" and not 0<=age<=INCIDENT_MAX_AGE:
+                    job["status"]="expired"
+                    changed=True
+                elif job["status"]=="interrupted" and job["id"]!=self.incident_running:
+                    job["status"]="failed"
+                    job["answer"]="Previous automatic analysis was interrupted; not retried."
+                    changed=True
+            if changed:
+                save(self.root,candidate)
+                self.state=candidate
+            if now-self.get_state()["incident_last_attempt"]<INCIDENT_COOLDOWN or self.incident_running is not None:
+                return
+            if not any(j["status"]=="queued" for j in self.get_state()["incident_jobs"]):
+                return
+        # Manual requests already using the shared engine win; no blocking wait.
+        if not local_ai.LOCK.acquire(blocking=False):
+            return
+        try:
+            if not permitted():
+                return
+            try:
+                local_ai.preflight()
+            except (OSError,RuntimeError):
+                return
+            with self.lock:
+                candidate=deepcopy(self.get_state())
+                if (not permitted() or not candidate["enabled"] or not candidate["auto_analysis"]
+                        or not self.running or now-candidate["incident_last_attempt"]<INCIDENT_COOLDOWN):
+                    return
+                queued=[j for j in candidate["incident_jobs"] if j["status"]=="queued"
+                        and 0<=now-datetime.fromisoformat(j["opened_utc"]).timestamp()<=INCIDENT_MAX_AGE]
+                if not queued:
+                    return
+                # Critical technical alerts before warnings; oldest first within priority.
+                job=min(queued,key=lambda j:(severity(j["rule"])!="critical",j["opened_utc"]))
+                job["status"]="interrupted"
+                candidate["incident_last_attempt"]=now
+                save(self.root,candidate)
+                self.state=candidate
+                self.incident_running=job["id"]
+                evidence={"kind":"incident_analysis","title":RULES[job["rule"]],
+                          "opened_utc":job["opened_utc"],"observation":job["observation"],
+                          "scope":"Historical alert at opening, not current station status. Aggregate evidence only."}
+            try:
+                answer=local_ai.infer("Explain this alert in English: observation, plausible explanations, and one safe manual check.",evidence=evidence)
+                status="completed"
+                if not isinstance(answer,str) or not answer.strip():
+                    raise RuntimeError("Empty incident assessment")
+                answer=answer.strip()
+                if len(answer)>INCIDENT_TEXT_LIMIT or (local_ai._last_inference or {}).get("truncated"):
+                    answer=answer[:INCIDENT_TEXT_LIMIT-24]+" [Answer limited]"
+            except (OSError,RuntimeError,ValueError,TypeError,KeyError,IndexError) as exc:
+                LOG.warning("Automatic incident analysis failed: %s",type(exc).__name__)
+                status,answer="failed","Local AI could not complete this assessment. Use Analyze with AI for a manual assessment."
+            with self.lock:
+                candidate=deepcopy(self.get_state())
+                row=next((j for j in candidate["incident_jobs"] if j["id"]==job["id"]),None)
+                if row is not None and row["status"]=="interrupted":
+                    if permitted() and candidate["enabled"] and candidate["auto_analysis"]:
+                        row.update(status=status,answer=answer)
+                    else:
+                        row.update(status="cancelled",answer="")
+                    save(self.root,candidate)
+                    self.state=candidate
+        finally:
+            with self.lock:
+                self.incident_running=None
+            local_ai._progress=""
+            local_ai.LOCK.release()
+
+    def incident_worker(self,permitted):
+        while True:
+            try:
+                self.incident_tick(permitted)
+            except Exception as exc:
+                LOG.warning("Automatic incident observer failed: %s",type(exc).__name__)
+            time.sleep(15)
+
     def worker(self, permitted):
         while True:
             try:
@@ -828,3 +973,4 @@ def start_worker(root,permitted):
             return
         _started=True
         threading.Thread(target=monitor.worker,args=(permitted,),name="sdrcc-anomaly-monitor",daemon=True).start()
+        threading.Thread(target=monitor.incident_worker,args=(permitted,),name="sdrcc-incident-assessment",daemon=True).start()
