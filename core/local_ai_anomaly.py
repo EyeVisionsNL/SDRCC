@@ -35,6 +35,9 @@ RULES={
     "analytics":"Reception history freshness",
     "ais_rate":"AIS message rate",
     "adsb_rate":"ADS-B message rate",
+    "adsb_density":"ADS-B received traffic density",
+    "adsb_samples":"ADS-B raw sample flow",
+    "adsb_drops":"ADS-B dropped samples",
     "ais_density":"AIS received traffic density",
     "ais_motion":"AIS abrupt reported speed drop",
     "ais_course":"AIS abrupt reported course change",
@@ -53,7 +56,7 @@ def result(state, detail, **metrics):
 
 def confirmation_count(key):
     # Navigation checks already require distinct same-vessel reports.
-    return 1 if key in ("ais_motion","ais_course","ais_loop","ais_consistency") else RATE_CONFIRM if key in ("ais_rate","adsb_rate","ais_density") else CONFIRM
+    return 1 if key in ("ais_motion","ais_course","ais_loop","ais_consistency") else RATE_CONFIRM if key in ("ais_rate","adsb_rate","ais_density","adsb_density") else CONFIRM
 
 
 def severity(key):
@@ -63,6 +66,9 @@ def severity(key):
 ADVICE = {
     "ais_rate":"Compare vessel activity and reception statistics; check antenna and RF path if the decrease persists.",
     "adsb_rate":"Compare aircraft activity and reception statistics; check antenna and RF path if the decrease persists.",
+    "adsb_density":"Compare receiver availability and normal aviation traffic. Received counts are not total traffic or unique flights.",
+    "adsb_samples":"Check readsb raw sample counters, receiver connection and service logs. Zero aircraft alone is not a sample-flow failure.",
+    "adsb_drops":"Review readsb statistics and CPU/USB load. Dropped samples are a decoder observation, not proof of the underlying cause.",
     "ais_density":"Compare reception coverage and normal port traffic patterns. This is a received-count anomaly, not proof of congestion or a fault.",
     "ais_motion":"Check ordinary vessel observations in AIS-Catcher. Port manoeuvres and stale or incorrect AIS fields can explain a speed change; this is not a distress alert.",
     "ais_course":"Review received course reports; harbour turns and navigation manoeuvres may be normal.",
@@ -164,24 +170,29 @@ def latest_rate(db, service, now):
                 reason="Latest active reception sample")
 
 
-def density_window(db, end):
-    """Mean simultaneous validated AIS targets, active minute samples only."""
+def density_window(db, end, service="ais"):
+    """Mean simultaneous received targets, active minute samples only."""
+    fields={"ais":("ais_on","ais_fresh"),"adsb":("adsb_on","adsb_targets")}
+    if service not in fields:
+        raise ValueError("Unknown traffic density service")
+    on,col=fields[service]
     count, active, valid, avg = db.execute(
-        "SELECT COUNT(*), SUM(CASE WHEN ais_on=1 THEN 1 ELSE 0 END), "
-        "COUNT(CASE WHEN ais_on=1 AND typeof(ais_fresh) IN ('integer','real') AND ais_fresh BETWEEN 0 AND 1000000 THEN 1 END), "
-        "AVG(CASE WHEN ais_on=1 AND typeof(ais_fresh) IN ('integer','real') AND ais_fresh BETWEEN 0 AND 1000000 THEN ais_fresh END) "
+        f"SELECT COUNT(*), SUM(CASE WHEN {on}=1 THEN 1 ELSE 0 END), "
+        f"COUNT(CASE WHEN {on}=1 AND typeof({col}) IN ('integer','real') AND {col} BETWEEN 0 AND 1000000 THEN 1 END), "
+        f"AVG(CASE WHEN {on}=1 AND typeof({col}) IN ('integer','real') AND {col} BETWEEN 0 AND 1000000 THEN {col} END) "
         "FROM samples WHERE ts>? AND ts<=?", (end-900,end)).fetchone()
     return avg if 10<=count<=20 and active==count and valid>=10 and valid>=count*.8 else None
 
 
-def density_check(db, now):
-    current=density_window(db,now)
-    prior=[v for d in range(1,8) if (v:=density_window(db,now-d*86400)) is not None]
+def density_check(db, now, service="ais"):
+    current=density_window(db,now,service)
+    prior=[v for d in range(1,8) if (v:=density_window(db,now-d*86400,service)) is not None]
+    label="AIS" if service=="ais" else "ADS-B"
     if current is None or len(prior)<3:
-        return result("unknown",f"Comparable active AIS target windows: {len(prior)}/3 prior days; current {'available' if current is not None else 'unavailable'}")
+        return result("unknown",f"Comparable active {label} target windows: {len(prior)}/3 prior days; current {'available' if current is not None else 'unavailable'}")
     baseline=statistics.median(prior)
     if baseline<10:
-        return result("unknown","Baseline below 10 simultaneous AIS targets")
+        return result("unknown",f"Baseline below 10 simultaneous {label} targets")
     ratio=current/baseline
     delta=current-baseline
     # Require both a substantial absolute and relative change.
@@ -193,7 +204,7 @@ def density_check(db, now):
 
 
 def history_checks(root, now):
-    checks={key:result("unknown","Reception history unavailable") for key in ("analytics","ais_rate","adsb_rate","ais_density")}
+    checks={key:result("unknown","Reception history unavailable") for key in ("analytics","ais_rate","adsb_rate","ais_density","adsb_density")}
     path=root/reception.SOURCE
     if not path.is_file():
         return checks
@@ -213,6 +224,10 @@ def history_checks(root, now):
                 checks["ais_density"]=density_check(db,now)
             elif age>180:
                 checks["ais_density"]=result("unknown","Reception history is stale")
+            if age<=180 and {"adsb_on","adsb_targets"}<=cols:
+                checks["adsb_density"]=density_check(db,now,"adsb")
+            elif age>180:
+                checks["adsb_density"]=result("unknown","Reception history is stale")
             for service in ("ais","adsb"):
                 key=service+"_rate"
                 required={service+"_on",key}|({"ais_fresh"} if service=="ais" else set())
@@ -480,8 +495,42 @@ def navigation_checks(previous, observations, now):
     return checks,history
 
 
+ADSB_WINDOW_RULES=("adsb_samples","adsb_drops")
+
+
+def adsb_window_checks(window):
+    if window.get("status")!="ok":
+        return {key:result("unknown",window.get("reason","readsb interval unavailable")) for key in ADSB_WINDOW_RULES}
+    processed=window["samples_processed"]
+    dropped=window["samples_dropped"]
+    lost=window["samples_lost"]
+    messages=window["messages"]
+    stamp=window["end_utc"]
+    counters=(f"{processed:,} processed; dropped {dropped if dropped is not None else 'unavailable'}; "
+              f"lost {lost if lost is not None else 'unavailable'}; messages {messages if messages is not None else 'unavailable'}; "
+              f"interval end {stamp}")
+    metrics={"window_start_epoch":window["start_epoch"],"window_end_epoch":window["end_epoch"],
+             "samples_processed":processed,"samples_dropped":dropped,"samples_lost":lost,"messages":messages}
+    if processed>0:
+        flow=result("ok","Raw samples processing: "+counters,**metrics)
+    elif messages==0:
+        flow=result("bad","Zero raw samples and zero decoded messages: "+counters,**metrics)
+    else:
+        flow=result("unknown","Zero processed samples without consistent zero-message evidence: "+counters,**metrics)
+    if processed<=0 or dropped is None:
+        quality=result("unknown","Drop ratio unavailable: "+counters,**metrics)
+    else:
+        # Explicit denominator: dropped per processed count, not a fraction
+        # of total RF input. Do not combine potentially overlapping counters.
+        pct=100*dropped/processed
+        quality=result("bad" if pct>=5 else "ok" if pct<=1 else "hold",
+                       f"Dropped / processed {pct:.2f}%; "+counters,drop_ratio_pct=round(pct,2),**metrics)
+    return {"adsb_samples":flow,"adsb_drops":quality}
+
+
 def collect(root, now):
     checks=history_checks(root,now)
+    checks.update({key:result("unknown","ADS-B not verified active; observation paused") for key in ADSB_WINDOW_RULES})
     from core import receiver_manager
     for label,key in (("AIS","ais"),("ADS-B","adsb")):
         service=health.observe_service(label)
@@ -493,8 +542,12 @@ def collect(root, now):
             checks[key+"_rate"]=result("unknown","Service not active; reception comparison paused",
                                        latest_sample={"rate":None,"state":"inactive" if service["state"]=="inactive" else "unavailable",
                                                       "reason":"Decoder is not currently verified active"})
-            if key=="ais":
-                checks["ais_density"]=result("unknown","AIS not active; traffic comparison paused")
+            checks[key+"_density"]=result("unknown",label+" not active; traffic comparison paused")
+        elif key=="adsb":
+            from core import local_ai_aviation, receiver_monitor
+            if service["status"]=="ok":
+                stats=local_ai_aviation.fresh_json(receiver_monitor.READSB_STATS_FILES,now,15)
+                checks.update(adsb_window_checks(local_ai_aviation.decoder_window(stats,now)))
         elif key=="ais":
             from core import receiver_monitor
             try:
@@ -689,11 +742,13 @@ class Monitor:
         self.motion_pending={}
         self.navigation_history={}
         self.incident_running=None
+        self.adsb_window_end=None
 
     def reset_motion(self):
         self.motion_previous={}
         self.motion_pending={}
         self.navigation_history={}
+        self.adsb_window_end=None
 
     def get_state(self):
         if self.state is None:
@@ -789,7 +844,7 @@ class Monitor:
                                        severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()},
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. Density is simultaneous received targets, not unique vessels: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown; no automatic recovery. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now
@@ -821,6 +876,17 @@ class Monitor:
                 self.motion_previous,self.motion_pending,observations,now)
             nav_checks,self.navigation_history=navigation_checks(self.navigation_history,navigation,now)
             checks.update(nav_checks)
+            # Do not let a cached or overlapping statistics interval count
+            # as a new independent scheduled observation.
+            row=checks.get("adsb_samples",{})
+            end=row.get("window_end_epoch")
+            start=row.get("window_start_epoch")
+            if end is not None and start is not None:
+                if self.adsb_window_end is not None and (end-self.adsb_window_end<45 or start<self.adsb_window_end-10):
+                    for key in ADSB_WINDOW_RULES:
+                        checks[key]=result("unknown","Waiting for a distinct fresh readsb statistics interval")
+                else:
+                    self.adsb_window_end=end
             events=advance(candidate,streak,checks,now)
             if events:
                 save(self.root,candidate)
