@@ -9,8 +9,8 @@ SOURCE = "SDRCC Application Knowledge"
 # label, desktop path, aliases, Dutch explanation, English explanation, optional feature
 ENTRIES = (
     ("Ask AI", "Intelligence → Ask AI", ("ask ai", "ask sdrcc", "ai vragen", "vraag stellen"),
-     "Stel vragen in je eigen taal. Kies bij Reception history eventueel een periode. Ontvangstgegevens zijn historische stationsbrede samples, geen unieke aantallen.",
-     "Ask in your own language. Optionally select a Reception history period. Reception data is historical station-wide samples, not unique counts.", None),
+     "Stel vragen in je eigen taal. Kies bij Reception history eventueel een periode. Ontvangstgegevens zijn historische stationsbrede samples, geen unieke aantallen. Vessel Search & History gebruikt de native AIS-Catcher-historie; kies 1, 6, 24 uur of 7 dagen, voor zover gegevens bewaard zijn.",
+     "Ask in your own language. Optionally select a Reception history period. Reception data is historical station-wide samples, not unique counts. Vessel Search & History uses native AIS-Catcher history; choose 1, 6, 24 hours or 7 days, subject to retained points.", None),
     ("Station Health", "Intelligence → Station Health", ("station health", "station gezondheid", "stationstatus"),
      "Refresh toont een momentopname van de stationstatus. Analyze with AI geeft advies; er wordt niets automatisch gerepareerd.",
      "Refresh shows a station health snapshot. Analyze with AI provides advice, not automatic repairs.", None),

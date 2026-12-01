@@ -222,6 +222,13 @@ LOOKUP_PROFILES = frozenset({
 })
 LOOKUP_LIMIT = 8
 LOOKUP_MAX_AGE = 86400
+TRACK_PERIODS = {"1h":3600,"6h":21600,"24h":86400,"7d":604800}
+
+
+def validate_track_period(period):
+    if not isinstance(period,str) or period not in TRACK_PERIODS:
+        raise ValueError("Unsupported vessel history period.")
+    return period
 
 
 def validate_vessel_query(query):
@@ -308,13 +315,13 @@ def search_vessels(payload, query):
     return result
 
 
-def summarize_track(payload, mmsi, now):
-    """Summarize bounded native time-stamped positions; no raw route sent to AI."""
-    from core import traffic_map
-    window = traffic_map.TRACK_WINDOW_SECONDS
-    base = {"source": "Local AIS-Catcher path.geojson", "window_seconds": window,
+def summarize_track(payload, mmsi, now, period="1h"):
+    """Read retained native points, never claim a requested window is complete."""
+    window = TRACK_PERIODS[validate_track_period(period)]
+    base = {"source": "Local AIS-Catcher path.geojson", "period":period,"window_seconds": window,
             "window_start_utc": local_ai_reception.utc(int(now-window)),
-            "window_end_utc": local_ai_reception.utc(int(now))}
+            "window_end_utc": local_ai_reception.utc(int(now)),
+            "coverage":"unknown","scope":"Native retained points only; requested period is not a retention or coverage guarantee. No new track storage."}
     if not isinstance(payload, dict) or payload.get("type") != "Feature":
         return dict(base, status="unavailable")
     geometry, props = payload.get("geometry"), payload.get("properties")
@@ -325,26 +332,38 @@ def summarize_track(payload, mmsi, now):
     if not isinstance(coords, list) or not isinstance(times, list) or len(coords) != len(times) or len(coords) > 20000:
         return dict(base, status="unavailable")
     samples = {}
+    native_times=[]
     for point, ts in zip(coords, times):
         if not isinstance(point, list) or len(point) < 2:
             continue
         lon, lat, recorded = finite(point[0]), finite(point[1]), finite(ts)
         if (lon is None or lat is None or recorded is None
                 or not -180 <= lon <= 180 or not -90 <= lat <= 90
-                or (lat == 0 and lon == 0) or not now-window <= recorded <= now):
+                or (lat == 0 and lon == 0) or not 0 <= recorded <= now):
             continue
-        samples.setdefault(recorded, (lat, lon))
+        native_times.append(recorded)
+        if now-window <= recorded:
+            samples.setdefault(recorded, (lat, lon))
+    if native_times:
+        base.update(native_first_utc=local_ai_reception.utc(int(min(native_times))),
+                    native_last_utc=local_ai_reception.utc(int(max(native_times))))
     ordered = sorted(samples.items())
     if not ordered:
         return dict(base, status="no_points", point_count=0)
     distance, gaps, segments = 0.0, 0, 0
+    connected_seconds=0
+    day_counts=Counter(local_ai_reception.utc(int(ts))[:10] for ts,_ in ordered)
     for (t1, p1), (t2, p2) in zip(ordered, ordered[1:]):
         if t2-t1 > 900 or abs(p2[0]-p1[0]) > .3 or abs(p2[1]-p1[1]) > .3:
             gaps += 1
             continue
         distance += distance_km(*p1, *p2)
         segments += 1
+        connected_seconds+=t2-t1
     return dict(base, status="ok", point_count=len(ordered),
+                days_with_points=len(day_counts),points_by_utc_day=dict(sorted(day_counts.items())),
+                connected_interval_seconds=round(connected_seconds),
+                observation_groups=gaps+1,
                 first_point_utc=local_ai_reception.utc(int(ordered[0][0])),
                 last_point_utc=local_ai_reception.utc(int(ordered[-1][0])),
                 observed_span_seconds=round(ordered[-1][0]-ordered[0][0]),
@@ -352,14 +371,16 @@ def summarize_track(payload, mmsi, now):
                 excluded_gaps=gaps, connected_intervals=segments)
 
 
-def vessel_snapshot(query, *, now=None):
+def vessel_snapshot(query, *, now=None, period="1h"):
     """On-demand lookup and recent track for one unambiguous received vessel."""
     from core import local_ai_health, receiver_monitor, traffic_map
     query = validate_vessel_query(query)
+    period=validate_track_period(period)
     now = time.time() if now is None else now
     result = {"kind": "vessel_history", "source": "Local AIS-Catcher ships.json",
               "observed_utc": local_ai_reception.utc(int(now)), "query": query,
-              "scope": "Retained validated ordinary vessel reports, station-wide, up to 24h report age; native track limited to last hour."}
+              "history_period":period,
+              "scope": "Retained validated ordinary vessel reports, station-wide, up to 24h report age; requested native history only where retained by AIS-Catcher. No guaranteed multi-day archive."}
     state = local_ai_health.observe_service("AIS")
     if state["state"] != "active":
         return dict(result, status="inactive" if state["state"] == "inactive" else "unavailable",
@@ -372,4 +393,4 @@ def vessel_snapshot(query, *, now=None):
     if not re.fullmatch(r"[0-9]{9}", ident):
         return dict(result, history={"status": "unavailable"})
     track, _ = receiver_monitor._read_json_url(tuple(prefix+ident for prefix in traffic_map.TRACK_URL_PREFIXES), timeout=.75)
-    return dict(result, history=summarize_track(track, ident, now))
+    return dict(result, history=summarize_track(track, ident, now, period))
