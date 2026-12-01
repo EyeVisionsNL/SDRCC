@@ -88,6 +88,9 @@
       evidence.querySelector("summary").textContent = "Live ADS-B · station observations";
       const lines=[data.source,"Observed: "+data.observed_utc,"Radius: "+data.radius_km+" km","Status: "+data.status,data.scope];
       if(data.reason)lines.push(data.reason);
+      const decoder=data.decoder_window||{};
+      if(decoder.status==="ok")lines.push("Readsb minute interval: "+decoder.samples_processed+" samples processed; dropped "+(decoder.samples_dropped??"Unavailable")+"; lost "+(decoder.samples_lost??"Unavailable")+"; messages "+(decoder.messages??"Unavailable")+" · End "+decoder.end_utc);
+      else lines.push("Readsb sample window: "+(decoder.reason||"Unavailable"));
       if(data.status==="ok"){
         lines.push("Positioned aircraft: "+data.aircraft+" · Ground: "+data.ground_aircraft+" · Rotorcraft: "+data.helicopters,
           "Vertical motion: "+JSON.stringify(data.vertical_motion||{}),
@@ -333,6 +336,11 @@
     metric("Ground aircraft",data.ground_aircraft);
     metric("Mean altitude",numberUnit(data.altitude_mean_ft,"ft"));
     metric("Max range",numberUnit(data.max_range_nm,"NM"));
+    const decoder=data.decoder_window||{};
+    if(decoder.status==="ok"){
+      detailTable("Readsb · latest minute interval",["Processed samples","Dropped samples","Lost samples","Decoded messages","End (local)"],
+        [[decoder.samples_processed,decoder.samples_dropped,decoder.samples_lost,decoder.messages,localHealthTime(decoder.end_utc)]]);
+    } else note("Readsb sample window: "+(decoder.reason||"Unavailable"));
     if (data.status!=="ok") { note(data.reason || "Aviation data unavailable."); return; }
     distribution("Reported vertical motion · excluding reported ground",data.vertical_motion||{});
     note("Climb / descent threshold: ±500 ft/min; missing rates are unknown. This is not a flight path or landing/takeoff detection.");
@@ -517,6 +525,9 @@
     detailTable("Maritime observations · advisory alerts",["Check","Status","Observation"],
       ["ais_density","ais_motion","ais_course","ais_loop","ais_consistency"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");
+    detailTable("Aviation & decoder observations · advisory alerts",["Check","Status","Observation"],
+      ["adsb_density","adsb_samples","adsb_drops"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
+    note("Raw sample flow is independent of aircraft count. Missing or repeated statistics windows do not confirm a warning or recovery.");
     activeAlerts(data);
     metric("Auto AI",data.auto_analysis?"Enabled":"Off");
     if(data.incident_overflow)note("Automatic AI queue reached capacity; some alerts were not analyzed.");

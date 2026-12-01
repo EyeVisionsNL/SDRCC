@@ -62,6 +62,23 @@ class AviationTests(unittest.TestCase):
             self.assertEqual(list(root.iterdir()),[])
             self.assertIsNone(data["adsb"]["metrics"]["targets"]["change_pct"])
 
+    def test_decoder_window_requires_fresh_local_interval(self):
+        now=1770000000
+        data={"total":{"local":{"samples_processed":999999}},
+              "last1min":{"start":now-60,"end":now,"messages":0,
+                          "local":{"samples_processed":0,"samples_dropped":0,"samples_lost":0}}}
+        window=aviation.decoder_window(data,now)
+        self.assertEqual(window["status"],"ok")
+        self.assertEqual(window["samples_processed"],0)
+        self.assertEqual(window["messages"],0)
+        self.assertEqual(aviation.decoder_window(data,now+21)["status"],"unavailable")
+        self.assertEqual(aviation.decoder_window({"total":data["total"]},now)["status"],"unavailable")
+        data["last1min"]["local"]["samples_processed"]=True
+        self.assertEqual(aviation.decoder_window(data,now)["status"],"unavailable")
+        data["last1min"]["local"]["samples_processed"]=100
+        del data["last1min"]["local"]["samples_dropped"]
+        self.assertIsNone(aviation.decoder_window(data,now)["samples_dropped"])
+
     def test_stale_file_and_inactive_service(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"aircraft.json"

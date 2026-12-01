@@ -54,6 +54,31 @@ def fresh_json(paths, now, max_age):
     return None
 
 
+def decoder_window(payload,now):
+    """Validated recent readsb interval, never cumulative totals or inferred zero."""
+    missing={"status":"unavailable","reason":"Fresh readsb last1min statistics unavailable."}
+    sample=payload.get("last1min") if isinstance(payload,dict) else None
+    if not isinstance(sample,dict):
+        return missing
+    start,end=finite(sample.get("start")),finite(sample.get("end"))
+    if start is None or end is None or not 45<=end-start<=75 or not -1<=now-end<=20:
+        return dict(missing,reason="readsb last1min window is stale or incomplete.")
+    local=sample.get("local")
+    if not isinstance(local,dict):
+        return dict(missing,reason="readsb local sample counters unavailable.")
+    def counter(value):
+        if type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<=1e13 or value!=int(value):
+            return None
+        return int(value)
+    processed=counter(local.get("samples_processed"))
+    if processed is None:
+        return dict(missing,reason="readsb processed-sample counter unavailable.")
+    return {"status":"ok","start_utc":reception.utc(int(start)),"end_utc":reception.utc(int(end)),
+            "start_epoch":start,"end_epoch":end,"seconds":round(end-start,1),
+            "samples_processed":processed,"samples_dropped":counter(local.get("samples_dropped")),
+            "samples_lost":counter(local.get("samples_lost")),"messages":counter(sample.get("messages"))}
+
+
 def summarize(payload, home, radius, now):
     from core import traffic_map
     if not isinstance(payload,dict) or not isinstance(payload.get("aircraft"),list):
@@ -153,13 +178,20 @@ def snapshot(root, radius, *, now=None):
     base={"kind":"aviation","observed_utc":reception.utc(int(now)),"radius_km":radius,
           "source":"Local readsb aircraft.json and stats.json",
           "scope":"Received aircraft with positions and messages <=30s old; snapshot <=5s old. Counts are within radius, not total air traffic. Ground is explicit ADS-B ground status, surface categories excluded. Altitude/speed exclude reported ground aircraft. Categories are reported/inferred, not verified. Vertical motion excludes explicit ground and uses reported baro_rate or geom_rate, >=500 ft/min climbing, <=-500 descending; unknown if unavailable. Vertical-rate field age is not separately guaranteed. Message rate is station-wide last-minute decoder data, not radius-filtered. No individual locations, identifiers or tracking.",
-          "message_rate_station":None}
+          "message_rate_station":None,"decoder_window":{"status":"unavailable","reason":"Decoder not verified active."}}
     if state["state"]!="active":
         return dict(base,status="inactive" if state["state"]=="inactive" else "unavailable",reason="ADS-B service not confirmed active.")
     payload=fresh_json(receiver_monitor.READSB_AIRCRAFT_FILES,now,5)
     data=summarize(payload,config.get_home_position(),radius,now)
+    stats=fresh_json(receiver_monitor.READSB_STATS_FILES,now,15)
+    window=decoder_window(stats,now)
+    base["decoder_window"]=window
+    # Message rate has its own existing input; sample counters may be absent
+    # on older decoders, so do not require them for valid rate observations.
     if data["status"]=="ok":
-        stats=fresh_json(receiver_monitor.READSB_STATS_FILES,now,15)
         rate=receiver_monitor._readsb_window_message_rate(stats)
-        base["message_rate_station"]=round(rate,2) if rate is not None and math.isfinite(rate) and rate>=0 else None
+        sample=stats.get("last1min",{}) if isinstance(stats,dict) else {}
+        start,end=finite(sample.get("start")),finite(sample.get("end"))
+        if start is not None and end is not None and 45<=end-start<=75 and -1<=now-end<=20:
+            base["message_rate_station"]=round(rate,2) if rate is not None and math.isfinite(rate) and rate>=0 else None
     return dict(base,**data)

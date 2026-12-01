@@ -66,6 +66,62 @@ class AnomalyTests(unittest.TestCase):
             db.execute("UPDATE samples SET ais_on=0 WHERE ts=?",(now-60,))
             self.assertEqual(anomaly.density_check(db,now)["state"],"unknown")
 
+    def test_adsb_density_comparison_and_coverage(self):
+        now=1770000000
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE samples(ts INTEGER PRIMARY KEY, adsb_on INTEGER, adsb_targets INTEGER)")
+            for day in range(4):
+                db.executemany("INSERT INTO samples VALUES(?,?,?)",
+                    [(now-day*86400-i*60,1,5 if day==0 else 20) for i in range(15)])
+            self.assertEqual(anomaly.density_check(db,now,"adsb")["state"],"bad")
+            db.execute("UPDATE samples SET adsb_targets=20 WHERE ts>? AND ts<=?",(now-900,now))
+            self.assertEqual(anomaly.density_check(db,now,"adsb")["state"],"ok")
+            db.execute("UPDATE samples SET adsb_on=0 WHERE ts=?",(now-60,))
+            self.assertEqual(anomaly.density_check(db,now,"adsb")["state"],"unknown")
+
+    def test_adsb_sample_flow_and_drop_ratio(self):
+        from core import local_ai_aviation as aviation
+        now=1770000000
+        def readings(processed,dropped,messages):
+            data={"last1min":{"start":now-60,"end":now,"messages":messages,
+                              "local":{"samples_processed":processed,"samples_dropped":dropped}}}
+            return anomaly.adsb_window_checks(aviation.decoder_window(data,now))
+        self.assertEqual(readings(100000,0,0)["adsb_samples"]["state"],"ok")
+        self.assertEqual(readings(0,0,0)["adsb_samples"]["state"],"bad")
+        self.assertEqual(readings(0,0,1)["adsb_samples"]["state"],"unknown")
+        self.assertEqual(readings(0,0,None)["adsb_samples"]["state"],"unknown")
+        self.assertEqual(readings(100000,5000,10)["adsb_drops"]["state"],"bad")
+        self.assertEqual(readings(100000,2000,10)["adsb_drops"]["state"],"hold")
+        self.assertEqual(readings(100000,1000,10)["adsb_drops"]["state"],"ok")
+        self.assertEqual(readings(100000,None,10)["adsb_drops"]["state"],"unknown")
+        self.assertEqual(anomaly.adsb_window_checks({"status":"unavailable"})["adsb_samples"]["state"],"unknown")
+
+    def test_adsb_distinct_windows_and_recovery(self):
+        from core import local_ai_aviation as aviation
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            now=1770000000
+            def readings(end,processed):
+                return anomaly.adsb_window_checks(aviation.decoder_window(
+                    {"last1min":{"start":end-60,"end":end,"messages":0,
+                                  "local":{"samples_processed":processed,"samples_dropped":0}}},end))
+            with patch.object(anomaly,"collect",side_effect=[
+                    readings(now,0),readings(now,0),readings(now+120,0),
+                    readings(now+180,0),readings(now+240,0),
+                    anomaly.adsb_window_checks({"status":"unavailable"}),
+                    readings(now+360,1000),readings(now+420,1000),readings(now+480,1000)]):
+                for i in range(4):
+                    monitor.tick(lambda:True,now=now+i*60)
+                    self.assertFalse(monitor.snapshot()["active"])
+                monitor.tick(lambda:True,now=now+240)
+                self.assertEqual(monitor.snapshot()["active"][0]["rule"],"adsb_samples")
+                monitor.tick(lambda:True,now=now+300)
+                self.assertEqual(len(monitor.snapshot()["active"]),1)
+                for i in (6,7,8):
+                    monitor.tick(lambda:True,now=now+i*60)
+                self.assertFalse(monitor.snapshot()["active"])
+                self.assertEqual(monitor.snapshot()["history"][0]["transition"],"cleared")
+
     def test_motion_requires_distinct_same_vessel_reports(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); monitor=anomaly.Monitor(root)
