@@ -509,6 +509,7 @@ def get_adsb_metrics(
     service_active: bool,
     *,
     service_started_epoch: float | None = None,
+    coverage_home: tuple[float,float] | None = None,
 ) -> dict[str, Any]:
     result = {
         "available": False,
@@ -559,6 +560,14 @@ def get_adsb_metrics(
         if messages_per_second is not None:
             message_rate_source = source
 
+    if coverage_home is not None and runtime_files["aircraft"].get("fresh"):
+        from core.local_ai_aviation import positioned_rows, finite
+        from core.local_ai_reception import sector_sample
+        selected=positioned_rows(payload,time.time())
+        if selected["status"]=="ok":
+            points=((finite(row["lat"]),finite(row["lon"])) for row in selected["rows"]
+                    if str(row.get("category") or "").upper() not in ("C1","C2","C3","C4","C5") and row.get("alt_baro")!="ground")
+            result["directional_coverage"]=sector_sample(coverage_home,points,500)
     aircraft = _extract_list(payload, ("aircraft",))
     active_aircraft = []
     for item in aircraft:

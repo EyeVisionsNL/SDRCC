@@ -1,4 +1,5 @@
 """Temporary SQLite fixtures only; no station data or radio services."""
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -94,6 +95,47 @@ class ReceptionEvidence(unittest.TestCase):
             with sqlite3.connect(self.path) as db:
                 db.executemany("INSERT INTO samples(ts,ais_on,ais_fresh) VALUES(?,1,1)", [(self.now-i,) for i in range(1000,2000)])
             self.assertEqual(self.read()["status"],"unavailable")
+
+    def test_directional_sector_sample_aggregates_without_positions(self):
+        home=(51.9,4.3)
+        points=[(52.0,4.3),(52.1,4.3),(52.2,4.3),(51.9,4.5),(51.9,4.3)]
+        data=reception.sector_sample(home,points,300)
+        self.assertEqual(len(data),8)
+        self.assertEqual(data[0][0],3)
+        self.assertAlmostEqual(data[0][1],18,places=0)
+        self.assertEqual(data[2],[1,None])
+        self.assertEqual(data[4],[0,None])
+        self.assertIsNone(reception.sector_sample(None,points,300))
+        self.assertIsNone(reception._decode_sectors(json.dumps([[1,100]]*8),300))
+
+    def test_directional_history_coverage_origin_and_missing(self):
+        self.create()
+        home=(51.9,4.3)
+        self.assertEqual(reception.directional_comparison(self.root,now=self.now,home=home)["status"],"unavailable")
+        origin=reception.coverage_origin(home)
+        with sqlite3.connect(self.path) as db:
+            for col in ("coverage_origin","ais_coverage","adsb_coverage"):
+                db.execute("ALTER TABLE samples ADD COLUMN "+col+" TEXT")
+            db.execute("DELETE FROM samples")
+            def packed(r):
+                return json.dumps([[4,r]]+[[0,None]]*7)
+            db.executemany("INSERT INTO samples(ts,ais_on,adsb_on,coverage_origin,ais_coverage,adsb_coverage) VALUES(?,1,0,?,?,NULL)",
+                [(self.now-i*60,origin,packed(60 if i<1440 else 40)) for i in range(11520)])
+        before=self.path.read_bytes()
+        data=reception.directional_comparison(self.root,now=self.now,home=home)
+        self.assertEqual(data["status"],"ok")
+        a=data["services"]["ais"]
+        self.assertEqual(a["current_minutes"],1440)
+        self.assertEqual(a["prior_minutes"],10080)
+        self.assertEqual(a["sectors"][0]["range_change_pct"],50)
+        self.assertEqual(a["sectors"][0]["target_change_pct"],0)
+        self.assertIsNone(a["sectors"][1]["range_change_pct"])
+        self.assertIsNone(data["services"]["adsb"]["sectors"][0]["target_change_pct"])
+        self.assertEqual(reception.directional_comparison(self.root,now=self.now,home=(52.0,4.3))["status"],"insufficient")
+        self.assertEqual(self.path.read_bytes(),before)
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE samples SET ais_on=0 WHERE ts>? AND ts<=?",(self.now-86400,self.now))
+        self.assertIsNone(reception.directional_comparison(self.root,now=self.now,home=home)["services"]["ais"]["sectors"][0]["range_change_pct"])
 
     def test_period_selection_is_allowlisted(self):
         for question, expected in [

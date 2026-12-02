@@ -5,6 +5,7 @@ but are deliberately excluded from validated vessel and distance charts.
 """
 from __future__ import annotations
 from contextlib import closing
+import json
 import logging
 import math
 import sqlite3
@@ -33,7 +34,8 @@ def connect():
     for col, kind in (("ais_fresh", "INTEGER"), ("ais_valid_range", "REAL"),
                       ("mission_on", "INTEGER"), ("marine_on", "INTEGER"),
                       ("airband_on", "INTEGER"), ("ais_catcher_total", "INTEGER"),
-                      ("radio_receiver_on", "INTEGER")):
+                      ("radio_receiver_on", "INTEGER"), ("coverage_origin", "TEXT"),
+                      ("ais_coverage", "TEXT"), ("adsb_coverage", "TEXT")):
         if col not in columns:
             db.execute(f"ALTER TABLE samples ADD COLUMN {col} {kind}")
     db.execute("""CREATE TABLE IF NOT EXISTS stats_meta (
@@ -58,7 +60,7 @@ def num(v):
         return None
 
 
-def fresh_ais():
+def fresh_ais(*, coverage_home=None, coverage_out=None):
     """Count distinct, validated, positioned MMSIs seen <=5 min ago.
 
     Compute range from station coordinates (great circle in NM) instead of
@@ -78,6 +80,7 @@ def fresh_ais():
     except (OSError, ValueError, TypeError, KeyError):
         pass
     found, ranges = set(), []
+    positioned={}
     for ship in rows:
         if not isinstance(ship, dict):
             continue
@@ -100,6 +103,14 @@ def fresh_ais():
                 continue
             ranges.append(range_nm)
         found.add(mmsi)
+        if coverage_out is not None and coverage_home is not None:
+            previous=positioned.get(mmsi)
+            if previous is None or age<previous[0]:
+                positioned[mmsi]=(age,lat,lon)
+    if coverage_out is not None and coverage_home is not None and position==coverage_home and len(rows)<=20000:
+        from core.local_ai_reception import sector_sample
+        if isinstance(raw,list) or isinstance(raw,dict) and any(isinstance(raw.get(k),(list,dict)) for k in ("ships","vessels","targets","data")):
+            coverage_out["sectors"]=sector_sample(coverage_home,((lat,lon) for _,lat,lon in positioned.values()),300)
     return len(found), round(max(ranges),1) if ranges else None
 
 
@@ -136,9 +147,14 @@ def service_activity():
 def sample_once(ais_on=None, adsb_on=None, *, mission_on=None, marine_on=None, airband_on=None, radio_receiver_on=None):
     ais_on = active("ais-catcher.service") if ais_on is None else bool(ais_on)
     adsb_on = active("readsb.service") if adsb_on is None else bool(adsb_on)
+    from core import local_ai_reception as coverage
+    home=coverage.coverage_home()
     a = receiver_monitor.get_ais_metrics(ais_on)
-    b = receiver_monitor.get_adsb_metrics(adsb_on)
-    ais_count, ais_range = fresh_ais() if a.get("available") else (None,None)
+    b = receiver_monitor.get_adsb_metrics(adsb_on,coverage_home=home)
+    ais_direction={}
+    ais_count, ais_range = fresh_ais(coverage_home=home,coverage_out=ais_direction) if a.get("available") else (None,None)
+    def packed(value):
+        return json.dumps(value,separators=(",",":"),allow_nan=False) if value is not None else None
     # Unfiltered AIS-Catcher ships.json count, matching its viewer.
     catcher_total = a.get("targets") if a.get("available") else None
     if mission_on is None or marine_on is None or airband_on is None or radio_receiver_on is None:
@@ -154,8 +170,8 @@ def sample_once(ais_on=None, adsb_on=None, *, mission_on=None, marine_on=None, a
             return  # An old in-flight sample must not repopulate reset history.
         con.execute("""INSERT OR REPLACE INTO samples
             (ts,ais_on,ais_targets,ais_rate,ais_range,adsb_on,adsb_targets,
-            adsb_rate,adsb_range,ais_fresh,ais_valid_range,mission_on,marine_on,airband_on,ais_catcher_total,radio_receiver_on)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+            adsb_rate,adsb_range,ais_fresh,ais_valid_range,mission_on,marine_on,airband_on,ais_catcher_total,radio_receiver_on,coverage_origin,ais_coverage,adsb_coverage)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
             ts, int(ais_on), ais_count,
             num(a.get("messages_per_second")) if a.get("available") else None,
             ais_range, int(adsb_on),
@@ -167,7 +183,9 @@ def sample_once(ais_on=None, adsb_on=None, *, mission_on=None, marine_on=None, a
             int(bool(marine_on)) if marine_on is not None else None,
             int(bool(airband_on)) if airband_on is not None else None,
             catcher_total,
-            int(bool(radio_receiver_on)) if radio_receiver_on is not None else None))
+            int(bool(radio_receiver_on)) if radio_receiver_on is not None else None,
+            coverage.coverage_origin(home),packed(ais_direction.get("sectors")) if ais_on else None,
+            packed(b.get("directional_coverage")) if adsb_on else None))
         con.execute("DELETE FROM samples WHERE ts < ?", (ts-90*86400,))
 
 

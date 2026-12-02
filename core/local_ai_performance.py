@@ -59,5 +59,5 @@ def snapshot(root, *, now=None):
     return {"kind":"reception_performance","observed_utc":reception.utc(end),
             "source":reception.SOURCE,"current":window_summary(current),"baseline":window_summary(baseline),
             "status":"ok" if any(m["change_pct"] is not None for s in services.values() for m in s["metrics"].values()) else "insufficient",
-            "services":services,
+            "services":services,"coverage":reception.directional_comparison(root,now=end),
             "scope":"Last 24h versus preceding 7 days, non-overlapping. Means of valid active samples; range is sampled maximum in NM. Changes >=10% are descriptive, not fault detection. Traffic, receiver scheduling, propagation and RF configuration can differ. Minimum 50% nominal window coverage and 60 valid samples plus 50% of active samples per metric. No comparison to a zero baseline."}
