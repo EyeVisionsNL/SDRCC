@@ -499,6 +499,8 @@ def infer(question, evidence=None):
                     "Reception latest_sample is the newest minute sample, separate from the historical comparison. "
                     "An unknown comparison does not imply missing reception. Positive rate means receiving; zero is an observed zero, null is unavailable. "
                     "Rate variations may reflect traffic, schedules or propagation, not a proven fault. "
+                    "Historical pattern uses same local clock and weekday where at least three eligible days exist over eight weeks; otherwise same weekday/weekend type over 28 days. "
+                    "Insufficient comparable history is unknown, not zero. Historical patterns are descriptive medians, not model training or proof of normal traffic. "
                     "AIS and ADS-B traffic density refers to simultaneous received targets, not unique ships or flights. "
                     "ADS-B raw sample flow is independent of decoded message and aircraft counts. A zero-aircraft interval alone is not a fault. "
                     "Dropped/processed ratio is a decoder counter comparison, not proof of USB failure or RF interference. "
