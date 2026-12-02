@@ -12,6 +12,7 @@
   const vesselQuery = by("local-ai-vessel-query"), vesselField = by("local-ai-vessel-field");
   const vesselPeriod=by("local-ai-vessel-period"), vesselPeriodField=by("local-ai-vessel-period-field");
   const chatAviationRadius=by("local-ai-chat-aviation-radius"), chatAviationField=by("local-ai-chat-aviation-field");
+  const chatMaritimeRadius=by("local-ai-chat-maritime-radius"), chatMaritimeField=by("local-ai-chat-maritime-field");
   const evidenceText = by("local-ai-evidence-text");
   // Small Markdown subset; model output is never interpreted as HTML or URLs.
   function renderAIAnswer(target, value, meta = {}) {
@@ -998,6 +999,8 @@
     vesselQuery.disabled = question.disabled || vesselField.hidden;
     vesselPeriodField.hidden=vesselField.hidden;
     vesselPeriod.disabled=vesselQuery.disabled;
+    chatMaritimeField.hidden=period.value!=="live_ais";
+    chatMaritimeRadius.disabled=question.disabled||chatMaritimeField.hidden;
     chatAviationField.hidden=period.value!=="live_adsb";
     chatAviationRadius.disabled=question.disabled||chatAviationField.hidden;
     inspectRefresh.disabled = inspectAnalyze.disabled = inspectQuestion.disabled = radius.disabled = missionPeriod.disabled = briefingDate.disabled = advisorHours.disabled = busy || !s?.enabled || !s?.installed;
@@ -1089,6 +1092,7 @@
     const vesselMode = period.value === "vessel";
     const lookup = vesselQuery.value.trim();
     const q = question.value.trim() || (vesselMode ? "Summarize the vessel and its recent observed history." :
+      period.value==="live_ais" ? "Summarize current maritime observations." :
       period.value==="live_adsb" ? "Summarize current aviation observations." :
       period.value==="adsb_compare" ? "Compare the observed ADS-B reception statistics." :
       period.value.startsWith("atis_") ? "Summarize the recorded ATIS decoding and AIS correlation statistics." : "");
@@ -1100,7 +1104,7 @@
     }
     epoch++; pending = true; chatting = true; answer.textContent = ""; showEvidence(null); render(); schedule();
     try {
-      const data = await api("chat", {question: q, reception_period: period.value, ...(vesselMode ? {vessel_query: lookup,vessel_period:vesselPeriod.value} : {}), ...(period.value==="live_adsb"?{aviation_radius_km:Number(chatAviationRadius.value)}:{})});
+      const data = await api("chat", {question: q, reception_period: period.value, ...(vesselMode ? {vessel_query: lookup,vessel_period:vesselPeriod.value} : {}), ...(period.value==="live_adsb"?{aviation_radius_km:Number(chatAviationRadius.value)}:{}), ...(period.value==="live_ais"?{maritime_radius_km:Number(chatMaritimeRadius.value)}:{})});
       renderAIAnswer(answer, data.answer, data);
       answer.scrollTop = 0;
       showEvidence(data.evidence || (data.source ? {kind:"application_knowledge", entries:[data.source + " · direct answer (no model inference)"]} : null));

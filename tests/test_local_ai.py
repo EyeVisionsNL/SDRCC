@@ -239,7 +239,7 @@ class LocalAI(unittest.TestCase):
             result = self.client.post("/api/local-ai/chat", json={"question": question})
             self.assertEqual(result.status_code, 200)
             self.assertEqual(result.get_json()["evidence"], live)
-            observe.assert_called_once_with(ai.ROOT, question)
+            observe.assert_called_once_with(ai.ROOT, question,25)
             infer.assert_called_once_with(question, evidence=live)
             read.assert_not_called()
             result = self.client.post("/api/local-ai/chat", json={"question": question, "reception_period": "7d"})
@@ -247,10 +247,20 @@ class LocalAI(unittest.TestCase):
             read.assert_called_once_with(ai.ROOT, "7d")
             result = self.client.post("/api/local-ai/chat", json={"question": "AIS overzicht", "reception_period": "live_ais"})
             self.assertEqual(result.get_json()["evidence"], live)
-            self.assertEqual(observe.call_count, 2)
-            result = self.client.post("/api/local-ai/chat", json={"question": question, "reception_period": "none"})
+            observe.assert_called_with(ai.ROOT,"AIS overzicht",25)
+            for radius in (10,25,50,100):
+                result=self.client.post("/api/local-ai/chat",json={"question":question,"reception_period":"live_ais","maritime_radius_km":radius})
+                self.assertEqual(result.status_code,200)
+                observe.assert_called_with(ai.ROOT,question,radius)
+            for radius in (True,25.0,"25",0,200,None,[],{}):
+                result=self.client.post("/api/local-ai/chat",json={"question":question,"reception_period":"live_ais","maritime_radius_km":radius})
+                self.assertEqual(result.status_code,400)
+            result=self.client.post("/api/local-ai/chat",json={"question":question,"maritime_radius_km":100})
+            self.assertEqual(result.status_code,200)
+            observe.assert_called_with(ai.ROOT,question,25)
+            result = self.client.post("/api/local-ai/chat", json={"question": question, "reception_period": "none","maritime_radius_km":100})
             self.assertNotIn("evidence", result.get_json())
-            self.assertEqual(observe.call_count, 2)
+            self.assertEqual(observe.call_count, 7)
 
     def test_atis_chat_uses_existing_correlation_history(self):
         from core import local_ai_maritime, local_ai_reception

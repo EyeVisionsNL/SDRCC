@@ -1750,7 +1750,7 @@
                         <span>Data source</span>
                         <select id="local-ai-period" disabled>
                             <option value="auto" selected>Auto (live AIS / ADS-B / ATIS / history)</option>
-                            <option value="live_ais">Live AIS (25 km)</option>
+                            <option value="live_ais">Live AIS</option>
                             <option value="live_adsb">Live ADS-B</option>
                             <option value="adsb_compare">ADS-B Traffic Comparison</option>
                             <option value="vessel">Vessel Search &amp; History</option>
@@ -1761,6 +1761,13 @@
                             <option value="7d">Last 7 days</option>
                             <option value="30d">Last 30 days</option>
                             <option value="none">No reception data</option>
+                        </select>
+                    </label>
+                    <label class="ai-field" id="local-ai-chat-maritime-field" for="local-ai-chat-maritime-radius" hidden>
+                        <span>AIS radius from Home</span>
+                        <select id="local-ai-chat-maritime-radius" disabled>
+                            <option value="10">10 km</option><option value="25" selected>25 km</option>
+                            <option value="50">50 km</option><option value="100">100 km</option>
                         </select>
                     </label>
                     <label class="ai-field" id="local-ai-chat-aviation-field" for="local-ai-chat-aviation-radius" hidden>
