@@ -940,6 +940,42 @@ def reset_crash_recovery(plugin_id):
 @service_control_serialized
 def recover_confirmed_adsb_stall(candidate, *, service_state, service_action, observe, verify,
                                  read_window, claim, log, allowed=lambda:True):
+    def matches(window, started, candidate):
+        return (window.get("status")=="ok" and window.get("samples_processed")==0 and window.get("messages")==0
+                and window.get("start_epoch",0)>=started and window.get("end_epoch",0)>=candidate["window_end_epoch"])
+    def verified(health, after):
+        metrics=health.get("metrics") or {}
+        return bool(metrics.get("runtime_files_fresh") and (metrics.get("samples_processed") or 0)>0)
+    return _recover_confirmed_stall("adsb",candidate,service_state=service_state,service_action=service_action,
+        observe=observe,verify=verify,read_window=read_window,claim=claim,log=log,allowed=allowed,
+        matches=matches,verified=verified)
+
+
+@service_control_serialized
+def recover_confirmed_ais_stall(candidate, *, service_state, service_action, observe, verify,
+                                read_window, claim, log, allowed=lambda:True):
+    def matches(window, started, candidate):
+        old=candidate.get("input_sample",{})
+        a,b=old.get("engine_started_epoch"),window.get("engine_started_epoch")
+        return (window.get("status")=="ok" and old.get("status")=="ok"
+                and old.get("raw_bytes",0)>0 and window.get("raw_bytes")==old.get("raw_bytes")
+                and window.get("messages")==old.get("messages")
+                and window.get("source")==old.get("source") and window.get("main_pid")==old.get("main_pid")
+                and abs(window.get("started_epoch",0)-started)<=2 and abs(old.get("started_epoch",0)-started)<=2
+                and ((a is None and b is None) or (a is not None and b is not None and abs(a-b)<=5))
+                and 0<=window.get("observed_epoch",0)-candidate["window_end_epoch"]<=20)
+    def verified(health, after):
+        sample=read_window()
+        return (sample.get("status")=="ok" and sample.get("streaming") is True
+                and sample.get("raw_bytes",0)>0 and sample.get("main_pid")==after.get("main_pid")
+                and abs(sample.get("started_epoch",0)-(after.get("started_epoch") or 0))<=2)
+    return _recover_confirmed_stall("ais",candidate,service_state=service_state,service_action=service_action,
+        observe=observe,verify=verify,read_window=read_window,claim=claim,log=log,allowed=allowed,
+        matches=matches,verified=verified)
+
+
+def _recover_confirmed_stall(plugin, candidate, *, service_state, service_action, observe, verify,
+                             read_window, claim, log, allowed, matches, verified):
     """One optional soft restart using the existing manager lock and authority.
 
     Only the existing confirmed anomaly may request this action. Recheck the
@@ -947,38 +983,38 @@ def recover_confirmed_adsb_stall(candidate, *, service_state, service_action, ob
     counts, start idle services, change bindings, or perform a USB reset.
     """
     from core.device_manager import get_conflicting_services
-    service="readsb.service"
+    service=_CRASH_SERVICES[plugin]
     if not candidate or not allowed() or crash_recovery_exhausted(service):
         return False
-    device=get_assigned_device("adsb")
+    device=get_assigned_device(plugin)
     if not device or not hardware_ready(device["registry_id"]):
         return False
     canonical=device["registry_id"]
-    if service_action_block("adsb","restart") is not None:
+    if service_action_block(plugin,"restart") is not None:
         return False
     before=service_state(service)
     started=before.get("started_epoch")
     pid=before.get("main_pid")
     if (not before.get("active") or before.get("sub_state")!="running" or not pid or not started
             or before.get("active_age_seconds") is None or before["active_age_seconds"]<180
-            or candidate["window_start_epoch"]<started):
+            or candidate["window_start_epoch"]<started
+            or (plugin=="ais" and candidate.get("input_sample",{}).get("main_pid")!=pid)):
         return False
     conflicts=get_conflicting_services(canonical)
     if service not in conflicts or any(not receiver_reliability.stopped(service_state(other))
                                        for other in conflicts if other!=service):
         return False
-    if not observe("adsb").get("runtime_verified"):
+    if not observe(plugin).get("runtime_verified"):
         return False
     window=read_window()
-    if (window.get("status")!="ok" or window.get("samples_processed")!=0 or window.get("messages")!=0
-            or window.get("start_epoch",0)<started or window.get("end_epoch",0)<candidate["window_end_epoch"]):
+    if not matches(window,started,candidate):
         return False
     latest=service_state(service)
-    assigned=get_assigned_device("adsb")
+    assigned=get_assigned_device(plugin)
     if (not allowed() or not latest.get("active") or latest.get("sub_state")!="running"
             or latest.get("main_pid")!=pid or not assigned or assigned["registry_id"]!=canonical
             or assigned.get("serial")!=device.get("serial")
-            or service_action_block("adsb","restart") is not None
+            or service_action_block(plugin,"restart") is not None
             or any(not receiver_reliability.stopped(service_state(other)) for other in conflicts if other!=service)):
         return False
     if not claim(candidate["id"]):
@@ -986,19 +1022,17 @@ def recover_confirmed_adsb_stall(candidate, *, service_state, service_action, ob
     if not allowed():
         return False
     prefix=f"RECEIVER AUTO RECOVERY: {device['number']} "
-    log(prefix+"readsb.service; attempt 1/1")
+    log(prefix+service+"; attempt 1/1")
     try:
         result=service_action("restart",service)
         if not _result_ok(result):
             raise RuntimeError("restart command failed")
-        health=verify("adsb")
+        health=verify(plugin)
         after=service_state(service)
         if (health.get("healthy") and health.get("runtime_verified")
-                and (health.get("metrics") or {}).get("runtime_files_fresh")
-                and (health.get("metrics") or {}).get("samples_processed",0) is not None
-                and (health.get("metrics") or {}).get("samples_processed",0)>0
-                and after.get("active") and (after.get("started_epoch") or 0)>started+1):
-            log(prefix+"readsb.service running; runtime verified")
+                and after.get("active") and (after.get("started_epoch") or 0)>started+1
+                and verified(health,after)):
+            log(prefix+service+" running; runtime verified")
             return True
     except Exception:
         pass

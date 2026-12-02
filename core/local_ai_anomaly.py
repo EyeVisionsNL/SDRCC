@@ -31,6 +31,7 @@ UPDATE="data/state/update_service_state.json"
 LOG=logging.getLogger(__name__)
 RULES={
     "ais_service":"AIS service failure / recovery exhausted",
+    "ais_input":"AIS raw input flow",
     "adsb_service":"ADS-B service failure / recovery exhausted",
     "usb_identity":"Configured USB identity",
     "analytics":"Reception history freshness",
@@ -66,6 +67,7 @@ def severity(key):
 
 
 ADVICE = {
+    "ais_input":"Check native AIS raw-input diagnostics and receiver connection. No messages alone is not an input failure.",
     "ais_rate":"Compare vessel activity and reception statistics; check antenna and RF path if the decrease persists.",
     "adsb_rate":"Compare aircraft activity and reception statistics; check antenna and RF path if the decrease persists.",
     "adsb_density":"Compare receiver availability and normal aviation traffic. Received counts are not total traffic or unique flights.",
@@ -635,8 +637,36 @@ def adsb_field_check(data):
                   comparable_count=n,outside_count=bad,outside_pct=round(100*ratio,2))
 
 
+def ais_input_check(previous,current):
+    """One distinct interval of raw input, not a received-vessel rate."""
+    if not isinstance(current,dict) or current.get("status")!="ok":
+        return result("unknown",(current or {}).get("reason","Native AIS diagnostics unavailable"))
+    if not previous or previous.get("status")!="ok":
+        return result("unknown","Waiting for a second native AIS input counter")
+    def same_runtime(x,y):
+        a,b=x.get("engine_started_epoch"),y.get("engine_started_epoch")
+        return (x["main_pid"]==y["main_pid"] and x["source"]==y["source"]
+                and abs(x["started_epoch"]-y["started_epoch"])<=2
+                and ((a is None and b is None) or (a is not None and b is not None and abs(a-b)<=5)))
+    if not same_runtime(previous,current) or not 45<=current["observed_epoch"]-previous["observed_epoch"]<=150:
+        return result("unknown","Waiting for distinct native AIS counters from the same runtime")
+    raw=current["raw_bytes"]-previous["raw_bytes"]
+    messages=current["messages"]-previous["messages"]
+    metrics={"window_start_epoch":previous["observed_epoch"],"window_end_epoch":current["observed_epoch"],
+             "input_sample":current,"raw_delta":raw,"message_delta":messages}
+    if raw<0 or messages<0:
+        return result("unknown","AIS input counters reset; waiting for a new baseline")
+    if raw>0:
+        return result("ok",f"{raw:,} raw input bytes received; {messages:,} decoded messages",**metrics)
+    if messages==0 and current["raw_bytes"]>0:
+        return result("bad","Native AIS raw input and decoded-message counters unchanged",**metrics)
+    return result("unknown","No verified previous input or inconsistent native AIS counters",**metrics)
+
+
 def collect(root, now):
     checks=history_checks(root,now)
+    checks["_ais_input_sample"]={"status":"unavailable","reason":"AIS not verified active; observation paused"}
+    checks["ais_input"]=result("unknown","Native AIS input comparison requires scheduled observations")
     checks["adsb_fields"]=result("unknown","ADS-B not verified active; observation paused")
     checks.update({key:result("unknown","ADS-B not verified active; observation paused") for key in ADSB_WINDOW_RULES})
     from core import receiver_manager
@@ -660,6 +690,8 @@ def collect(root, now):
                 checks["adsb_fields"]=adsb_field_check(local_ai_aviation.quality_snapshot(aircraft,now))
         elif key=="ais":
             from core import receiver_monitor
+            if service["status"]=="ok":
+                checks["_ais_input_sample"]=receiver_monitor.ais_input_snapshot(service,now=now)
             try:
                 payload,_=receiver_monitor._read_ais_ships()
                 navigation=motion_observations(payload,now,navigation=True)
@@ -690,7 +722,8 @@ def collect(root, now):
 def defaults():
     return {"enabled":True,"mqtt":False,"active":{},"history":[],"outbox":[],
             "auto_analysis":False,"incident_jobs":[],"incident_last_attempt":0,
-            "auto_recovery":False,"recovery_last_id":"","recovery_last_epoch":0}
+            "auto_recovery":False,"recovery_last_id":"","recovery_last_epoch":0,
+            "auto_ais_recovery":False,"ais_recovery_last_id":"","ais_recovery_last_epoch":0}
 
 
 def load(root):
@@ -736,6 +769,14 @@ def load(root):
     state.setdefault("auto_recovery",False)
     state.setdefault("recovery_last_id","")
     state.setdefault("recovery_last_epoch",0)
+    state.setdefault("auto_ais_recovery",False)
+    state.setdefault("ais_recovery_last_id","")
+    state.setdefault("ais_recovery_last_epoch",0)
+    if (type(state["auto_ais_recovery"]) is not bool
+            or not isinstance(state["ais_recovery_last_id"],str) or len(state["ais_recovery_last_id"])>64
+            or type(state["ais_recovery_last_epoch"]) not in (int,float)
+            or not math.isfinite(state["ais_recovery_last_epoch"]) or state["ais_recovery_last_epoch"]<0):
+        raise ValueError("Invalid automatic AIS recovery state")
     if (type(state["auto_recovery"]) is not bool
             or not isinstance(state["recovery_last_id"],str) or len(state["recovery_last_id"])>64
             or type(state["recovery_last_epoch"]) not in (int,float)
@@ -863,6 +904,7 @@ class Monitor:
         self.incident_running=None
         self.adsb_window_end=None
         self.adsb_field_stamp=None
+        self.ais_input_previous=None
 
     def reset_motion(self):
         self.motion_previous={}
@@ -870,16 +912,18 @@ class Monitor:
         self.navigation_history={}
         self.adsb_window_end=None
         self.adsb_field_stamp=None
+        self.ais_input_previous=None
 
     def get_state(self):
         if self.state is None:
             self.state=load(self.root)
         return self.state
 
-    def configure(self,enabled,mqtt,auto_analysis=None,auto_recovery=None):
+    def configure(self,enabled,mqtt,auto_analysis=None,auto_recovery=None,auto_ais_recovery=None):
         if (type(enabled) is not bool or type(mqtt) is not bool
                 or (auto_analysis is not None and type(auto_analysis) is not bool)
-                or (auto_recovery is not None and type(auto_recovery) is not bool)):
+                or (auto_recovery is not None and type(auto_recovery) is not bool)
+                or (auto_ais_recovery is not None and type(auto_ais_recovery) is not bool)):
             raise ValueError("Invalid monitoring settings")
         with self.lock:
             state=deepcopy(self.get_state())
@@ -888,6 +932,8 @@ class Monitor:
                 state["auto_analysis"]=auto_analysis
             if auto_recovery is not None:
                 state["auto_recovery"]=auto_recovery
+            if auto_ais_recovery is not None:
+                state["auto_ais_recovery"]=auto_ais_recovery
             if not enabled or not state.get("auto_analysis"):
                 for job in state.get("incident_jobs",[]):
                     if job["status"]=="queued" or job["id"]==self.incident_running:
@@ -900,8 +946,25 @@ class Monitor:
             self.running=False
             return self.snapshot()
 
-    def _recovery_candidate(self,now):
+    def _recovery_candidate(self,now,plugin="adsb"):
         state=self.get_state()
+        if plugin=="ais":
+            event=state["active"].get("ais_input")
+            reading=self.checks.get("ais_input",{})
+            sample=reading.get("input_sample",{})
+            start,end=reading.get("window_start_epoch"),reading.get("window_end_epoch")
+            if (not self.running or not state["enabled"] or not state.get("auto_ais_recovery")
+                    or not event or event["id"]==state.get("ais_recovery_last_id")
+                    or now-state.get("ais_recovery_last_epoch",0)<RECOVERY_COOLDOWN
+                    or self.streak.get("ais_input",("",0))[0]!="bad"
+                    or self.streak.get("ais_input",("",0))[1]<CONFIRM
+                    or reading.get("state")!="bad" or reading.get("raw_delta")!=0
+                    or reading.get("message_delta")!=0 or start is None or end is None
+                    or sample.get("status")!="ok" or not 0<=now-end<=20):
+                return None
+            return {"id":event["id"],"window_start_epoch":start,"window_end_epoch":end,"input_sample":sample}
+        if plugin!="adsb":
+            return None
         event=state["active"].get("adsb_samples")
         reading=self.checks.get("adsb_samples",{})
         start,end=reading.get("window_start_epoch"),reading.get("window_end_epoch")
@@ -916,28 +979,31 @@ class Monitor:
             return None
         return {"id":event["id"],"window_start_epoch":start,"window_end_epoch":end}
 
-    def recovery_candidate(self,*,now=None):
+    def recovery_candidate(self,*,now=None,plugin="adsb"):
         # The manager and observer must not wait on one another.
         if not self.lock.acquire(blocking=False):
             return None
         try:
-            return self._recovery_candidate(time.time() if now is None else now)
+            return self._recovery_candidate(time.time() if now is None else now,plugin)
         except (OSError,ValueError):
             return None
         finally:
             self.lock.release()
 
-    def claim_recovery(self,event_id,*,now=None):
+    def claim_recovery(self,event_id,*,now=None,plugin="adsb"):
         """Consume this episode durably before any external service action."""
         now=time.time() if now is None else now
         if not self.lock.acquire(blocking=False):
             return False
         try:
-            candidate=self._recovery_candidate(now)
+            candidate=self._recovery_candidate(now,plugin)
             if not candidate or candidate["id"]!=event_id:
                 return False
             state=deepcopy(self.get_state())
-            state.update(recovery_last_id=event_id,recovery_last_epoch=now)
+            if plugin=="ais":
+                state.update(ais_recovery_last_id=event_id,ais_recovery_last_epoch=now)
+            else:
+                state.update(recovery_last_id=event_id,recovery_last_epoch=now)
             save(self.root,state)
             self.state=state
             return True
@@ -984,6 +1050,8 @@ class Monitor:
         checks=dict(collect(self.root,now))
         checks.pop("_motion_observations",None)
         checks.pop("_navigation_observations",None)
+        checks.pop("_ais_input_sample",None)
+        checks["ais_input"]=result("unknown","Raw input confirmation only advances during scheduled observations")
         for key in ("ais_motion",*NAV_RULES):
             checks[key]=result("unknown","Movement confirmation only advances during scheduled observations")
         with self.lock:
@@ -1004,6 +1072,8 @@ class Monitor:
                     "enabled":state["enabled"],"mqtt":state["mqtt"],"observed_utc":self.last,
                     "auto_analysis":state.get("auto_analysis",False),
                     "auto_recovery":state.get("auto_recovery",False),
+                    "auto_ais_recovery":state.get("auto_ais_recovery",False),
+                    "ais_recovery_last_utc":reception.utc(int(state["ais_recovery_last_epoch"])) if state.get("ais_recovery_last_epoch") else None,
                     "recovery_last_utc":reception.utc(int(state["recovery_last_epoch"])) if state.get("recovery_last_epoch") else None,
                     "incident_overflow":state.get("incident_overflow",False),
                     "incident_jobs":[dict(job,title=RULES[job["rule"]],
@@ -1016,7 +1086,7 @@ class Monitor:
                                        severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()},
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. Optional confirmed ADS-B sample-flow restart uses existing Receiver Manager authority, one attempt per episode and 15-minute cooldown; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. AIS raw input checks require distinct native byte and message counters from the same runtime; three unchanged intervals after previous input confirm an observation, missing diagnostics never trigger restart. Optional confirmed AIS and ADS-B flow restarts use existing Receiver Manager authority, one attempt per episode and independent 15-minute cooldowns; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair; optional guarded decoder restarts only."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now
@@ -1031,6 +1101,7 @@ class Monitor:
         checks=dict(collect(self.root,now))
         observations=checks.pop("_motion_observations",None)
         navigation=checks.pop("_navigation_observations",None)
+        ais_sample=checks.pop("_ais_input_sample",None)
         with self.lock:
             if generation!=self.generation:
                 return
@@ -1044,6 +1115,8 @@ class Monitor:
             if self.last_epoch is None or not 0<now-self.last_epoch<=150:
                 streak.clear()
                 self.reset_motion()
+            checks["ais_input"]=ais_input_check(self.ais_input_previous,ais_sample)
+            self.ais_input_previous=ais_sample if isinstance(ais_sample,dict) and ais_sample.get("status")=="ok" else None
             checks["ais_motion"], self.motion_previous, self.motion_pending=motion_check(
                 self.motion_previous,self.motion_pending,observations,now)
             nav_checks,self.navigation_history=navigation_checks(self.navigation_history,navigation,now)
@@ -1201,7 +1274,7 @@ FEED_LIMIT=40
 
 
 def feed_category(rule):
-    if rule.startswith("ais_") and rule!="ais_service":
+    if rule.startswith("ais_") and rule not in ("ais_service","ais_input"):
         return "maritime"
     if rule.startswith("adsb_") and rule!="adsb_service":
         return "aviation"

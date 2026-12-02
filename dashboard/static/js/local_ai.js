@@ -478,7 +478,7 @@
     finally{epoch++; pending=false; render(); if(changed) await inspect(); else schedule();}
   }
   const anomalySettings=by("local-ai-anomaly-settings"), anomalyEnabled=by("local-ai-anomaly-enabled"), anomalyMqtt=by("local-ai-anomaly-mqtt"), anomalySave=by("local-ai-anomaly-save"), anomalyCount=by("local-ai-anomaly-count");
-  const anomalyAuto=by("local-ai-anomaly-auto"), anomalyRecovery=by("local-ai-anomaly-recovery");
+  const anomalyAuto=by("local-ai-anomaly-auto"), anomalyRecovery=by("local-ai-anomaly-recovery"), anomalyAISRecovery=by("local-ai-anomaly-ais-recovery");
   let anomalyDirty=false;
   let anomalyActionMessage = "";
   let lastAnomalyRead = 0;
@@ -578,7 +578,7 @@
   }
   function renderAnomaly(data) {
     updateAssessmentNotice(data);
-    if(!anomalyDirty){anomalyEnabled.checked=data.enabled;anomalyMqtt.checked=data.mqtt;anomalyAuto.checked=!!data.auto_analysis;anomalyRecovery.checked=!!data.auto_recovery;}
+    if(!anomalyDirty){anomalyEnabled.checked=data.enabled;anomalyMqtt.checked=data.mqtt;anomalyAuto.checked=!!data.auto_analysis;anomalyRecovery.checked=!!data.auto_recovery;anomalyAISRecovery.checked=!!data.auto_ais_recovery;}
     metric("Monitoring",data.status,data.status==="monitoring"?"ok":"unknown");
     metric("Open alerts",data.active.length,data.active.length?"attention":"ok");
     metric("Pending checks",Object.values(data.checks).filter(c=>c.state==="bad"&&c.consecutive<(c.confirm_required||3)).length);
@@ -616,6 +616,8 @@
     detailTable("Traffic Pattern Learning · existing reception history",
       ["Metric","Station local time","Comparison basis","Valid days","Median","Observed min–max"],patternRows);
     note("Same weekday over 8 weeks, otherwise matching weekday/weekend type over 28 days. At least 3 valid active windows. DST gaps/repeated times excluded. Min–max is descriptive; detection thresholds are unchanged. No new storage or AI training.");
+    detailTable("AIS decoder input · native diagnostics",["Check","Status","Observation"],["ais_input"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
+    note("AIS raw input counters must be available and unchanged across three distinct intervals. Missing diagnostics or quiet traffic never trigger an automatic restart.");
     detailTable("Maritime observations · advisory alerts",["Check","Status","Observation"],
       ["ais_density","ais_motion","ais_course","ais_loop","ais_consistency"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");
@@ -625,6 +627,8 @@
     activeAlerts(data);
     metric("Auto AI",data.auto_analysis?"Enabled":"Off");
     metric("Auto ADS-B restart",data.auto_recovery?"Enabled":"Off");
+    metric("Auto AIS restart",!data.auto_ais_recovery?"Off":data.checks?.ais_input?.state==="unknown"?"Enabled · awaiting diagnostics":"Enabled");
+    if(data.ais_recovery_last_utc)note("Last automatic AIS restart claimed (local): "+localHealthTime(data.ais_recovery_last_utc)+" · See Receiver Recovery history for outcome.");
     if(data.recovery_last_utc)note("Last automatic sample-flow restart claimed (local): "+localHealthTime(data.recovery_last_utc)+" · See Receiver Recovery history for outcome.");
     if(data.incident_overflow)note("Automatic AI queue reached capacity; some alerts were not analyzed.");
     detailTable("Automatic AI incident assessments",["Alert opened (local)","Check","Status","Advisory assessment"],
@@ -654,11 +658,12 @@
   anomalyMqtt.addEventListener("change",()=>{anomalyDirty=true;});
   anomalyAuto.addEventListener("change",()=>{anomalyDirty=true;});
   anomalyRecovery.addEventListener("change",()=>{anomalyDirty=true;});
+  anomalyAISRecovery.addEventListener("change",()=>{anomalyDirty=true;});
   anomalySave.addEventListener("click",async()=>{
     if(pending||view!=="anomaly_detection"||!snapshot?.enabled||!snapshot?.installed)return;
     epoch++;pending=true;render();
     try{
-      const data=await api("anomaly-settings",{enabled:anomalyEnabled.checked,mqtt:anomalyMqtt.checked,auto_analysis:anomalyAuto.checked,auto_recovery:anomalyRecovery.checked});
+      const data=await api("anomaly-settings",{enabled:anomalyEnabled.checked,mqtt:anomalyMqtt.checked,auto_analysis:anomalyAuto.checked,auto_recovery:anomalyRecovery.checked,auto_ais_recovery:anomalyAISRecovery.checked});
       anomalyDirty=false;assessmentSnapshot=null;inspectAnswer.textContent="";renderObservation(data.evidence);
       await updateAnomalyBadge();
     }catch(err){inspectStatus.textContent=err.message;}
@@ -1060,7 +1065,7 @@
     feedCategory.disabled=busy || !s?.enabled || !s?.installed;
     renderMemoryControls(busy || !s?.enabled || !s?.installed);
     renderRFControls(busy || !s?.enabled || !s?.installed);
-    anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalyRecovery.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed;
+    anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalyRecovery.disabled=anomalyAISRecovery.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed;
     for(const button of inspectData.querySelectorAll("[data-anomaly-action]")) {
       if(!button.dataset.originalDisabled)button.dataset.originalDisabled=String(button.disabled);
       button.disabled=busy || !s?.enabled || !s?.installed || button.dataset.originalDisabled==="true";
