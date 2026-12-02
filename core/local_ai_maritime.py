@@ -44,7 +44,7 @@ QUERY_LIST = re.compile(r"\b(?:welke|which|list|noem|toon)\b", re.I)
 QUERY_NEAREST = re.compile(r"\b(?:dichtstbijzijnd\w*|dichtst bij|nearest|closest)\b", re.I)
 QUERY_FOLLOW = re.compile(r"\b(?:daarvan|daaronder|die|dat|those|them|of these|of those|of them)\b", re.I)
 QUERY_NOUN = re.compile(r"\b(?:ships?|vessels?|schepen|schip|vaartuig\w*|sleepboten|sleepboot|tugs?|tankers?|cargo|vrachtschepen|vrachtschip|containerschepen)\b", re.I)
-QUERY_OTHER = re.compile(r"\b(?:berichten|messages?|samples?|signalen|signals?|percentage|gemiddeld\w*|average|maximaal|maximum|bereik|range|atis|marifoon|vhf|bestemming|destination|geschiedenis|history|knop|button|menu|tabblad|install\w*|instell\w*|settings|configur\w*|hoe werkt|how to)\b", re.I)
+QUERY_OTHER = re.compile(r"\b(?:berichten|messages?|samples?|signalen|signals?|percentage|gemiddeld\w*|average|maximaal|maximum|bereik|range|atis|marifoon|vhf|bestemming|destination|naar|richting|koers|course|lengte|length|stillig\w*|stilst\w*|stationary|anchored|moored|langzamer|slower|geschiedenis|history|knop|button|menu|tabblad|install\w*|instell\w*|settings|configur\w*|hoe werkt|how to)\b", re.I)
 QUERY_SPEED = re.compile(r"\b(?:sneller dan|harder dan|faster than|above|over|meer dan)\s+(\d+(?:[.,]\d+)?)\s*(?:knopen|knot(?:s)?|kt|kts)\b", re.I)
 QUERY_DUTCH = re.compile(r"\b(?:hoeveel|aantal|welke|dichtst bij|dichtstbijzijnd\w*|noem|toon|daarvan|daaronder|schepen|sleepboten)\b", re.I)
 QUERY_RADIUS = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(km|kilometers?|nm|zeemijl(?:en)?|nautical miles?)\b(?!\s*/)", re.I)
@@ -76,6 +76,9 @@ def query_plan(question, conversation=(), default_radius=DEFAULT_RADIUS):
                      "count" if QUERY_COUNT.search(q) else
                      "list" if QUERY_LIST.search(q) else None)
         if not operation or not (explicit or follow):
+            previous = None
+            continue
+        if re.search(r"\b(?:minder dan|less than|below|at least|ten minste|exactly|precies)\b", q, re.I):
             previous = None
             continue
         profiles = [name for name, pattern in PROFILE_WORDS.items() if re.search(pattern, q, re.I)]
@@ -121,7 +124,12 @@ def query_answer(evidence):
     if speed is not None:
         label += (f" met gemelde snelheid boven {speed:g} knopen" if nl else f" with reported speed above {speed:g} knots")
     n = result["count"]
-    lead = (f"Binnen {radius} km van de ingestelde Home Position ontvang je momenteel {n} unieke {label}."
+    if n == 1:
+        if nl:
+            label = label.replace("sleepboten", "sleepboot", 1).replace("vrachtschepen", "vrachtschip", 1).replace("schepen", "schip", 1).replace("tankers", "tanker", 1)
+        else:
+            label = label.replace("vessels", "vessel", 1).replace("tugs", "tug", 1).replace("tankers", "tanker", 1)
+    lead = (f"Binnen {radius} km van de ingestelde Home Position ontvang je momenteel {n} {('uniek' if profile is None or profile == 'cargo' else 'unieke') if n == 1 else 'unieke'} {label}."
             if nl else f"Within {radius} km of the configured Home Position, you currently receive {n} unique {label}.")
     if plan["operation"] != "count":
         examples = result["examples"][:1] if plan["operation"] == "nearest" else result["examples"]

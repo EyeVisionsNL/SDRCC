@@ -251,7 +251,7 @@ class LocalAI(unittest.TestCase):
             for radius in (10,25,50,100):
                 result=self.client.post("/api/local-ai/chat",json={"question":question,"reception_period":"live_ais","maritime_radius_km":radius})
                 self.assertEqual(result.status_code,200)
-                observe.assert_called_with(ai.ROOT,question,radius)
+                observe.assert_called_with(ai.ROOT,question,radius,selection=local_ai_maritime.query_plan(question,default_radius=radius))
             for radius in (True,25.0,"25",0,200,None,[],{}):
                 result=self.client.post("/api/local-ai/chat",json={"question":question,"reception_period":"live_ais","maritime_radius_km":radius})
                 self.assertEqual(result.status_code,400)
@@ -278,7 +278,7 @@ class LocalAI(unittest.TestCase):
             q2="En hoeveel daarvan zijn sleepboten?"
             conversation=[{"question":q,"answer":"Incorrect old count: 1039"}]
             second=self.client.post("/api/local-ai/chat",json={"question":q2,"conversation":conversation}).get_json()
-            self.assertIn("1 unieke sleepboten",second["answer"])
+            self.assertIn("1 unieke sleepboot",second["answer"])
             self.assertEqual(second["evidence"]["query_plan"]["radius_km"],25)
             conversation.append({"question":q2,"answer":"Old answer: 999"})
             third=self.client.post("/api/local-ai/chat",json={"question":"Welke sleepboten zijn dat?","conversation":conversation}).get_json()
