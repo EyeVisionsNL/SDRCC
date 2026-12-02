@@ -335,3 +335,9 @@
 #tab-intelligence .ai-feed-state[data-state="cleared"],#tab-intelligence .ai-feed-state[data-state="verified"] { color:#86efac; }
 #tab-intelligence .ai-feed-analysis { margin-top:6px; border-top:1px solid #26364b; padding-top:5px; }
 #tab-intelligence .ai-feed-analysis summary { color:#c4b5fd; cursor:pointer; }
+
+#tab-intelligence .ai-new-chat { min-height:24px; padding:3px 8px; font-size:.72rem; margin-left:auto; }
+#tab-intelligence #local-ai-conversation { margin-top:6px; font-size:.78rem; color:var(--ai-muted); }
+#tab-intelligence #local-ai-conversation-text { max-height:190px; overflow:auto; overflow-wrap:anywhere; }
+#tab-intelligence #local-ai-conversation-text section { padding:5px 0; border-top:1px solid var(--ai-border); }
+#tab-intelligence #local-ai-conversation-text p { white-space:pre-wrap; margin:4px 0; }

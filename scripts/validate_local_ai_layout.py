@@ -36,6 +36,8 @@ try {
     assert(!source.open, "Evidence must be collapsed by default");
     assert(getComputedStyle(by("local-ai-transfer")).display === "none", "Inactive download should not occupy space");
     assert(getComputedStyle(by("local-ai-install")).display === "none", "Hidden install button occupies space");
+    assert(by("local-ai-conversation").hidden, "Conversation starts hidden");
+    assert(rect(by("local-ai-new-chat")).height <= 38,"New Chat button too tall");
     assert(rect(by("local-ai-send")).height <= 38, "Ask button too tall");
     assert(rect(by("local-ai-send")).width < 150, "Ask button too wide");
     assert(rect(answer).top < innerHeight * .78, "Answer begins below usable viewport: " + rect(answer).top + " / " + innerHeight);
