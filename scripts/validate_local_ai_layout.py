@@ -48,6 +48,13 @@ try {
         assert(rect(settings).top >= rect(chat).bottom, "Narrow layout settings must follow chat");
     }
     assert(document.documentElement.scrollWidth <= innerWidth + 2, "Horizontal overflow");
+    const maritimeField=by("local-ai-chat-maritime-field");
+    assert(maritimeField.hidden, "AIS chat radius must start hidden");
+    assert([...by("local-ai-chat-maritime-radius").options].map(o=>o.value).join(",")==="10,25,50,100", "AIS chat radius options");
+    assert(by("local-ai-chat-maritime-radius").value==="25","AIS chat default radius");
+    maritimeField.hidden=false;
+    assert(document.documentElement.scrollWidth <= innerWidth+2,"AIS radius horizontal overflow");
+    maritimeField.hidden=true;
     source.querySelector("summary").click();
     assert(source.open, "Evidence cannot be expanded");
     const observer = by("local-ai-inspect-view");

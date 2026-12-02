@@ -9,6 +9,14 @@ import time
 from core import features, local_ai_reception
 
 RADII = (10, 25, 50, 100)
+DEFAULT_RADIUS = 25
+
+
+def validate_radius(radius):
+    if type(radius) is not int or radius not in RADII:
+        raise ValueError("Invalid maritime radius.")
+    return radius
+
 MAX_INPUT = 10000
 MAX_EXAMPLES = 12
 MAX_AGE = 300
@@ -189,8 +197,7 @@ def summarize(payload, home, radius, *, question=None):
 
 
 def snapshot(root, radius, *, now=None, question=None):
-    if isinstance(radius,bool) or radius not in RADII:
-        raise ValueError("Unsupported maritime radius")
+    radius=validate_radius(radius)
     now=time.time() if now is None else now
     from core import config, receiver_monitor, local_ai_health
     state=local_ai_health.observe_service("AIS")
@@ -205,9 +212,9 @@ def snapshot(root, radius, *, now=None, question=None):
             "ais":ais,"atis":atis_history(root,now)}
 
 
-def chat_snapshot(root, question):
-    """Read the current feed on demand; no changes to the station or database."""
-    data = snapshot(root, 25, question=question)
+def chat_snapshot(root, question, radius=DEFAULT_RADIUS):
+    """Use the same radius-filtered observer as Maritime Intelligence."""
+    data = snapshot(root, validate_radius(radius), question=question)
     data["kind"] = "maritime_chat"
     return data
 

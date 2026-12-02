@@ -78,6 +78,23 @@ class MaritimeTests(unittest.TestCase):
         self.assertEqual(maritime.summarize(None,home,10)["status"],"unavailable")
         self.assertEqual(maritime.summarize({"ships":[]},{},10)["status"],"unavailable")
 
+    def test_chat_radius_reuses_observer_and_filters_counts(self):
+        from core import config,receiver_monitor,local_ai_health
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        rows=[self.row("123456781"),self.row("123456782",lat=52.25),
+              self.row("123456783",lat=52.6),self.row("123456784",lat=53.2)]
+        with patch.object(config,"get_home_position",return_value=home),patch.object(local_ai_health,"observe_service",return_value={"state":"active"}),patch.object(receiver_monitor,"_read_ais_ships",return_value=(rows,None)),patch.object(maritime,"atis_history",return_value={"status":"ok","candidates":12}):
+            for radius,count in ((10,1),(25,1),(50,2),(100,3)):
+                data=maritime.chat_snapshot(Path("/unused"),"AIS overview",radius)
+                self.assertEqual(data["kind"],"maritime_chat")
+                self.assertEqual(data["radius_km"],radius)
+                self.assertEqual(data["ais"]["validated_targets"],count)
+                self.assertEqual(data["atis"]["candidates"],12)
+            self.assertEqual(maritime.chat_snapshot(Path("/unused"),"AIS overview")["radius_km"],25)
+            for invalid in (True,25.0,"25",200,[],None):
+                with self.assertRaises(ValueError):
+                    maritime.chat_snapshot(Path("/unused"),"AIS overview",invalid)
+
     def test_live_chat_selection_and_explicit_history(self):
         self.assertTrue(maritime.is_live_question("Welke sleepboten zijn nu actief?"))
         self.assertTrue(maritime.is_live_question("Which ships are currently active?"))

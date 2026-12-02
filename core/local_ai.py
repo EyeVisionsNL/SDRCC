@@ -723,6 +723,7 @@ def api_chat():
         period = None if mode in ("live_ais", "vessel", "live_adsb", "adsb_compare") or atis_period is not None else local_ai_reception.select_period(question, mode)
         live_ais = mode == "live_ais" or (mode == "auto" and local_ai_maritime.is_live_question(question))
         live_adsb = mode == "live_adsb" or (mode == "auto" and local_ai_aviation.is_live_question(question))
+        maritime_radius = local_ai_maritime.validate_radius(body.get("maritime_radius_km",local_ai_maritime.DEFAULT_RADIUS)) if mode=="live_ais" else local_ai_maritime.DEFAULT_RADIUS
         aviation_radius = body.get("aviation_radius_km",25) if mode=="live_adsb" else 25
         if live_adsb and (type(aviation_radius) is not int or aviation_radius not in local_ai_aviation.RADII):
             raise ValueError("Invalid aviation radius.")
@@ -753,7 +754,7 @@ def api_chat():
                         else local_ai_maritime.vessel_snapshot(vessel_query,period=vessel_period))
         elif live_ais:
             _progress = "Reading live AIS observations..."
-            evidence = local_ai_maritime.chat_snapshot(ROOT, question)
+            evidence = local_ai_maritime.chat_snapshot(ROOT, question, maritime_radius)
         elif period is not None:
             if not enabled() or not installed():
                 raise RuntimeError("Install and enable Local AI first.")
@@ -821,8 +822,12 @@ def api_inspect():
     memory_page = body.get("memory_page", 1)
     if kind == "station_memory" and (not isinstance(memory_query, str) or len(memory_query) > 100 or type(memory_page) is not int or not 1 <= memory_page <= 100):
         return jsonify(error="Invalid memory filter."), 400
-    if kind == "maritime" and (type(radius) is not int or radius not in (10, 25, 50, 100)):
-        return jsonify(error="Invalid maritime radius."), 400
+    if kind == "maritime":
+        from core import local_ai_maritime
+        try:
+            radius=local_ai_maritime.validate_radius(radius)
+        except ValueError as exc:
+            return jsonify(error=str(exc)),400
     if not LOCK.acquire(blocking=False):
         return jsonify(error="Local AI is busy."), 409
     evidence = None
