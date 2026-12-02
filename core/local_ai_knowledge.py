@@ -31,7 +31,7 @@ ENTRIES = (
      "Choose a radius around Home Position and Refresh. Review recent validated AIS observations and 24-hour ATIS/AIS match ratios. In Ask AI choose ATIS / AIS Correlation for 24 hours, 7 or 30 days; station-wide, no channel history.", None),
     ("Aviation Intelligence", "Intelligence → Aviation Intelligence", ("aviation intelligence", "luchtvaart intelligence", "luchtvaart analyse"),
      "Kies een radius rond Home Position en Refresh. Bekijk recente ontvangen vliegtuiggegevens en hoogteverdeling; dit is niet al het luchtverkeer.",
-     "Choose a radius around Home Position and Refresh. Review recent received aircraft observations and altitude distribution, not all air traffic.", None),
+     "Choose a radius around Home Position and Refresh. Review recent received aircraft observations and altitude distribution, not all air traffic.", "adsb"),
     ("Reception Performance", "Intelligence → Reception Performance", ("reception performance", "ontvangstprestaties", "ontvangst prestaties"),
      "Vergelijk de laatste 24 uur met de voorafgaande zeven dagen. Verschillen bewijzen niet automatisch een antenneprobleem.",
      "Compare the last 24 hours with the preceding seven days. Differences do not automatically prove an antenna problem.", None),
@@ -123,6 +123,8 @@ def matches(question):
 def available_text(row, dutch, feature_flags):
     label, path, aliases, nl, en, feature = row
     if feature and not feature_flags.get(feature, True):
+        if feature=="adsb":
+            return ("Aviation Intelligence is niet zichtbaar omdat ADS-B niet is geïnstalleerd." if dutch else "Aviation Intelligence is hidden because ADS-B is not installed.")
         return (path + "\n\n" +
                 ("Deze optionele functie is niet ingeschakeld in deze installatie." if dutch
                  else "This optional feature is not enabled in this installation."))

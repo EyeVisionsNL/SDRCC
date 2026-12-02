@@ -806,9 +806,12 @@ def api_chat():
         if not enabled() or not installed():
             raise RuntimeError("Install and enable Local AI first.")
         feature_flags = features.get_features()
+        feature_flags["adsb"] = features.adsb_available()
         direct = local_ai_knowledge.direct_answer(question, feature_flags)
         if direct is not None and mode not in ("live_adsb","adsb_compare") and mode not in local_ai_maritime.ATIS_MODES:
             return jsonify(answer=direct, source=local_ai_knowledge.SOURCE)
+        if not feature_flags["adsb"] and (live_adsb or mode=="adsb_compare"):
+            return jsonify(answer="ADS-B is not installed on this station; live aviation observations are unavailable." if not (local_ai_knowledge.DUTCH.search(local_ai_knowledge.normalize(question)) or (aviation_selection or {}).get("language")=="nl") else "ADS-B is niet geïnstalleerd op dit station; actuele vliegtuiggegevens zijn niet beschikbaar.",source=local_ai_knowledge.SOURCE)
         if atis_period is not None:
             _progress = "Reading existing ATIS/AIS correlation statistics..."
             evidence = local_ai_maritime.atis_snapshot(ROOT,atis_period)
@@ -980,7 +983,7 @@ def api_anomaly_status():
     if not enabled():
         return jsonify(enabled=False, active_count=0, status="paused")
     data=local_ai_anomaly.instance(ROOT).snapshot()
-    return jsonify(enabled=data["enabled"], active_count=len(data["active"]), status=data["status"])
+    return jsonify(enabled=data["enabled"], active_count=len(data["active"]), adsb_active_count=sum(str(event.get("rule","")).startswith("adsb_") for event in data["active"]), status=data["status"])
 
 
 @bp.post("/api/local-ai/anomaly-action")

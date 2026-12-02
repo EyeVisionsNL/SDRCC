@@ -8,6 +8,30 @@
   const remove = by("local-ai-remove"), send = by("local-ai-send");
   const question = by("local-ai-question"), answer = by("local-ai-answer");
   const page = by("tab-intelligence");
+  const adsbAvailable = panel.dataset.adsbAvailable !== "false";
+  function applyDecoderVisibility(root, available) {
+    if (available) return;
+    for (const element of root.querySelectorAll("[data-ai-requires-adsb]")) {
+      if (element.tagName === "OPTION") element.remove();
+      else {
+        element.hidden = true;
+        element.style.display = "none";
+      }
+    }
+    for (const element of root.querySelectorAll("[data-ai-no-adsb-text]"))
+      element.textContent = element.dataset.aiNoAdsbText;
+  }
+  function visibleAnomaly(data, available) {
+    if (available) return data;
+    const visible = rule => !String(rule || "").startsWith("adsb_");
+    const checks = Object.fromEntries(Object.entries(data.checks || {}).filter(([rule]) => visible(rule)));
+    return {...data, checks, active:(data.active || []).filter(e=>visible(e.rule)),
+      history:(data.history || []).filter(e=>visible(e.rule)),
+      incident_jobs:(data.incident_jobs || []).filter(e=>visible(e.rule)),
+      ...(data.recheck ? {recheck:{...data.recheck, checks:Object.fromEntries(Object.entries(data.recheck.checks || {}).filter(([rule])=>visible(rule)))}} : {})};
+  }
+  applyDecoderVisibility(page, adsbAvailable);
+  const receptionServices = adsbAvailable ? [["ais","AIS"],["adsb","ADS-B"]] : [["ais","AIS"]];
   const period = by("local-ai-period"), evidence = by("local-ai-evidence");
   const vesselQuery = by("local-ai-vessel-query"), vesselField = by("local-ai-vessel-field");
   const vesselPeriod=by("local-ai-vessel-period"), vesselPeriodField=by("local-ai-vessel-period-field");
@@ -202,7 +226,7 @@
     }
     if (data.latest_sample_stale) lines.push("Latest sample is older than 3 minutes; no live status inferred.");
     if (data.status !== "ok") lines.push(data.reason || data.status);
-    else for (const [key, label] of [["ais", "AIS"], ["adsb", "ADS-B"]]) {
+    else for (const [key, label] of receptionServices) {
       const row = data[key];
       lines.push("", label + " · Active samples: " + display(row.active_samples) + " · Inactive: " + display(row.inactive_samples) + " · Unknown: " + display(row.unknown_activity_samples));
       for (const [field, name] of [["targets", "Targets"], ["rate", "Messages/sec"], ["range_nm", "Range (NM)"]]) {
@@ -240,7 +264,7 @@
     mission_advisor:"Explain which upcoming passages have promising geometry, historical evidence and any conflicts or receiver concerns. Do not guarantee reception or recommend changing scheduler settings.",
     rf_optimization:"Evaluate the selected RF experiment, its sample coverage and before/after observations. Distinguish measured changes from causal proof. Suggest safe follow-up measurements."
   };
-  const tabs = Array.from(page.querySelectorAll("[data-ai-view]"));
+  const tabs = Array.from(page.querySelectorAll("[data-ai-view]")).filter(t=>adsbAvailable || t.dataset.aiView!=="aviation");
   let view = "ask", inspecting = false;
   const memoryTools = by("local-ai-memory-tools"), memoryQuery = by("local-ai-memory-query");
   const memorySearch = by("local-ai-memory-search"), memoryImport = by("local-ai-memory-import");
@@ -321,7 +345,7 @@
   }
   function renderPerformance(data) {
     const labels = {targets:"Targets",rate:"Messages/sec",range_nm:"Range (NM)"};
-    for (const [key,name] of [["ais","AIS"],["adsb","ADS-B"]]) {
+    for (const [key,name] of receptionServices) {
       for (const [metricKey, label] of Object.entries(labels)) {
         const m = data.services[key].metrics[metricKey];
         metric(name + " · " + label, signedPct(m.change_pct),m.status === "above" ? "ok" : m.status === "below" ? "attention" : "unknown");
@@ -341,7 +365,7 @@
     const coverage=data.coverage;
     if(coverage){
       note("Directional reception coverage · "+coverage.status+(coverage.reason?" · "+coverage.reason:""));
-      for(const [key,name] of [["ais","AIS"],["adsb","ADS-B"]]){
+      for(const [key,name] of receptionServices){
         const c=coverage.services?.[key];
         if(!c)continue;
         detailTable(name+" · directional coverage",["Sector","24h targets","Prior 7d targets","Target change","24h range (NM)","Prior 7d range (NM)","Range change","Range minutes 24h / 7d"],
@@ -577,6 +601,7 @@
     inspectData.append(section);
   }
   function renderAnomaly(data) {
+    data=visibleAnomaly(data,adsbAvailable);
     updateAssessmentNotice(data);
     if(!anomalyDirty){anomalyEnabled.checked=data.enabled;anomalyMqtt.checked=data.mqtt;anomalyAuto.checked=!!data.auto_analysis;anomalyRecovery.checked=!!data.auto_recovery;anomalyAISRecovery.checked=!!data.auto_ais_recovery;}
     metric("Monitoring",data.status,data.status==="monitoring"?"ok":"unknown");
@@ -589,7 +614,7 @@
     if(data.memory_error||data.memory_overflow) note("Memory: "+(data.memory_error||"Queue capacity exceeded; some transitions were not stored."));
     if(data.mqtt) note(data.mqtt_result||"No MQTT event sent.");
     if(data.status!=="monitoring") note("Monitoring paused or not yet sampled. Open alerts are retained; no recovery inferred.");
-    const rateRows = [["AIS","ais"],["ADS-B","adsb"]].map(([label,key])=>{
+    const rateRows = receptionServices.map(([key,label])=>{
       const check=data.checks?.[key+"_rate"]||{};
       const service=data.checks?.[key+"_service"];
       const latest=check.latest_sample||{};
@@ -606,7 +631,7 @@
     detailTable("Reception · latest minute sample vs historical comparison",
       ["Decoder","Service","Latest rate","Reception","Sample (local)","15-min mean","Historical comparison"],rateRows);
     note("Latest collector sample, refreshed by the station once per minute; not a new decoder poll. Zero is a measured value, not missing data.");
-    const patternRows=[["AIS rate","ais_rate","msg/s"],["AIS targets","ais_density",""],["ADS-B rate","adsb_rate","msg/s"],["ADS-B targets","adsb_density",""]].map(([label,key,unit])=>{
+    const patternRows=[["AIS rate","ais_rate","msg/s"],["AIS targets","ais_density",""],["ADS-B rate","adsb_rate","msg/s"],["ADS-B targets","adsb_density",""]].filter(([,key])=>adsbAvailable||!key.startsWith("adsb_")).map(([label,key,unit])=>{
       const c=data.checks?.[key]||{};
       const basis=c.baseline_mode==="same_weekday"?"Same weekday":c.baseline_mode==="same_daytype"?"Same weekday/weekend type":"Insufficient / unavailable";
       return [label,c.local_weekday?c.local_weekday+" "+c.local_time+" "+c.local_timezone:"—",basis,
@@ -621,15 +646,17 @@
     detailTable("Maritime observations · advisory alerts",["Check","Status","Observation"],
       ["ais_density","ais_motion","ais_course","ais_loop","ais_consistency"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");
-    detailTable("Aviation & decoder observations · advisory alerts",["Check","Status","Observation"],
-      ["adsb_density","adsb_samples","adsb_drops","adsb_fields"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
-    note("Raw sample flow is independent of aircraft count. Missing or repeated statistics windows do not confirm a warning or recovery.");
+    if(adsbAvailable){
+      detailTable("Aviation & decoder observations · advisory alerts",["Check","Status","Observation"],
+        ["adsb_density","adsb_samples","adsb_drops","adsb_fields"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
+      note("Raw sample flow is independent of aircraft count. Missing or repeated statistics windows do not confirm a warning or recovery.");
+    }
     activeAlerts(data);
     metric("Auto AI",data.auto_analysis?"Enabled":"Off");
-    metric("Auto ADS-B restart",data.auto_recovery?"Enabled":"Off");
+    if(adsbAvailable)metric("Auto ADS-B restart",data.auto_recovery?"Enabled":"Off");
     metric("Auto AIS restart",!data.auto_ais_recovery?"Off":data.checks?.ais_input?.state==="unknown"?"Enabled · awaiting diagnostics":"Enabled");
     if(data.ais_recovery_last_utc)note("Last automatic AIS restart claimed (local): "+localHealthTime(data.ais_recovery_last_utc)+" · See Receiver Recovery history for outcome.");
-    if(data.recovery_last_utc)note("Last automatic sample-flow restart claimed (local): "+localHealthTime(data.recovery_last_utc)+" · See Receiver Recovery history for outcome.");
+    if(adsbAvailable&&data.recovery_last_utc)note("Last automatic sample-flow restart claimed (local): "+localHealthTime(data.recovery_last_utc)+" · See Receiver Recovery history for outcome.");
     if(data.incident_overflow)note("Automatic AI queue reached capacity; some alerts were not analyzed.");
     detailTable("Automatic AI incident assessments",["Alert opened (local)","Check","Status","Advisory assessment"],
       (data.incident_jobs||[]).map(job=>[localHealthTime(job.opened_utc),job.title,job.status,job.answer||"—"]));
@@ -643,9 +670,10 @@
     if(!anomalyCount)return; // Embedded Intelligence has no desktop navigation badge.
     try{
       const data=await api("anomaly-status");
-      anomalyCount.hidden=!data.enabled||!data.active_count;
-      anomalyCount.textContent=String(data.active_count||"");
-      anomalyCount.title=data.active_count+" open technical alerts · click to view";
+      const count=Math.max(0,(data.active_count||0)-(adsbAvailable?0:(data.adsb_active_count||0)));
+      anomalyCount.hidden=!data.enabled||!count;
+      anomalyCount.textContent=String(count||"");
+      anomalyCount.title=count+" open technical alerts · click to view";
     }catch(_){anomalyCount.hidden=true;}
   }
   if(anomalyCount) anomalyCount.addEventListener("click",()=> {
@@ -663,7 +691,7 @@
     if(pending||view!=="anomaly_detection"||!snapshot?.enabled||!snapshot?.installed)return;
     epoch++;pending=true;render();
     try{
-      const data=await api("anomaly-settings",{enabled:anomalyEnabled.checked,mqtt:anomalyMqtt.checked,auto_analysis:anomalyAuto.checked,auto_recovery:anomalyRecovery.checked,auto_ais_recovery:anomalyAISRecovery.checked});
+      const data=await api("anomaly-settings",{enabled:anomalyEnabled.checked,mqtt:anomalyMqtt.checked,auto_analysis:anomalyAuto.checked,...(adsbAvailable?{auto_recovery:anomalyRecovery.checked}:{}),auto_ais_recovery:anomalyAISRecovery.checked});
       anomalyDirty=false;assessmentSnapshot=null;inspectAnswer.textContent="";renderObservation(data.evidence);
       await updateAnomalyBadge();
     }catch(err){inspectStatus.textContent=err.message;}
@@ -679,14 +707,14 @@
     if(!data.reception){note(data.reason||"Briefing unavailable.");return;}
     const rx=data.reception, m=data.missions.summary, a=data.atis, alerts=data.alerts;
     metric("AIS peak targets",rx.ais?.targets?.peak);
-    metric("ADS-B peak targets",rx.adsb?.targets?.peak);
+    if(adsbAvailable)metric("ADS-B peak targets",rx.adsb?.targets?.peak);
     metric("ATIS decoded",a.decoded);
     metric("Stored missions",m?.missions);
     metric("Images",m?.images);
     const weekly=data.period==="7d", totals=data.weekly_alerts||alerts;
     metric("Visible alert openings",totals.opened,totals.opened>0?"attention":"unknown");
     note((data.mode==="archive"?(weekly?"Archived UTC week starting "+data.date.slice(5):"Archived UTC day "+data.date):(weekly?"Rolling 7 days · Weekly Report":"Rolling 24 hours"))+" · "+data.window_start_utc+" → "+data.window_end_utc);
-    detailTable("Reception overview",["Metric","AIS","ADS-B"],[
+    detailTable("Reception overview",adsbAvailable?["Metric","AIS","ADS-B"]:["Metric","AIS"],[
       ["Mean targets",rx.ais?.targets?.mean,rx.adsb?.targets?.mean],
       ["Peak targets",rx.ais?.targets?.peak,rx.adsb?.targets?.peak],
       ["Mean msg/s",rx.ais?.rate?.mean,rx.adsb?.rate?.mean],
@@ -694,7 +722,7 @@
       ["Max range (NM)",rx.ais?.range_nm?.peak,rx.adsb?.range_nm?.peak],
       ["Active samples",rx.ais?.active_samples,rx.adsb?.active_samples],
       ["Valid rate samples",rx.ais?.rate?.valid_samples,rx.adsb?.rate?.valid_samples]
-    ]);
+    ].map(row=>adsbAvailable?row:row.slice(0,2)));
     note("Reception: "+rx.status+" · "+display(rx.samples)+"/"+display(rx.expected_samples)+" samples · coverage "+numberUnit(rx.coverage_pct,"%"));
     detailTable("Missions and ATIS",["Metric","Value"],[
       ["Mission history",data.missions.status],["Successful",m?.success],["Known completed",m?.completed],
@@ -714,7 +742,7 @@
         [[c.automatic,c.verified,c.failed,c.unconfirmed,c.manual,r.status]]);
       note(r.scope+(r.bounded?" Import was bounded.":""));
     }
-    detailTable("Retained technical alert transitions",["Rule","Opened","Cleared"],Object.entries(alerts.rules||{}).map(([k,v])=>[k.replaceAll("_"," "),v.opened,v.cleared]));
+    detailTable("Retained technical alert transitions",["Rule","Opened","Cleared"],Object.entries(alerts.rules||{}).filter(([k])=>adsbAvailable||!k.startsWith("adsb_")).map(([k,v])=>[k.replaceAll("_"," "),v.opened,v.cleared]));
     note("Visible openings: "+display(alerts.opened)+" · clears: "+display(alerts.cleared)+" · "+alerts.scope);
     note(data.scope);
   }
@@ -868,6 +896,7 @@
     if (data.kind === "reception_performance") { renderPerformance(data); return; }
     if (data.kind === "mission_analyst") { renderMissions(data); return; }
     if (data.kind === "station_health") {
+      if(!adsbAvailable)data={...data,services:Object.fromEntries(Object.entries(data.services).filter(([name])=>name!=="ADS-B")),events_last_hour:Object.fromEntries(Object.entries(data.events_last_hour).filter(([name])=>name!=="ADS-B")),findings:data.findings.filter(line=>!line.startsWith("ADS-B "))};
       for (const [name, service] of Object.entries(data.services)) {
         metric(name, service.state, service.status);
         lines.push(name + ": " + service.state + " · restart count " + display(service.restart_count),
@@ -966,7 +995,7 @@
         const answer = typeof data.answer === "string" ? data.answer.trim() : "";
         inspectAnswer.dataset.state = answer ? "complete" : "error";
         if (answer) {
-          renderAIAnswer(inspectAnswer, answer, data);
+          renderAIAnswer(inspectAnswer, answer, data.evidence?.kind==="anomaly_detection"?{...data,evidence:visibleAnomaly(data.evidence,adsbAvailable)}:data);
           if(kind==="anomaly_detection") {
             assessmentSnapshot=data.evidence;
             const notice=document.createElement("div");notice.className="ai-assessment-stale";notice.hidden=true;
@@ -990,7 +1019,7 @@
     }
   }
   function switchView(next) {
-    if (pending || next === view) return;
+    if (pending || next === view || (!adsbAvailable && next==="aviation")) return;
     view = next;
     by("local-ai-ask-view").hidden = next !== "ask";
     inspectView.hidden = next === "ask";
@@ -1059,7 +1088,7 @@
     vesselPeriod.disabled=vesselQuery.disabled;
     chatMaritimeField.hidden=period.value!=="live_ais";
     chatMaritimeRadius.disabled=question.disabled||chatMaritimeField.hidden;
-    chatAviationField.hidden=period.value!=="live_adsb";
+    chatAviationField.hidden=!adsbAvailable||period.value!=="live_adsb";
     chatAviationRadius.disabled=question.disabled||chatAviationField.hidden;
     inspectRefresh.disabled = inspectAnalyze.disabled = inspectQuestion.disabled = radius.disabled = missionPeriod.disabled = briefingDate.disabled = advisorHours.disabled = busy || !s?.enabled || !s?.installed;
     feedCategory.disabled=busy || !s?.enabled || !s?.installed;
@@ -1071,6 +1100,7 @@
       button.disabled=busy || !s?.enabled || !s?.installed || button.dataset.originalDisabled==="true";
     }
     tabs.forEach(t => { t.disabled = pending; });
+    if(!adsbAvailable)anomalyRecovery.disabled=true;
     if (inspecting && chatting && s?.progress) inspectStatus.textContent = s.progress;
     toggle.textContent = s?.enabled ? "Disable Local AI" : "Enable Local AI";
     threads.disabled = tokens.disabled = memory.disabled = save.disabled = busy || !s?.installed;

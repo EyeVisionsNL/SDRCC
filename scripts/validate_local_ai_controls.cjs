@@ -73,5 +73,33 @@ const root = path.join(__dirname, "..");
   assert.equal(stale(old,{...old,observed_utc:"2026-11-30T14:01:00Z"}),"");
   assert(stale(old,{...old,observed_utc:"2026-11-30T14:06:00Z"}).includes("5 minutes"));
   assert(ui.includes("Reception · latest minute sample vs historical comparison"));
+  const capabilitySource=ui.slice(ui.indexOf("  function applyDecoderVisibility("),ui.indexOf("  applyDecoderVisibility(page, adsbAvailable);"));
+  const {applyDecoderVisibility,visibleAnomaly}=new Function(capabilitySource+"\nreturn {applyDecoderVisibility,visibleAnomaly};")();
+  const makeCapabilityRoot=()=>{
+    const option={tagName:"OPTION",removed:false,remove(){this.removed=true;}};
+    const tab={tagName:"BUTTON",hidden:false,style:{}};
+    const label={tagName:"LABEL",hidden:false,style:{}};
+    const copy={textContent:"Auto AIS / ADS-B",dataset:{aiNoAdsbText:"Auto AIS"}};
+    return {option,tab,label,copy,querySelectorAll(selector){return selector==="[data-ai-requires-adsb]"?[option,tab,label]:[copy];}};
+  };
+  const full=makeCapabilityRoot();applyDecoderVisibility(full,true);
+  assert(!full.option.removed&&!full.tab.hidden&&!full.label.hidden);
+  assert.equal(full.copy.textContent,"Auto AIS / ADS-B");
+  const ais=makeCapabilityRoot();applyDecoderVisibility(ais,false);
+  assert(ais.option.removed&&ais.tab.hidden&&ais.label.hidden);
+  assert.equal(ais.tab.style.display,"none");
+  assert.equal(ais.copy.textContent,"Auto AIS");
+  const mixed={checks:{ais_input:{state:"ok"},adsb_samples:{state:"bad"}},active:[{rule:"adsb_samples"},{rule:"ais_input"}],history:[],incident_jobs:[]};
+  const shown=visibleAnomaly(mixed,false);
+  assert.deepEqual(Object.keys(shown.checks),["ais_input"]);
+  assert.deepEqual(shown.active,[{rule:"ais_input"}]);
+  assert.equal(mixed.active.length,2);
+  assert.equal(visibleAnomaly(mixed,true),mixed);
+  for(const marker of ['data-ai-view="aviation"','value="live_adsb"','value="adsb_compare"','value="aviation"','value="adsb"']){
+    assert(section.split(marker)[1]?.split(">")[0].includes("data-ai-requires-adsb"),"Missing capability marker: "+marker);
+  }
+  assert(section.includes('<label data-ai-requires-adsb><input type="checkbox" id="local-ai-anomaly-recovery"'));
+  assert(section.includes('data-adsb-available='));
+  console.log("PASS: ADS-B installation-dependent menu, options and current anomaly observations");
   console.log("PASS: AI controls, safe Markdown, verified snapshot, stale assessment and reception display");
 })().catch(error=>{console.error(error);process.exitCode=1;});

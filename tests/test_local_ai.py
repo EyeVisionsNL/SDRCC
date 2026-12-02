@@ -56,6 +56,29 @@ class LocalAI(unittest.TestCase):
         self.config.write_text("features:\n  local_ai: 'false'\n")
         self.assertFalse(ai.enabled())
 
+    def test_adsb_installation_availability_not_running_state(self):
+        import subprocess
+        for load_state,expected in (("loaded",True),("masked",True),("error",True),("not-found",False),("",True)):
+            with self.subTest(load_state=load_state),patch.object(features.subprocess,"run",return_value=subprocess.CompletedProcess([],1 if load_state=="not-found" else 0,load_state+"\n","")) as run:
+                self.assertEqual(features.adsb_available(),expected)
+                self.assertEqual(run.call_args.args[0],["systemctl","show","readsb.service","--property=LoadState","--value"])
+        for error in (OSError(),subprocess.TimeoutExpired("systemctl",2)):
+            with patch.object(features.subprocess,"run",side_effect=error):
+                self.assertTrue(features.adsb_available())
+
+    def test_missing_adsb_chat_reports_unavailable_without_model(self):
+        from core import local_ai_aviation
+        with patch.object(features,"adsb_available",return_value=False),patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer") as infer,patch.object(local_ai_aviation,"snapshot") as observe:
+            response=self.client.post("/api/local-ai/chat",json={"question":"Hoeveel vliegtuigen ontvang ik nu?"})
+            self.assertEqual(response.status_code,200)
+            self.assertIn("niet geïnstalleerd",response.get_json()["answer"])
+            response=self.client.post("/api/local-ai/chat",json={"question":"Waar vind ik Aviation Intelligence?"})
+            self.assertIn("niet zichtbaar",response.get_json()["answer"])
+            response=self.client.post("/api/local-ai/chat",json={"question":"Wat kan SDRCC?"})
+            self.assertNotIn("Aviation Intelligence",response.get_json()["answer"])
+            infer.assert_not_called()
+            observe.assert_not_called()
+
     def test_bad_origin_and_invalid_request(self):
         self.assertEqual(self.client.post("/api/local-ai/action", json={"action": "install"},
                                          headers={"Origin": "https://foreign.example"}).status_code, 403)

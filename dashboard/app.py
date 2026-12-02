@@ -2654,7 +2654,8 @@ def start_mission_autopilot():
 
 @app.route("/")
 def index():
-    return render_template("index.html", features=get_features(), asset_version=update_manager.installed_version())
+    from core.features import adsb_available
+    return render_template("index.html", features=get_features(), ai_adsb_available=adsb_available(), asset_version=update_manager.installed_version())
 
 
 @app.route("/map-lab")
