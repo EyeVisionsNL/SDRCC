@@ -293,6 +293,35 @@ class LocalAI(unittest.TestCase):
             history.assert_not_called()
             self.assertEqual(self.client.post("/api/local-ai/chat",json={"question":"Hoeveel schepen binnen 30 km?"}).status_code,400)
 
+    def test_exact_user_followup_wording_keeps_ten_km_and_nearest_tug(self):
+        from core import local_ai_maritime as maritime, local_ai_reception, config, receiver_monitor, local_ai_health
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        def row(mmsi, **kw):
+            return dict({"mmsi":mmsi,"lat":51.9,"lon":4.31,"validated":1,"last_signal":20,"speed":5,"shiptype":70,"shipname":"CARGO"},**kw)
+        rows=[row("123456781"),row("123456782",shiptype=52,shipname="NEAR TUG",lon=4.32),
+              row("123456783",shiptype=52,shipname="OTHER TUG",lon=4.35),
+              row("123456784",shiptype=52,shipname="OUTSIDE TUG",lat=52.05)]
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer") as infer,patch.object(local_ai_reception,"read_evidence") as history,patch.object(config,"get_home_position",return_value=home),patch.object(local_ai_health,"observe_service",return_value={"state":"active"}),patch.object(receiver_monitor,"_read_ais_ships",return_value=(rows,None)) as read,patch.object(maritime,"atis_history",return_value={"status":"ok"}):
+            conversation=[]
+            questions=["Hoeveel schepen ontvang ik binnen 10km","En hoeveel ervan zijn sleepboten","kan je degene die dichtsbij is noemen","En hoeveel binnen 25 km?"]
+            results=[]
+            for q in questions:
+                response=self.client.post("/api/local-ai/chat",json={"question":q,"conversation":conversation})
+                self.assertEqual(response.status_code,200)
+                data=response.get_json()
+                results.append(data)
+                conversation.append({"question":q,"answer":data["answer"][:420]})
+            self.assertEqual([x["evidence"]["query_plan"]["radius_km"] for x in results],[10,10,10,25])
+            self.assertEqual([x["evidence"]["ais"]["query_result"]["count"] for x in results],[3,2,2,3])
+            self.assertEqual(results[2]["evidence"]["query_plan"]["profile"],"tug")
+            self.assertEqual(results[2]["evidence"]["query_plan"]["operation"],"nearest")
+            self.assertIn("NEAR TUG",results[2]["answer"])
+            self.assertNotIn("OTHER TUG",results[2]["answer"])
+            self.assertNotIn("OUTSIDE TUG",results[2]["answer"])
+            self.assertEqual(read.call_count,4)
+            infer.assert_not_called()
+            history.assert_not_called()
+
     def test_atis_chat_uses_existing_correlation_history(self):
         from core import local_ai_maritime, local_ai_reception
         evidence={"kind":"atis_analysis","status":"ok","period":"7d"}
