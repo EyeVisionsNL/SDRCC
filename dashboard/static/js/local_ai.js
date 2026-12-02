@@ -344,6 +344,21 @@
       if (group.omitted_groups) note(group.omitted_groups + " additional groups not displayed.");
     }
     detailTable("By maximum elevation",["Elevation","Missions","Success","Mean peak SNR","SNR samples"],data.elevation.map(g=>[g.name,g.missions,numberUnit(g.success_pct,"%"),numberUnit(g.peak_snr_mean_db,"dB"),g.snr_samples]));
+    const trend=data.satellite_performance;
+    if(trend){
+      note("Satellite Performance · "+trend.status+" · Previous: "+trend.prior_start_utc+" → "+trend.current_start_utc+" · Recent: "+trend.current_start_utc+" → "+trend.end_utc);
+      const change=(value,unit)=>value==null?"Unavailable":(value>0?"+":"")+value+" "+unit;
+      const pair=(a,b,unit)=>numberUnit(a,unit)+" → "+numberUnit(b,unit);
+      detailTable("Matched satellite performance",["Satellite / pipeline","Receiver / elevation","Completed prior → recent","Success prior → recent","Success Δ","Peak SNR prior → recent","SNR Δ","Quality prior → recent","Quality Δ","Measured SNR / quality (prior → recent)"],
+        trend.cohorts.map(r=>[r.cohort+". "+r.satellite+" / "+r.pipeline,r.receiver+" / "+r.elevation,
+          r.prior_completed+" → "+r.current_completed,pair(r.prior_success_pct,r.current_success_pct,"%"),change(r.success_change_pp,"pp"),
+          pair(r.prior_snr_db,r.current_snr_db,"dB"),change(r.snr_change_db,"dB"),
+          pair(r.prior_quality_pct,r.current_quality_pct,"%"),change(r.quality_change_pp,"pp"),
+          r.prior_snr_samples+" → "+r.current_snr_samples+" / "+r.prior_quality_samples+" → "+r.current_quality_samples]));
+      note("Eligible completed missions: "+trend.eligible_missions+" · Missing match fields: "+trend.missing_match_fields+" · Matched cohorts: "+trend.total_cohorts+" · Omitted: "+trend.omitted_cohorts);
+      if(!trend.cohorts.length)note("No completed missions with all matching fields in the selected comparison windows.");
+      note(trend.scope);
+    }
     note("Results: " + Object.entries(m.results).map(([k,v])=>k+": "+v).join(" · ") + " · Unknown: " + m.unknown_result);
     note("Success: "+m.success+" / "+m.completed+" known completed · Cancelled: "+m.cancelled+" · Simulations excluded: "+data.excluded_simulations+" · Retained records: "+data.retained_records+" · Undated records: "+data.undated_records);
     note("Measurements available: SNR "+m.snr_samples+" · images "+m.image_samples+" · frames "+m.frame_samples+" · quality "+m.quality_samples+" · Mean duration "+numberUnit(m.duration_mean_s,"s"));

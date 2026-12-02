@@ -36,7 +36,7 @@ def key(value):
 
 
 def band(elevation):
-    return 0 if elevation<30 else 1 if elevation<60 else 2
+    return history.elevation_band(elevation)
 
 
 def historical_match(rows, item, device):
