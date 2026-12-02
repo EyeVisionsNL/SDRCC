@@ -115,6 +115,19 @@ class MaritimeTests(unittest.TestCase):
         empty=maritime.summarize({"ships":[]},home,50,selection=plan)
         self.assertIn("0 unieke sleepboten",maritime.query_answer({"query_plan":plan,"ais":empty}))
 
+    def test_followup_variants_keep_scope_without_reusing_old_answers(self):
+        history=[{"question":"Hoeveel schepen ontvang ik binnen 10km","answer":"580"},
+                 {"question":"En hoeveel ervan zijn sleepboten","answer":"69 within 25 km"}]
+        for question in ("kan je degene die dichtsbij is noemen","Welke ligt dichtstbij?","Welke is het dichtst bij?"):
+            plan=maritime.query_plan(question,history)
+            self.assertEqual((plan["radius_km"],plan["profile"],plan["operation"],plan["language"]),(10,"tug","nearest","nl"))
+        plan=maritime.query_plan("En hoeveel binnen 50 km?",history)
+        self.assertEqual((plan["radius_km"],plan["profile"],plan["operation"]),(50,"tug","count"))
+        plan=maritime.query_plan("Hoeveel tankers ontvang ik?",history)
+        self.assertEqual((plan["radius_km"],plan["profile"]),(25,"tanker"))
+        self.assertIsNone(maritime.query_plan("kan je degene die dichtsbij is noemen"))
+        self.assertIsNone(maritime.query_plan("En hoeveel ervan waren er gisteren?",history))
+
     def test_live_chat_selection_and_explicit_history(self):
         self.assertTrue(maritime.is_live_question("Welke sleepboten zijn nu actief?"))
         self.assertTrue(maritime.is_live_question("Which ships are currently active?"))

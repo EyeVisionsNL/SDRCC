@@ -41,12 +41,13 @@ def is_live_question(question):
 # Chat queries use the existing observer, never historical samples or model arithmetic.
 QUERY_COUNT = re.compile(r"\b(?:hoeveel|how many|aantal|count)\b", re.I)
 QUERY_LIST = re.compile(r"\b(?:welke|which|list|noem|toon)\b", re.I)
-QUERY_NEAREST = re.compile(r"\b(?:dichtstbijzijnd\w*|dichtst bij|nearest|closest)\b", re.I)
-QUERY_FOLLOW = re.compile(r"\b(?:daarvan|daaronder|die|dat|those|them|of these|of those|of them)\b", re.I)
+QUERY_NEAREST = re.compile(r"\b(?:dichtstbijzijnd\w*|dichtst\s*bij|dichts\s*bij|nearest|closest)\b", re.I)
+QUERY_FOLLOW = re.compile(r"\b(?:daarvan|ervan|daaronder|degene|die|dat|those|them|of these|of those|of them)\b", re.I)
+QUERY_RADIUS_FOLLOW = re.compile(r"^\s*(?:en|and)\s+(?:hoeveel|how many|welke|which)\b", re.I)
 QUERY_NOUN = re.compile(r"\b(?:ships?|vessels?|schepen|schip|vaartuig\w*|sleepboten|sleepboot|tugs?|tankers?|cargo|vrachtschepen|vrachtschip|containerschepen)\b", re.I)
 QUERY_OTHER = re.compile(r"\b(?:berichten|messages?|samples?|signalen|signals?|percentage|gemiddeld\w*|average|maximaal|maximum|bereik|range|atis|marifoon|vhf|bestemming|destination|naar|richting|koers|course|lengte|length|stillig\w*|stilst\w*|stationary|anchored|moored|langzamer|slower|geschiedenis|history|knop|button|menu|tabblad|install\w*|instell\w*|settings|configur\w*|hoe werkt|how to)\b", re.I)
 QUERY_SPEED = re.compile(r"\b(?:sneller dan|harder dan|faster than|above|over|meer dan)\s+(\d+(?:[.,]\d+)?)\s*(?:knopen|knot(?:s)?|kt|kts)\b", re.I)
-QUERY_DUTCH = re.compile(r"\b(?:hoeveel|aantal|welke|dichtst bij|dichtstbijzijnd\w*|noem|toon|daarvan|daaronder|schepen|sleepboten)\b", re.I)
+QUERY_DUTCH = re.compile(r"\b(?:hoeveel|aantal|welke|dichtst\s*bij|dichts\s*bij|dichtstbijzijnd\w*|noem(?:en)?|toon|daarvan|ervan|daaronder|degene|schepen|sleepboten)\b", re.I)
 QUERY_RADIUS = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(km|kilometers?|nm|zeemijl(?:en)?|nautical miles?)\b(?!\s*/)", re.I)
 
 
@@ -71,7 +72,9 @@ def query_plan(question, conversation=(), default_radius=DEFAULT_RADIUS):
             previous = None
             continue
         explicit = bool(QUERY_NOUN.search(q))
-        follow = bool(previous and (QUERY_FOLLOW.search(q) or (QUERY_NEAREST.search(q) and not explicit)))
+        follow = bool(previous and (QUERY_FOLLOW.search(q)
+                      or (QUERY_NEAREST.search(q) and not explicit)
+                      or (not explicit and QUERY_RADIUS_FOLLOW.search(q) and QUERY_RADIUS.search(q))))
         operation = ("nearest" if QUERY_NEAREST.search(q) else
                      "count" if QUERY_COUNT.search(q) else
                      "list" if QUERY_LIST.search(q) else None)
