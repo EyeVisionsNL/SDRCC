@@ -508,7 +508,7 @@ class LocalAI(unittest.TestCase):
         from core import local_ai_knowledge as knowledge
         import re
         template = (Path(__file__).resolve().parents[1] / "dashboard/templates/index.html").read_text()
-        labels = re.findall(r'data-ai-view="[^"]+" aria-pressed="(?:true|false)">([^<]+)</button>', template)
+        labels = re.findall(r'<button\b[^>]*data-ai-view="[^"]+"[^>]*aria-pressed="(?:true|false)"[^>]*>([^<]+)</button>', template)
         self.assertEqual(len(labels), 12)
         self.assertTrue(set(labels).issubset({row[0] for row in knowledge.ENTRIES}))
         self.assertIsNone(knowledge.direct_answer("Hoeveel AIS berichten vandaag via RF Optimization?", {}))
