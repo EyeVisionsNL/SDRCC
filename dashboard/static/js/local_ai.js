@@ -315,6 +315,18 @@
     note("Coverage: 24h " + numberUnit(data.current.coverage_pct,"%") + " · prior 7d " + numberUnit(data.baseline.coverage_pct,"%"));
     note("Current: " + data.current.window_start_utc + " → " + data.current.window_end_utc + " · Baseline: " + data.baseline.window_start_utc + " → " + data.baseline.window_end_utc);
     note(data.scope);
+    const coverage=data.coverage;
+    if(coverage){
+      note("Directional reception coverage · "+coverage.status+(coverage.reason?" · "+coverage.reason:""));
+      for(const [key,name] of [["ais","AIS"],["adsb","ADS-B"]]){
+        const c=coverage.services?.[key];
+        if(!c)continue;
+        detailTable(name+" · directional coverage",["Sector","24h targets","Prior 7d targets","Target change","24h range (NM)","Prior 7d range (NM)","Range change","Range minutes 24h / 7d"],
+          c.sectors.map(s=>[s.direction,s.current_targets,s.prior_targets,signedPct(s.target_change_pct),s.current_range_nm,s.prior_range_nm,signedPct(s.range_change_pct),s.current_range_minutes+" / "+s.prior_range_minutes]));
+        note(name+": valid directional minutes "+c.current_minutes+" / 1440 · prior "+c.prior_minutes+" / 10080. "+(c.status==="ok"?"Comparison available where supported.":"Collecting comparable history."));
+      }
+      note(coverage.scope);
+    }
   }
   function renderMissions(data) {
     if (!data.summary) { note(data.reason || "Mission history unavailable."); return; }

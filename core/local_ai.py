@@ -438,6 +438,9 @@ def infer(question, evidence=None):
                     "seven days. Use the precomputed change_pct only when available. Range means the mean or peak of sampled maximum ranges in NM; "
                     "counts are simultaneous targets, not unique totals. Traffic, schedules and propagation differ; "
                     "changes are descriptive, not proof of antenna faults or improvements. "
+                    "Directional coverage uses eight broad sectors and historical aggregate samples only. "
+                    "Use directional change percentages only when supplied; range means mean sampled sector maxima in NM, not RF limits. "
+                    "Directional rows use the supplied columns in order. Insufficient directional data is unknown; do not infer causes, blind spots, individual targets or positions. "
                     "Mission history is limited to retained records, known simulations excluded. Cancelled and unknown results are excluded from the success denominator. "
                     "Peak SNR is in dB, not linear percent; group counts and available measurements matter. "
                     "Do not claim a causal elevation, satellite or receiver advantage from observational data. "
@@ -869,6 +872,8 @@ def api_inspect():
             model_data = local_ai_anomaly.feed_model_evidence(evidence)
         if kind == "mission_advisor":
             model_data = local_ai_advisor.model_evidence(evidence)
+        if kind == "reception_performance":
+            model_data = local_ai_performance.model_evidence(evidence)
         if kind == "rf_optimization":
             model_data = local_ai_rf.model_evidence(evidence)
         answer = infer(question.strip(), evidence=model_data)
