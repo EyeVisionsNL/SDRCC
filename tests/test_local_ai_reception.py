@@ -142,7 +142,17 @@ class ReceptionEvidence(unittest.TestCase):
         self.assertIsNone(reception.directional_comparison(self.root,now=self.now,home=home)["services"]["ais"]["sectors"][0]["range_change_pct"])
 
     def test_collector_writes_aggregates_into_existing_schema(self):
-        from core import reception_analytics as collector
+        # Execute an isolated collector module with the unused HF backend
+        # stubbed; offline CI does not install its NumPy/DSP dependencies.
+        import importlib.util
+        import sys
+        from types import ModuleType
+        import core
+        spec=importlib.util.find_spec("core.reception_analytics")
+        collector=importlib.util.module_from_spec(spec)
+        stub=ModuleType("core.hf_monitor_backend")
+        with patch.dict(sys.modules,{"core.hf_monitor_backend":stub}),patch.object(core,"hf_monitor_backend",stub,create=True):
+            spec.loader.exec_module(collector)
         home=(51.9,4.3)
         rows=[{"mmsi":str(123456780+i),"validated":1,"last_signal":5,"lat":52+i*.1,"lon":4.3} for i in range(3)]
         aircraft={"now":self.now,"aircraft":[{"hex":f"{i:06x}","lat":52+i*.1,"lon":4.3,"seen":1,"seen_pos":1,"alt_baro":10000} for i in range(1,4)]}
