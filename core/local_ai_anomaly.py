@@ -25,6 +25,7 @@ INCIDENT_LIMIT=10
 INCIDENT_COOLDOWN=900
 INCIDENT_MAX_AGE=3600
 INCIDENT_TEXT_LIMIT=1200
+RECOVERY_COOLDOWN=900
 SOURCE="data/state/anomaly_monitor.json"
 UPDATE="data/state/update_service_state.json"
 LOG=logging.getLogger(__name__)
@@ -598,7 +599,8 @@ def collect(root, now):
 
 def defaults():
     return {"enabled":True,"mqtt":False,"active":{},"history":[],"outbox":[],
-            "auto_analysis":False,"incident_jobs":[],"incident_last_attempt":0}
+            "auto_analysis":False,"incident_jobs":[],"incident_last_attempt":0,
+            "auto_recovery":False,"recovery_last_id":"","recovery_last_epoch":0}
 
 
 def load(root):
@@ -641,6 +643,14 @@ def load(root):
     state.setdefault("auto_analysis",False)
     state.setdefault("incident_jobs",[])
     state.setdefault("incident_last_attempt",0)
+    state.setdefault("auto_recovery",False)
+    state.setdefault("recovery_last_id","")
+    state.setdefault("recovery_last_epoch",0)
+    if (type(state["auto_recovery"]) is not bool
+            or not isinstance(state["recovery_last_id"],str) or len(state["recovery_last_id"])>64
+            or type(state["recovery_last_epoch"]) not in (int,float)
+            or not math.isfinite(state["recovery_last_epoch"]) or state["recovery_last_epoch"]<0):
+        raise ValueError("Invalid automatic receiver recovery state")
     if (type(state["auto_analysis"]) is not bool or not isinstance(state["incident_jobs"],list)
             or len(state["incident_jobs"])>INCIDENT_LIMIT
             or type(state["incident_last_attempt"]) not in (int,float)
@@ -776,15 +786,18 @@ class Monitor:
             self.state=load(self.root)
         return self.state
 
-    def configure(self,enabled,mqtt,auto_analysis=None):
+    def configure(self,enabled,mqtt,auto_analysis=None,auto_recovery=None):
         if (type(enabled) is not bool or type(mqtt) is not bool
-                or (auto_analysis is not None and type(auto_analysis) is not bool)):
+                or (auto_analysis is not None and type(auto_analysis) is not bool)
+                or (auto_recovery is not None and type(auto_recovery) is not bool)):
             raise ValueError("Invalid monitoring settings")
         with self.lock:
             state=deepcopy(self.get_state())
             state.update(enabled=enabled,mqtt=mqtt)
             if auto_analysis is not None:
                 state["auto_analysis"]=auto_analysis
+            if auto_recovery is not None:
+                state["auto_recovery"]=auto_recovery
             if not enabled or not state.get("auto_analysis"):
                 for job in state.get("incident_jobs",[]):
                     if job["status"]=="queued" or job["id"]==self.incident_running:
@@ -796,6 +809,52 @@ class Monitor:
             self.reset_motion()
             self.running=False
             return self.snapshot()
+
+    def _recovery_candidate(self,now):
+        state=self.get_state()
+        event=state["active"].get("adsb_samples")
+        reading=self.checks.get("adsb_samples",{})
+        start,end=reading.get("window_start_epoch"),reading.get("window_end_epoch")
+        if (not self.running or not state["enabled"] or not state.get("auto_recovery")
+                or not event or event["id"]==state.get("recovery_last_id")
+                or now-state.get("recovery_last_epoch",0)<RECOVERY_COOLDOWN
+                or self.streak.get("adsb_samples",("",0))[0]!="bad"
+                or self.streak.get("adsb_samples",("",0))[1]<CONFIRM
+                or reading.get("state")!="bad" or reading.get("samples_processed")!=0
+                or reading.get("messages")!=0 or start is None or end is None
+                or not 0<=now-end<=20):
+            return None
+        return {"id":event["id"],"window_start_epoch":start,"window_end_epoch":end}
+
+    def recovery_candidate(self,*,now=None):
+        # The manager and observer must not wait on one another.
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            return self._recovery_candidate(time.time() if now is None else now)
+        except (OSError,ValueError):
+            return None
+        finally:
+            self.lock.release()
+
+    def claim_recovery(self,event_id,*,now=None):
+        """Consume this episode durably before any external service action."""
+        now=time.time() if now is None else now
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            candidate=self._recovery_candidate(now)
+            if not candidate or candidate["id"]!=event_id:
+                return False
+            state=deepcopy(self.get_state())
+            state.update(recovery_last_id=event_id,recovery_last_epoch=now)
+            save(self.root,state)
+            self.state=state
+            return True
+        except (OSError,ValueError):
+            return False
+        finally:
+            self.lock.release()
 
     def alert_action(self,action,rule,event_id,*,now=None):
         if action not in ("acknowledge","reset") or rule not in RULES or not isinstance(event_id,str):
@@ -854,6 +913,8 @@ class Monitor:
             return {"kind":"anomaly_detection","status":"monitoring" if self.running and state["enabled"] else "paused",
                     "enabled":state["enabled"],"mqtt":state["mqtt"],"observed_utc":self.last,
                     "auto_analysis":state.get("auto_analysis",False),
+                    "auto_recovery":state.get("auto_recovery",False),
+                    "recovery_last_utc":reception.utc(int(state["recovery_last_epoch"])) if state.get("recovery_last_epoch") else None,
                     "incident_overflow":state.get("incident_overflow",False),
                     "incident_jobs":[dict(job,title=RULES[job["rule"]],
                         status="running" if job["id"]==self.incident_running and job["status"]=="interrupted" else job["status"])
@@ -865,7 +926,7 @@ class Monitor:
                                        severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()},
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown; no automatic recovery. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. Optional confirmed ADS-B sample-flow restart uses existing Receiver Manager authority, one attempt per episode and 15-minute cooldown; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now

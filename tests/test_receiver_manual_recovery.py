@@ -173,6 +173,42 @@ class ReceiverManualRecoveryTests(unittest.TestCase):
             exhausted = receiver_manager.crash_recovery_exhausted("readsb.service")
         return actions, exhausted, logs
 
+    def test_confirmed_stall_restart_respects_authority_and_verifies_new_runtime(self):
+        self.write({})
+        candidate={"id":"episode","window_start_epoch":940,"window_end_epoch":1000}
+        for mode in ("success","reserved","conflict","idle","missing","unverified","positive","old","not_claimed","update","failed"):
+            with self.subTest(mode=mode):
+                actions=[]; logs=[]; claims=[]
+                state={"active":mode!="idle","state":"inactive" if mode=="idle" else "active",
+                       "sub_state":"running","main_pid":10,"started_epoch":700,"active_age_seconds":300}
+                def service_state(service):
+                    if service=="readsb.service":
+                        return dict(state)
+                    return {"active":mode=="conflict","state":"active" if mode=="conflict" else "inactive"}
+                def action(op,service):
+                    actions.append((op,service))
+                    state.update(main_pid=11,started_epoch=1001)
+                    return mode!="failed"
+                def claim(ident):
+                    claims.append(ident)
+                    return mode!="not_claimed"
+                with patch.object(receiver_manager,"_crash_budgets",{}),patch.object(receiver_manager,"get_assigned_device",return_value=self.device("sdr2")),patch.object(receiver_manager,"hardware_ready",return_value=mode!="missing"),patch.object(receiver_manager,"service_action_block",return_value={"reason":"reserved"} if mode=="reserved" else None),patch("core.device_manager.get_conflicting_services",return_value=["readsb.service","voice.service"]):
+                    result=receiver_manager.recover_confirmed_adsb_stall(candidate,service_state=service_state,service_action=action,
+                        observe=lambda _:{"runtime_verified":mode!="unverified"},
+                        verify=lambda _:{"healthy":True,"runtime_verified":True,"metrics":{"runtime_files_fresh":True,"samples_processed":100}},
+                        read_window=lambda:{"status":"ok","start_epoch":600 if mode=="old" else 940,"end_epoch":1000,
+                                            "samples_processed":10 if mode=="positive" else 0,"messages":0},
+                        claim=claim,log=logs.append,allowed=lambda:mode!="update")
+                if mode in ("success","failed"):
+                    self.assertEqual(actions,[("restart","readsb.service")])
+                    self.assertEqual(claims,["episode"])
+                    self.assertEqual(result,mode=="success")
+                    self.assertIn("attempt 1/1",logs[0])
+                    self.assertIn("runtime verified" if mode=="success" else "not verified",logs[-1])
+                else:
+                    self.assertFalse(result)
+                    self.assertEqual(actions,[])
+
     def test_auto_recovery_restores_only_assigned_receiver(self):
         actions, exhausted, logs = self._run_crash_worker(healthy=True)
         self.assertEqual(actions, [("stop", "readsb.service"), ("start", "readsb.service")])

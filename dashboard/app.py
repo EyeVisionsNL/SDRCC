@@ -5302,6 +5302,26 @@ def reset_receiver_usb_for_recovery(device):
     return detail
 
 
+def recover_confirmed_adsb_sample_flow():
+    from core import local_ai, local_ai_anomaly, local_ai_aviation
+    def allowed():
+        return local_ai.enabled() and local_ai.installed() and not UPDATE_SERVICE_STATE_FILE.exists()
+    if not allowed():
+        return
+    monitor=local_ai_anomaly.instance(PROJECT_ROOT)
+    candidate=monitor.recovery_candidate()
+    if not candidate:
+        return
+    def read_window():
+        now=time.time()
+        payload=local_ai_aviation.fresh_json(receiver_monitor.READSB_STATS_FILES,now,15)
+        return local_ai_aviation.decoder_window(payload,now)
+    receiver_manager.recover_confirmed_adsb_stall(
+        candidate,service_state=service_state,service_action=run_systemctl,
+        observe=get_service_lifecycle_snapshot,verify=lambda plugin:_wait_for_plugin_lifecycle(plugin,"RUNNING"),
+        read_window=read_window,claim=monitor.claim_recovery,log=write_log,allowed=allowed)
+
+
 def receiver_hardware_worker():
     while True:
         try:
@@ -5319,6 +5339,7 @@ def receiver_hardware_worker():
                     allowed=lambda: not UPDATE_SERVICE_STATE_FILE.exists(),
                     usb_reset=reset_receiver_usb_for_recovery,
                 )
+                recover_confirmed_adsb_sample_flow()
         except Exception as error:
             receiver_manager._binding_message = str(error)
         time.sleep(3)

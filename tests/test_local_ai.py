@@ -441,6 +441,9 @@ class LocalAI(unittest.TestCase):
             self.assertEqual(self.client.post("/api/local-ai/anomaly-settings",json={"enabled":True,"mqtt":False,"auto_analysis":"yes"}).status_code,400)
             self.assertEqual(self.client.post("/api/local-ai/anomaly-settings",json={"enabled":True,"mqtt":False,"auto_analysis":True}).status_code,200)
             monitor.configure.assert_called_with(True,False,True)
+            self.assertEqual(self.client.post("/api/local-ai/anomaly-settings",json={"enabled":True,"mqtt":False,"auto_recovery":"yes"}).status_code,400)
+            self.assertEqual(self.client.post("/api/local-ai/anomaly-settings",json={"enabled":True,"mqtt":False,"auto_analysis":True,"auto_recovery":True}).status_code,200)
+            monitor.configure.assert_called_with(True,False,True,True)
             monitor.alert_action.return_value=evidence
             self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":"reset","rule":"ram","id":"episode"}).status_code,200)
             monitor.alert_action.assert_called_once_with("reset","ram","episode")

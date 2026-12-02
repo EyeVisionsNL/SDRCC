@@ -297,6 +297,31 @@ class AnomalyTests(unittest.TestCase):
                 self.assertEqual(anomaly.Monitor(root).snapshot()["history"][0]["local_vessels"][0],evidence)
                 self.assertNotIn(ident,str(anomaly.load(root)["outbox"]))
 
+    def test_confirmed_sample_recovery_claim_is_opt_in_durable_and_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root); now=1770000000
+            def reading(end):
+                return {"adsb_samples":anomaly.result("bad","Zero samples and messages",samples_processed=0,
+                    messages=0,window_start_epoch=end-60,window_end_epoch=end)}
+            with patch.object(anomaly,"collect",side_effect=[reading(now+i*60) for i in range(6)]):
+                for i in range(3):
+                    monitor.tick(lambda:True,now=now+i*60)
+                self.assertIsNone(monitor.recovery_candidate(now=now+120))
+                monitor.configure(True,False,False,True)
+                for i in range(3,6):
+                    monitor.tick(lambda:True,now=now+i*60)
+                self.assertIsNone(monitor.recovery_candidate(now=now+321))
+                candidate=monitor.recovery_candidate(now=now+300)
+                self.assertIsNotNone(candidate)
+                self.assertFalse(monitor.claim_recovery("wrong",now=now+300))
+                self.assertTrue(monitor.claim_recovery(candidate["id"],now=now+300))
+                self.assertFalse(monitor.claim_recovery(candidate["id"],now=now+300))
+                self.assertIsNone(monitor.recovery_candidate(now=now+300))
+            again=anomaly.Monitor(root)
+            self.assertTrue(again.snapshot()["auto_recovery"])
+            self.assertEqual(again.get_state()["recovery_last_id"],candidate["id"])
+            self.assertEqual(again.get_state()["recovery_last_epoch"],now+300)
+
     def test_automatic_incident_opt_in_persistence_and_cooldown(self):
         from core import local_ai
         with tempfile.TemporaryDirectory() as tmp:
