@@ -938,6 +938,75 @@ def reset_crash_recovery(plugin_id):
 
 
 @service_control_serialized
+def recover_confirmed_adsb_stall(candidate, *, service_state, service_action, observe, verify,
+                                 read_window, claim, log, allowed=lambda:True):
+    """One optional soft restart using the existing manager lock and authority.
+
+    Only the existing confirmed anomaly may request this action. Recheck the
+    live decoder and receiver ownership; do not infer a stall from aircraft
+    counts, start idle services, change bindings, or perform a USB reset.
+    """
+    from core.device_manager import get_conflicting_services
+    service="readsb.service"
+    if not candidate or not allowed() or crash_recovery_exhausted(service):
+        return False
+    device=get_assigned_device("adsb")
+    if not device or not hardware_ready(device["registry_id"]):
+        return False
+    canonical=device["registry_id"]
+    if service_action_block("adsb","restart") is not None:
+        return False
+    before=service_state(service)
+    started=before.get("started_epoch")
+    pid=before.get("main_pid")
+    if (not before.get("active") or before.get("sub_state")!="running" or not pid or not started
+            or before.get("active_age_seconds") is None or before["active_age_seconds"]<180
+            or candidate["window_start_epoch"]<started):
+        return False
+    conflicts=get_conflicting_services(canonical)
+    if service not in conflicts or any(not receiver_reliability.stopped(service_state(other))
+                                       for other in conflicts if other!=service):
+        return False
+    if not observe("adsb").get("runtime_verified"):
+        return False
+    window=read_window()
+    if (window.get("status")!="ok" or window.get("samples_processed")!=0 or window.get("messages")!=0
+            or window.get("start_epoch",0)<started or window.get("end_epoch",0)<candidate["window_end_epoch"]):
+        return False
+    latest=service_state(service)
+    assigned=get_assigned_device("adsb")
+    if (not allowed() or not latest.get("active") or latest.get("sub_state")!="running"
+            or latest.get("main_pid")!=pid or not assigned or assigned["registry_id"]!=canonical
+            or assigned.get("serial")!=device.get("serial")
+            or service_action_block("adsb","restart") is not None
+            or any(not receiver_reliability.stopped(service_state(other)) for other in conflicts if other!=service)):
+        return False
+    if not claim(candidate["id"]):
+        return False
+    if not allowed():
+        return False
+    prefix=f"RECEIVER AUTO RECOVERY: {device['number']} "
+    log(prefix+"readsb.service; attempt 1/1")
+    try:
+        result=service_action("restart",service)
+        if not _result_ok(result):
+            raise RuntimeError("restart command failed")
+        health=verify("adsb")
+        after=service_state(service)
+        if (health.get("healthy") and health.get("runtime_verified")
+                and (health.get("metrics") or {}).get("runtime_files_fresh")
+                and (health.get("metrics") or {}).get("samples_processed",0) is not None
+                and (health.get("metrics") or {}).get("samples_processed",0)>0
+                and after.get("active") and (after.get("started_epoch") or 0)>started+1):
+            log(prefix+"readsb.service running; runtime verified")
+            return True
+    except Exception:
+        pass
+    log(prefix+"FAILED; sample-flow restart not verified; manual attention required")
+    return False
+
+
+@service_control_serialized
 def recover_crashed_services(*, service_state, service_action, wait_for_service,
                              verify, observe, log, allowed=lambda: True, usb_reset=None):
     """Recover a requested, repeatedly crashing AIS/readsb unit using existing authority.

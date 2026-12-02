@@ -8,6 +8,10 @@ from core import local_ai_recovery as recovery, local_ai_memory as memory
 
 
 class RecoveryHistoryTests(unittest.TestCase):
+    def test_single_soft_restart_episode_log(self):
+        from core import local_ai_recovery
+        self.assertEqual(local_ai_recovery.classify("RECEIVER AUTO RECOVERY: RX02 readsb.service; attempt 1/1"),("RX02","readsb","attempt",1,""))
+
     def test_recovered_episode_survives_restart_and_is_not_double_counted(self):
         now = 1795887600
         with tempfile.TemporaryDirectory() as tmp:

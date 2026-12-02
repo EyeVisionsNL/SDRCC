@@ -428,7 +428,7 @@
     finally{epoch++; pending=false; render(); if(changed) await inspect(); else schedule();}
   }
   const anomalySettings=by("local-ai-anomaly-settings"), anomalyEnabled=by("local-ai-anomaly-enabled"), anomalyMqtt=by("local-ai-anomaly-mqtt"), anomalySave=by("local-ai-anomaly-save"), anomalyCount=by("local-ai-anomaly-count");
-  const anomalyAuto=by("local-ai-anomaly-auto");
+  const anomalyAuto=by("local-ai-anomaly-auto"), anomalyRecovery=by("local-ai-anomaly-recovery");
   let anomalyDirty=false;
   let anomalyActionMessage = "";
   let lastAnomalyRead = 0;
@@ -528,7 +528,7 @@
   }
   function renderAnomaly(data) {
     updateAssessmentNotice(data);
-    if(!anomalyDirty){anomalyEnabled.checked=data.enabled;anomalyMqtt.checked=data.mqtt;anomalyAuto.checked=!!data.auto_analysis;}
+    if(!anomalyDirty){anomalyEnabled.checked=data.enabled;anomalyMqtt.checked=data.mqtt;anomalyAuto.checked=!!data.auto_analysis;anomalyRecovery.checked=!!data.auto_recovery;}
     metric("Monitoring",data.status,data.status==="monitoring"?"ok":"unknown");
     metric("Open alerts",data.active.length,data.active.length?"attention":"ok");
     metric("Pending checks",Object.values(data.checks).filter(c=>c.state==="bad"&&c.consecutive<(c.confirm_required||3)).length);
@@ -564,6 +564,8 @@
     note("Raw sample flow is independent of aircraft count. Missing or repeated statistics windows do not confirm a warning or recovery.");
     activeAlerts(data);
     metric("Auto AI",data.auto_analysis?"Enabled":"Off");
+    metric("Auto ADS-B restart",data.auto_recovery?"Enabled":"Off");
+    if(data.recovery_last_utc)note("Last automatic sample-flow restart claimed (local): "+localHealthTime(data.recovery_last_utc)+" · See Receiver Recovery history for outcome.");
     if(data.incident_overflow)note("Automatic AI queue reached capacity; some alerts were not analyzed.");
     detailTable("Automatic AI incident assessments",["Alert opened (local)","Check","Status","Advisory assessment"],
       (data.incident_jobs||[]).map(job=>[localHealthTime(job.opened_utc),job.title,job.status,job.answer||"—"]));
@@ -591,11 +593,12 @@
   anomalyEnabled.addEventListener("change",()=>{anomalyDirty=true;});
   anomalyMqtt.addEventListener("change",()=>{anomalyDirty=true;});
   anomalyAuto.addEventListener("change",()=>{anomalyDirty=true;});
+  anomalyRecovery.addEventListener("change",()=>{anomalyDirty=true;});
   anomalySave.addEventListener("click",async()=>{
     if(pending||view!=="anomaly_detection"||!snapshot?.enabled||!snapshot?.installed)return;
     epoch++;pending=true;render();
     try{
-      const data=await api("anomaly-settings",{enabled:anomalyEnabled.checked,mqtt:anomalyMqtt.checked,auto_analysis:anomalyAuto.checked});
+      const data=await api("anomaly-settings",{enabled:anomalyEnabled.checked,mqtt:anomalyMqtt.checked,auto_analysis:anomalyAuto.checked,auto_recovery:anomalyRecovery.checked});
       anomalyDirty=false;assessmentSnapshot=null;inspectAnswer.textContent="";renderObservation(data.evidence);
       await updateAnomalyBadge();
     }catch(err){inspectStatus.textContent=err.message;}
@@ -979,7 +982,7 @@
     feedCategory.disabled=busy || !s?.enabled || !s?.installed;
     renderMemoryControls(busy || !s?.enabled || !s?.installed);
     renderRFControls(busy || !s?.enabled || !s?.installed);
-    anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed;
+    anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalyRecovery.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed;
     for(const button of inspectData.querySelectorAll("[data-anomaly-action]")) {
       if(!button.dataset.originalDisabled)button.dataset.originalDisabled=String(button.disabled);
       button.disabled=busy || !s?.enabled || !s?.installed || button.dataset.originalDisabled==="true";
