@@ -83,6 +83,59 @@ class DailyBriefingTests(unittest.TestCase):
                 self.assertTrue((directory/"unrelated.json").exists())
                 self.assertEqual(briefing.snapshot(root,"2026-11-27")["status"],"unavailable")
 
+    def test_weekly_archive_and_rolling_reuse_sources(self):
+        now=datetime(2026,11,30,0,5,tzinfo=timezone.utc).timestamp()
+        end=now-300
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with patch.object(briefing.maritime.features,"feature_enabled",return_value=True):
+                self.assertFalse(briefing.archive_week_once(root,lambda:True,now=now-1))
+                self.assertFalse(briefing.archive_week_once(root,lambda:False,now=now))
+                self.assertTrue(briefing.archive_once(root,lambda:True,now=now))
+                self.assertTrue(briefing.archive_week_once(root,lambda:True,now=now))
+                self.assertFalse(briefing.archive_week_once(root,lambda:True,now=now+86400))
+                data=briefing.snapshot(root,"week-2026-11-23",now=now)
+                self.assertEqual(data["period"],"7d")
+                self.assertEqual(data["window_start_utc"],briefing.reception.utc(end-7*86400))
+                self.assertEqual(data["window_end_utc"],briefing.reception.utc(end))
+                self.assertEqual(data["reception"]["expected_samples"],10080)
+                self.assertEqual(data["available_dates"],["2026-11-29"])
+                self.assertEqual(data["available_weeks"],["week-2026-11-23"])
+                self.assertIsNone(data["recovery"]["counts"])
+                self.assertIsNone(data["weekly_alerts"]["opened"])
+                rolling=briefing.snapshot(root,"rolling_week",now=now)
+                self.assertEqual(len(rolling["weekly_alerts"]["intervals"]),8)
+                self.assertEqual(rolling["mode"],"rolling")
+                with patch.object(briefing,"WEEKLY_KEEP",1):
+                    self.assertTrue(briefing.archive_week_once(root,lambda:True,now=now+7*86400))
+                    self.assertEqual(briefing.archive_weeks(root),["week-2026-11-30"])
+                    self.assertEqual(briefing.archive_days(root),["2026-11-29"])
+            for bad in ("week-2026-11-24","week-../bad",[],{},None,True):
+                with self.assertRaises(ValueError):
+                    briefing.validate_selection(bad)
+
+    def test_weekly_alert_intervals_prefer_daily_archive_without_double_count(self):
+        end=datetime(2026,11,30,tzinfo=timezone.utc).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            directory=root/briefing.DIRECTORY;directory.mkdir(parents=True)
+            day=end-86400
+            archive={"kind":"daily_briefing","date":"2026-11-29","mode":"archive",
+                     "window_start_utc":briefing.reception.utc(day),"window_end_utc":briefing.reception.utc(end),
+                     "alerts":{"opened":5,"cleared":4}}
+            (directory/"2026-11-29.json").write_text(json.dumps(archive))
+            state=anomaly.defaults()
+            state["history"]=[{"id":"1","rule":"ram","title":"RAM","transition":"opened","timestamp":briefing.reception.utc(end-10),"detail":"1 GiB"},
+                              {"id":"2","rule":"ram","title":"RAM","transition":"opened","timestamp":briefing.reception.utc(day),"detail":"1 GiB"}]
+            anomaly.save(root,state)
+            data=briefing.build(root,end,period="7d")
+            self.assertEqual(data["alerts"]["opened"],2)
+            self.assertEqual(data["weekly_alerts"]["opened"],6)
+            self.assertEqual(data["weekly_alerts"]["cleared"],4)
+            self.assertEqual(data["weekly_alerts"]["daily_archive_intervals"],1)
+            self.assertEqual(data["weekly_alerts"]["intervals"][-1]["source"],"daily_archive")
+            self.assertEqual(len(data["weekly_alerts"]["intervals"]),7)
+
     def test_date_validation_and_disable_during_build(self):
         for value in ("../other","2026-02-30","2026-1-1",None,True):
             with self.assertRaises(ValueError):
