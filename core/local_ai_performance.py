@@ -61,3 +61,23 @@ def snapshot(root, *, now=None):
             "status":"ok" if any(m["change_pct"] is not None for s in services.values() for m in s["metrics"].values()) else "insufficient",
             "services":services,"coverage":reception.directional_comparison(root,now=end),
             "scope":"Last 24h versus preceding 7 days, non-overlapping. Means of valid active samples; range is sampled maximum in NM. Changes >=10% are descriptive, not fault detection. Traffic, receiver scheduling, propagation and RF configuration can differ. Minimum 50% nominal window coverage and 60 valid samples plus 50% of active samples per metric. No comparison to a zero baseline."}
+
+
+def model_evidence(data):
+    """Keep directional evidence compact for the existing 4096-token model."""
+    coverage=data.get("coverage")
+    if not coverage:
+        return data
+    compact={k:v for k,v in coverage.items() if k!="services"}
+    compact["columns"]=["sector","target_mean_24h","target_mean_prior_7d","target_change_pct",
+                        "range_mean_24h_nm","range_mean_prior_7d_nm","range_change_pct",
+                        "range_minutes_24h","range_minutes_prior_7d"]
+    compact["services"]={}
+    for service,item in coverage.get("services",{}).items():
+        compact["services"][service]={k:v for k,v in item.items() if k!="sectors"}
+        compact["services"][service]["rows"]=[
+            [row.get(k) for k in ("direction","current_targets","prior_targets","target_change_pct",
+                                 "current_range_nm","prior_range_nm","range_change_pct",
+                                 "current_range_minutes","prior_range_minutes")]
+            for row in item["sectors"]]
+    return dict(data,coverage=compact)

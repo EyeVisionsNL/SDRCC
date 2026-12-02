@@ -129,6 +129,10 @@ class ReceptionEvidence(unittest.TestCase):
         self.assertEqual(a["prior_minutes"],10080)
         self.assertEqual(a["sectors"][0]["range_change_pct"],50)
         self.assertEqual(a["sectors"][0]["target_change_pct"],0)
+        from core import local_ai_performance
+        compact=local_ai_performance.model_evidence({"coverage":data})
+        self.assertEqual(compact["coverage"]["services"]["ais"]["rows"][0],["N",4,4,0,60,40,50,1440,10080])
+        self.assertNotIn("sectors",compact["coverage"]["services"]["ais"])
         self.assertIsNone(a["sectors"][1]["range_change_pct"])
         self.assertIsNone(data["services"]["adsb"]["sectors"][0]["target_change_pct"])
         self.assertEqual(reception.directional_comparison(self.root,now=self.now,home=(52.0,4.3))["status"],"insufficient")
@@ -136,6 +140,22 @@ class ReceptionEvidence(unittest.TestCase):
         with sqlite3.connect(self.path) as db:
             db.execute("UPDATE samples SET ais_on=0 WHERE ts>? AND ts<=?",(self.now-86400,self.now))
         self.assertIsNone(reception.directional_comparison(self.root,now=self.now,home=home)["services"]["ais"]["sectors"][0]["range_change_pct"])
+
+    def test_collector_writes_aggregates_into_existing_schema(self):
+        from core import reception_analytics as collector
+        home=(51.9,4.3)
+        rows=[{"mmsi":str(123456780+i),"validated":1,"last_signal":5,"lat":52+i*.1,"lon":4.3} for i in range(3)]
+        aircraft={"now":self.now,"aircraft":[{"hex":f"{i:06x}","lat":52+i*.1,"lon":4.3,"seen":1,"seen_pos":1,"alt_baro":10000} for i in range(1,4)]}
+        with patch.object(collector,"DB",self.path),patch.object(collector.config,"get_home_position",return_value={"configured":True,"latitude":home[0],"longitude":home[1]}),patch.object(collector.receiver_monitor,"_read_ais_ships",return_value=(rows,None)),patch.object(collector.receiver_monitor,"get_ais_metrics",return_value={"available":True,"targets":3,"messages_per_second":10}),patch.object(collector.receiver_monitor,"_read_json_file",side_effect=[(aircraft,"aircraft"),({}, "stats")]),patch.object(collector.receiver_monitor,"_runtime_file_observation",return_value={"fresh":True}),patch.object(collector.time,"time",return_value=self.now):
+            collector.sample_once(True,True,mission_on=False,marine_on=False,airband_on=False,radio_receiver_on=False)
+        with sqlite3.connect(self.path) as db:
+            origin,ais,adsb,count=db.execute("SELECT coverage_origin,ais_coverage,adsb_coverage,ais_fresh FROM samples").fetchone()
+        self.assertEqual(origin,reception.coverage_origin(home))
+        self.assertEqual(count,3)
+        self.assertEqual(json.loads(ais)[0][0],3)
+        self.assertEqual(json.loads(adsb)[0][0],3)
+        self.assertNotIn("123456780",ais)
+        self.assertNotIn("000001",adsb)
 
     def test_period_selection_is_allowlisted(self):
         for question, expected in [
