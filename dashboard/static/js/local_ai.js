@@ -14,6 +14,28 @@
   const chatAviationRadius=by("local-ai-chat-aviation-radius"), chatAviationField=by("local-ai-chat-aviation-field");
   const chatMaritimeRadius=by("local-ai-chat-maritime-radius"), chatMaritimeField=by("local-ai-chat-maritime-field");
   const evidenceText = by("local-ai-evidence-text");
+  const newChat=by("local-ai-new-chat"), conversationStatus=by("local-ai-conversation-status");
+  const conversationPanel=by("local-ai-conversation"), conversationText=by("local-ai-conversation-text");
+  let conversation=[];
+  function appendConversation(history,q,a){
+    // Use code points, not UTF-16 halves; byte cap is enforced on the server.
+    const short=(value,n)=>Array.from(String(value||"").trim()).slice(0,n).join("");
+    const turn={question:short(q,240),answer:short(a,420)};
+    return turn.question && turn.answer ? [...history,turn].slice(-3):history;
+  }
+  function renderConversation(){
+    conversationStatus.textContent=conversation.length?"Conversation: "+conversation.length+" recent":"Conversation: new";
+    conversationPanel.hidden=!conversation.length;
+    conversationText.replaceChildren();
+    for(const turn of conversation){
+      const section=document.createElement("section"),q=document.createElement("strong"),a=document.createElement("p");
+      q.textContent=turn.question;a.textContent=turn.answer;section.append(q,a);conversationText.append(section);
+    }
+  }
+  function clearConversation(){
+    conversation=[];conversationPanel.open=false;renderConversation();
+    question.value="";answer.textContent="";showEvidence(null);
+  }
   // Small Markdown subset; model output is never interpreted as HTML or URLs.
   function renderAIAnswer(target, value, meta = {}) {
     target.textContent = "";
@@ -1024,6 +1046,8 @@
     toggle.disabled = busy || !s?.installed;
     remove.disabled = busy || !s || (!s.installed && !s.has_assets);
     question.disabled = send.disabled = period.disabled = busy || !s?.enabled || !s?.installed;
+    newChat.disabled=pending;
+    if(s && (!s.enabled || !s.installed) && conversation.length)clearConversation();
     vesselField.hidden = period.value !== "vessel";
     vesselQuery.disabled = question.disabled || vesselField.hidden;
     vesselPeriodField.hidden=vesselField.hidden;
@@ -1117,6 +1141,7 @@
     if (confirm("Remove the local AI model and engine? Receiver configuration is not affected.")) act("remove");
   });
   period.addEventListener("change", render);
+  newChat.addEventListener("click",()=>{if(!pending)clearConversation();});
   send.addEventListener("click", async () => {
     const vesselMode = period.value === "vessel";
     const lookup = vesselQuery.value.trim();
@@ -1133,8 +1158,11 @@
     }
     epoch++; pending = true; chatting = true; answer.textContent = ""; showEvidence(null); render(); schedule();
     try {
-      const data = await api("chat", {question: q, reception_period: period.value, ...(vesselMode ? {vessel_query: lookup,vessel_period:vesselPeriod.value} : {}), ...(period.value==="live_adsb"?{aviation_radius_km:Number(chatAviationRadius.value)}:{}), ...(period.value==="live_ais"?{maritime_radius_km:Number(chatMaritimeRadius.value)}:{})});
+      const data = await api("chat", {question: q, conversation, reception_period: period.value, ...(vesselMode ? {vessel_query: lookup,vessel_period:vesselPeriod.value} : {}), ...(period.value==="live_adsb"?{aviation_radius_km:Number(chatAviationRadius.value)}:{}), ...(period.value==="live_ais"?{maritime_radius_km:Number(chatMaritimeRadius.value)}:{})});
       renderAIAnswer(answer, data.answer, data);
+      conversation=appendConversation(conversation,q,data.answer);
+      renderConversation();
+      question.value="";
       answer.scrollTop = 0;
       showEvidence(data.evidence || (data.source ? {kind:"application_knowledge", entries:[data.source + " · direct answer (no model inference)"]} : null));
     }

@@ -1789,15 +1789,20 @@
                         </select>
                     </label>
                     <button type="button" class="control-button ai-primary" data-local-ai-control id="local-ai-send" disabled>Ask AI</button>
-                    <span class="ai-subtitle ai-scope">Auto live: 25 km. History: station-wide samples, not unique targets.</span>
+                    <span class="ai-subtitle ai-scope" title="Auto live: 25 km. Historical counts are station-wide simultaneous samples, not unique targets."> <span id="local-ai-conversation-status">Conversation: new</span> · tab only</span>
                 </div>
                 <div class="ai-answer-panel">
                     <div class="ai-answer-heading">
                         <h4>AI Answer</h4>
+                        <button type="button" class="control-button ai-secondary ai-new-chat" data-local-ai-control id="local-ai-new-chat" disabled>New Chat</button>
                         <p id="local-ai-chat-progress" role="status" aria-live="polite"></p>
                     </div>
                     <div id="local-ai-answer" role="status" aria-live="polite" tabindex="0"></div>
                 </div>
+                <details id="local-ai-conversation" hidden>
+                    <summary>Recent conversation · unverified previous answers</summary>
+                    <div id="local-ai-conversation-text"></div>
+                </details>
                 <details id="local-ai-evidence" hidden>
                     <summary>Reception Analytics · verified source data</summary>
                     <div id="local-ai-evidence-text" aria-live="polite"></div>
