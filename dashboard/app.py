@@ -5340,30 +5340,6 @@ def recover_confirmed_ais_input_flow():
         read_window=read_window,claim=lambda ident:monitor.claim_recovery(ident,plugin="ais"),log=write_log,allowed=allowed)
 
 
-def repair_ais_config_read_access():
-    """Recover only missing read access, using the existing narrow root adapter."""
-    from core.receiver_authority import AIS_CONFIG
-    try:
-        with AIS_CONFIG.open("rb"):
-            pass
-        return None
-    except FileNotFoundError:
-        return None
-    except PermissionError:
-        result = run_command(["sudo", "-n", str(AIS_AUTOSTART_HELPER),
-                              "--repair-config-access"], timeout=25)
-        if result.returncode:
-            return "AIS config access repair unavailable; check ACL package and installer: " + (result.stderr or result.stdout or "").strip()[:300]
-        try:
-            with AIS_CONFIG.open("rb"):
-                pass
-        except FileNotFoundError:
-            return None
-        except PermissionError:
-            return "AIS config access repair did not restore read access"
-        return "AIS configuration read access restored"
-
-
 def receiver_hardware_worker():
     next_access_check = 0.0
     last_access_message = None
@@ -5372,7 +5348,7 @@ def receiver_hardware_worker():
             if time.monotonic() >= next_access_check and not UPDATE_SERVICE_STATE_FILE.exists():
                 next_access_check = time.monotonic() + 60
                 try:
-                    message = repair_ais_config_read_access()
+                    message = receiver_manager.repair_ais_config_read_access(run_command, AIS_AUTOSTART_HELPER)
                 except (OSError, subprocess.SubprocessError) as error:
                     message = "AIS config access repair unavailable: " + str(error)[:300]
                 if message and message != last_access_message:
