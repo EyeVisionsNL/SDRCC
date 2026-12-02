@@ -121,6 +121,26 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(state.snapshot()["percent"], 100)
         self.assertIn("nothing was changed", state.snapshot()["stage"])
 
+    def test_preview_without_decoders_finishes_without_wizard(self):
+        state=gui.InstallState(preview=True)
+        choices={"ais":False,"adsb":False,"satellite":False,"traffic_voice":False,"radio_receiver":True,"local_ai":False}
+        with patch.object(gui.subprocess,"Popen",side_effect=AssertionError("must not execute")),patch.object(gui.time,"sleep",return_value=None):
+            state._simulate(choices)
+        result=state.snapshot()
+        self.assertTrue(result["finished"])
+        self.assertFalse(result["awaiting_ais"])
+        self.assertFalse(result["ais_stage"])
+        self.assertEqual(result["percent"],100)
+
+    def test_decoder_flags_reach_bash(self):
+        state=gui.InstallState()
+        with patch.object(gui.subprocess,"Popen",return_value=FakeProcess("Installation completed\n")) as popen:
+            state._run({"ais":True,"adsb":False,"satellite":False,"traffic_voice":True,"radio_receiver":True,"local_ai":False})
+        env=popen.call_args.kwargs["env"]
+        self.assertEqual(env["SDRCC_FEATURE_AIS"],"1")
+        self.assertEqual(env["SDRCC_FEATURE_ADSB"],"0")
+        self.assertEqual(env["SDRCC_FEATURE_LOCAL_AI"],"0")
+
     def test_preview_defer_does_not_write_to_subprocess(self):
         state = gui.InstallState(preview=True)
         state.awaiting_ais = True

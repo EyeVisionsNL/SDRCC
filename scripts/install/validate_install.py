@@ -12,7 +12,7 @@ def service_exists(name):
 
 def main():
     ap=argparse.ArgumentParser(); ap.add_argument('--json',action='store_true'); args=ap.parse_args()
-    features = {'satellite': True, 'traffic_voice': True, 'radio_receiver': True}
+    features = {'ais': True, 'adsb': True, 'satellite': True, 'traffic_voice': True, 'radio_receiver': True}
     feature_path = ROOT/'config/features.yaml'
     if feature_path.exists():
       try:
@@ -28,14 +28,14 @@ def main():
       'station_yaml': (ROOT/'config/station.yaml').exists(),
       'receivers_yaml': (ROOT/'config/receivers.yaml').exists(),
       'sdrcc_service': service_exists('sdrcc.service'),
-      'readsb_service': service_exists('readsb.service'),
-      'ais_service': service_exists('ais-catcher.service'),
+      'readsb_service': not features['adsb'] or service_exists('readsb.service'),
+      'ais_service': not features['ais'] or service_exists('ais-catcher.service'),
       'traffic_voice_service': (not features['traffic_voice']) or service_exists('sdrcc-traffic-voice.service'),
       'receiver_helper': Path('/usr/local/sbin/sdrcc-apply-receiver-roles').exists(),
       'update_helper': Path('/usr/local/sbin/sdrcc-update').exists(),
       'satdump': (not features['satellite']) or shutil.which('satdump') is not None,
-      'readsb': shutil.which('readsb') is not None,
-      'ais_catcher': shutil.which('AIS-catcher') is not None,
+      'readsb': not features['adsb'] or shutil.which('readsb') is not None,
+      'ais_catcher': not features['ais'] or shutil.which('AIS-catcher') is not None,
       'airband': (not features['traffic_voice']) or Path('/opt/sdrcc/traffic_voice/bin/rtl_airband').exists(),
     }
     try:
