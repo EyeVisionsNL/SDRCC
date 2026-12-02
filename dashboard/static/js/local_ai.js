@@ -644,7 +644,8 @@
   });
   function renderBriefing(data) {
     const selection=briefingDate.value;
-    briefingDate.replaceChildren(new Option("Last 24 hours","rolling"));
+    briefingDate.replaceChildren(new Option("Last 24 hours","rolling"),new Option("Last 7 days · Weekly Report","rolling_week"));
+    for(const week of data.available_weeks||[])briefingDate.append(new Option("Week of "+week.slice(5)+" (UTC archive)",week));
     for(const day of data.available_dates||[]) briefingDate.append(new Option(day+" (UTC archive)",day));
     if(selection!=="rolling" && !Array.from(briefingDate.options).some(o=>o.value===selection)) briefingDate.append(new Option(selection+" (unavailable)",selection));
     briefingDate.value=selection;
@@ -655,8 +656,9 @@
     metric("ATIS decoded",a.decoded);
     metric("Stored missions",m?.missions);
     metric("Images",m?.images);
-    metric("Visible alert openings",alerts.opened,alerts.opened>0?"attention":"unknown");
-    note((data.mode==="archive"?"Archived UTC day "+data.date:"Rolling 24 hours")+" · "+data.window_start_utc+" → "+data.window_end_utc);
+    const weekly=data.period==="7d", totals=data.weekly_alerts||alerts;
+    metric("Visible alert openings",totals.opened,totals.opened>0?"attention":"unknown");
+    note((data.mode==="archive"?(weekly?"Archived UTC week starting "+data.date.slice(5):"Archived UTC day "+data.date):(weekly?"Rolling 7 days · Weekly Report":"Rolling 24 hours"))+" · "+data.window_start_utc+" → "+data.window_end_utc);
     detailTable("Reception overview",["Metric","AIS","ADS-B"],[
       ["Mean targets",rx.ais?.targets?.mean,rx.adsb?.targets?.mean],
       ["Peak targets",rx.ais?.targets?.peak,rx.adsb?.targets?.peak],
@@ -673,6 +675,18 @@
       ["Best peak SNR",numberUnit(m?.peak_snr_best_db,"dB")],["Images / measured missions",m?display(m.images)+" / "+m.image_samples:null],
       ["ATIS source",a.status],["Candidates",a.candidates],["Decoded",a.decoded],["AIS matched",a.ais_matched],["Photos",a.photo_found]
     ]);
+    if(data.weekly_alerts){
+      const w=data.weekly_alerts;
+      detailTable("Weekly alert observations · UTC",["From","To","Opened","Cleared","Source"],
+        w.intervals.map(d=>[d.start_utc,d.end_utc,d.opened,d.cleared,d.source.replaceAll("_"," ")]));
+      note("Visible weekly openings: "+display(w.opened)+" · clears: "+display(w.cleared)+" · Daily archive intervals: "+w.daily_archive_intervals+" · "+w.scope);
+    }
+    if(data.recovery){
+      const r=data.recovery,c=r.counts||{};
+      detailTable("Receiver recovery · retained episodes",["Automatic","Verified","Failed / attention","Unconfirmed","Manual","Source"],
+        [[c.automatic,c.verified,c.failed,c.unconfirmed,c.manual,r.status]]);
+      note(r.scope+(r.bounded?" Import was bounded.":""));
+    }
     detailTable("Retained technical alert transitions",["Rule","Opened","Cleared"],Object.entries(alerts.rules||{}).map(([k,v])=>[k.replaceAll("_"," "),v.opened,v.cleared]));
     note("Visible openings: "+display(alerts.opened)+" · clears: "+display(alerts.cleared)+" · "+alerts.scope);
     note(data.scope);

@@ -487,6 +487,11 @@ class LocalAI(unittest.TestCase):
             self.assertEqual(result.get_json()["answer"],"briefing")
             infer.assert_called_once_with("summarize",evidence=evidence)
             self.assertEqual(self.client.post("/api/local-ai/inspect",json={"kind":"daily_briefing","briefing_date":"../invalid"}).status_code,400)
+            for selection in ("rolling_week","week-2026-11-23"):
+                response=self.client.post("/api/local-ai/inspect",json={"kind":"daily_briefing","briefing_date":selection})
+                self.assertEqual(response.status_code,200)
+                read.assert_called_with(ai.ROOT,selection)
+            self.assertEqual(self.client.post("/api/local-ai/inspect",json={"kind":"daily_briefing","briefing_date":"week-2026-11-24"}).status_code,400)
         self.assertFalse(ai.LOCK.locked())
 
     def test_mission_advisor_api(self):
