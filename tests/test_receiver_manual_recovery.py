@@ -4,8 +4,88 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from types import SimpleNamespace
+import os
+import sys
+import subprocess
 
 from core import receiver_manager
+
+
+class AISConfigAccessTests(unittest.TestCase):
+    def test_scoped_acl_and_unsafe_paths(self):
+        from scripts import sdrcc_disable_ais_autostart as helper
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)/"ais"
+            directory.mkdir()
+            config=directory/"aiscatcher.json"
+            config.write_text('{"password":"preserved"}')
+            calls=[]
+            def run(args, **kw):
+                fd=kw["pass_fds"][0]
+                self.assertEqual(args[-1], f"/proc/self/fd/{fd}")
+                calls.append((args[2], Path(os.readlink(args[-1]))))
+                self.assertTrue(kw["check"])
+            helper.grant_config_access(1234,config=config,owners={os.getuid()},run=run)
+            self.assertEqual(calls,[("u:1234:--x",directory),("u:1234:r--",config)])
+            self.assertEqual(config.read_text(),'{"password":"preserved"}')
+            self.assertRaises(ValueError,helper.grant_config_access,0,config=config,owners={os.getuid()},run=run)
+            calls.clear()
+            config.unlink()
+            target=Path(tmp)/"outside"
+            target.write_text("unchanged")
+            config.symlink_to(target)
+            with self.assertRaises(OSError):
+                helper.grant_config_access(1234,config=config,owners={os.getuid()},run=run)
+            config.unlink()
+            os.link(target,config)
+            with self.assertRaises(ValueError):
+                helper.grant_config_access(1234,config=config,owners={os.getuid()},run=run)
+            self.assertEqual(calls,[])
+            self.assertEqual(target.read_text(),"unchanged")
+
+    def test_access_mode_uses_only_service_account(self):
+        from scripts import sdrcc_disable_ais_autostart as helper
+        with patch.object(helper.os,"geteuid",return_value=0),patch.object(helper,"_run",return_value=subprocess.CompletedProcess([],0,"stationuser\n","")) as run,patch.object(helper.pwd,"getpwnam",return_value=SimpleNamespace(pw_uid=1234)) as account,patch.object(helper,"grant_config_access") as grant:
+            self.assertTrue(helper.repair_config_access()["ok"])
+            account.assert_called_once_with("stationuser")
+            grant.assert_called_once_with(1234)
+            self.assertEqual(run.call_args.args[0],["/usr/bin/systemctl","show","sdrcc.service","--property=User","--value"])
+            with patch.object(sys,"argv",["helper","--repair-config-access","other"]),patch.object(helper,"disable_ais_autostart") as disable:
+                self.assertEqual(helper.main(),1)
+                disable.assert_not_called()
+            self.assertEqual(grant.call_count,1)
+
+    def test_stable_installer_and_existing_helper_deployment(self):
+        root=Path(__file__).resolve().parents[1]
+        provision=(root/"scripts/install/provision_external.sh").read_text()
+        self.assertIn('AIS_TAG="v0.71"',provision)
+        self.assertIn('AIS-catcher/v0.71/scripts/aiscatcher-install',provision)
+        self.assertIn('sudo bash "$WORK/aiscatcher-install" --branch "$AIS_TAG"',provision)
+        self.assertNotIn('sudo bash "$WORK/aiscatcher-install" -p',provision)
+        self.assertIn('KEEP existing AIS-catcher',provision)
+        install=(root/"install.sh").read_text()
+        self.assertIn("librtlsdr-dev acl",install)
+        self.assertIn("sdrcc-disable-ais-autostart --repair-config-access",install)
+        update=(root/"scripts/sdrcc_update.py").read_text()
+        self.assertIn('"scripts/sdrcc_disable_ais_autostart.py": "/usr/local/sbin/sdrcc-disable-ais-autostart"',update)
+
+    def test_dashboard_only_repairs_on_permission_error(self):
+        from dashboard import app as dashboard
+        from core import receiver_authority
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"aiscatcher.json"
+            with patch.object(receiver_authority,"AIS_CONFIG",path),patch.object(dashboard,"run_command") as run:
+                self.assertIsNone(dashboard.repair_ais_config_read_access())
+                path.write_text("{}")
+                self.assertIsNone(dashboard.repair_ais_config_read_access())
+                run.assert_not_called()
+            from unittest.mock import MagicMock
+            path=MagicMock()
+            path.open.side_effect=[PermissionError(),MagicMock()]
+            with patch.object(receiver_authority,"AIS_CONFIG",path),patch.object(dashboard,"run_command",return_value=subprocess.CompletedProcess([],0,"","")) as run:
+                self.assertEqual(dashboard.repair_ais_config_read_access(),"AIS configuration read access restored")
+                self.assertEqual(run.call_args.args[0],["sudo","-n",str(dashboard.AIS_AUTOSTART_HELPER),"--repair-config-access"])
 
 
 class ReceiverManualRecoveryTests(unittest.TestCase):

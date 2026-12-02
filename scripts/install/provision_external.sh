@@ -15,8 +15,8 @@ SATDUMP_COMMIT="7aef0fe"
 SATDUMP_UBUNTU_2404_AMD64_URL="https://github.com/SatDump/SatDump/releases/download/1.2.2/satdump_1.2.2_ubuntu_24.04_amd64.deb"
 READSB_REPO="https://github.com/wiedehopf/readsb.git"
 READSB_COMMIT="dadfa3307a1951b7ef687cfe3fd66cdb708a4f6f"
-AIS_INSTALLER="https://raw.githubusercontent.com/jvde-github/AIS-catcher/v0.70/scripts/aiscatcher-install"
-AIS_TAG="v0.70"
+AIS_INSTALLER="https://raw.githubusercontent.com/jvde-github/AIS-catcher/v0.71/scripts/aiscatcher-install"
+AIS_TAG="v0.71"
 AIS_CONTROL_INSTALLER="https://raw.githubusercontent.com/jvde-github/AIS-catcher-control/main/install_ais_catcher_control.sh"
 AIS_CONTROL_TAG="v0.1"
 AIRBAND_REPO="https://github.com/rtl-airband/RTLSDR-Airband.git"
@@ -245,7 +245,13 @@ say "AIS-catcher $AIS_TAG"
 if ! command -v AIS-catcher >/dev/null 2>&1; then
   curl -fL --retry 3 "$AIS_INSTALLER" -o "$WORK/aiscatcher-install"
   grep -q 'aiscatcher' "$WORK/aiscatcher-install" || { echo "FAIL: unexpected AIS-catcher installer content"; exit 3; }
-  sudo bash "$WORK/aiscatcher-install" -p
+  # Upstream --package always downloads Edge, even from a tagged installer.
+  # Build the stable release; the existing SDRCC wizard owns managed setup.
+  sudo bash "$WORK/aiscatcher-install" --branch "$AIS_TAG"
+  ais_version="$(AIS-catcher -h 2>&1 || true)"
+  [[ "$ais_version" =~ v0\.71(-0-g[0-9a-f]+)?([[:space:]]|$) ]] || {
+    echo "FAIL: AIS-catcher did not report the pinned stable v0.71 release"; exit 3;
+  }
   receipt_set ais_catcher_installed 1
 else
   receipt_default ais_catcher_installed 0

@@ -79,6 +79,13 @@ install_ais_map_bridge(){
     return 1
   fi
 }
+repair_ais_config_access(){
+  # Do not expose the full decoder directory or make credentials world-readable.
+  # The root-owned adapter derives the account from the installed systemd unit.
+  if ! sudo /usr/local/sbin/sdrcc-disable-ais-autostart --repair-config-access; then
+    echo "WARNING: AIS config read access could not be restored; check ACL package and permissions."
+  fi
+}
 run_ais_wizard(){
   # Pass only desktop display hints across sudo; launch the local browser as
   # the normal login user from setup_ais.py. Headless mode prints the URL.
@@ -86,6 +93,7 @@ run_ais_wizard(){
     SDRCC_SETUP_WAYLAND="${WAYLAND_DISPLAY:-}" \
     SDRCC_SETUP_XAUTHORITY="${XAUTHORITY:-}" \
     "$PYTHON" "$PROJECT_ROOT/scripts/install/setup_ais.py" "$@"
+  repair_ais_config_access
 }
 receipt_set(){ printf '%s=%s\n' "$1" "$2" | sudo tee -a "$INSTALL_RECEIPT" >/dev/null; }
 receipt_value(){
@@ -107,6 +115,9 @@ if ((AIS_SETUP_ONLY)); then
   ((CHECK_ONLY == 0 && NON_INTERACTIVE == 0)) || { echo "FAIL: --ais-setup requires interactive setup, without --check."; exit 2; }
   [[ -x "$PYTHON" && -f "$PROJECT_ROOT/VERSION" ]] || { echo "FAIL: install SDRCC before resuming AIS setup."; exit 2; }
   need_sudo
+  if ! command -v setfacl >/dev/null 2>&1; then
+    sudo apt-get install -y acl
+  fi
   show_rtlsdr_choices
   run_ais_wizard
   install_ais_map_bridge || true
@@ -189,7 +200,7 @@ id -nG "$INSTALL_USER" | tr ' ' '\n' | grep -Fxq dialout && receipt_default grou
 sudo apt-get update
 sudo apt-get install -y \
   python3 python3-venv python3-pip git curl ca-certificates rsync \
-  build-essential cmake pkg-config rtl-sdr librtlsdr-dev
+  build-essential cmake pkg-config rtl-sdr librtlsdr-dev acl
 
 if ((NON_INTERACTIVE || GUI_CHOICES)); then
   say "Optional SDRCC features"
