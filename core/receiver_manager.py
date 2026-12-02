@@ -1254,8 +1254,10 @@ def bind_hardware(*, privileged_apply, service_state, mapping=None):
         assignments = config.get_receiver_assignments()
         ids = {role: resolve_id(assignments.get(role)) for role in ('ais', 'adsb')}
         serials = {role: candidate.get(key, '') for role, key in ids.items()}
-        if all(serials.values()):
-            result = privileged_apply(serials['ais'], serials['adsb'])
+        from core.features import feature_enabled
+        selected_roles=[role for role in ('ais','adsb') if feature_enabled(role)]
+        if selected_roles and all(serials[role] for role in selected_roles):
+            result = privileged_apply(*(serials[role] if role in selected_roles else '' for role in ('ais','adsb')))
             if not result.get('ok'):
                 _binding_message = 'ACTION_REQUIRED: ' + str(result.get('message', 'External service configuration failed'))
                 raise RuntimeError(_binding_message)
