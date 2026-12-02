@@ -25,7 +25,7 @@ MAX_AGE = 300
 MARITIME_WORDS = re.compile(r"\b(?:ais|ships?|vessels?|schepen|schip|scheepvaart|vaartuig\w*|sleepboten|sleepboot|tugs?|tankers?|cargo|containerschepen|binnenvaart|ferries|veerboten|maritime|maritiem\w*)\b", re.I)
 LIVE_WORDS = re.compile(r"\b(?:nu|momenteel|actueel|actuele|live|current(?:ly)?|now|at present|op dit moment|op dit ogenblik|welke|which|actief|active)\b", re.I)
 HISTORY_WORDS = re.compile(r"\b(?:gisteren|eergisteren|yesterday|histor\w*|afgelopen|laatste|vorige|last|past|previous|since|sinds|vandaag|today|week|maand|month|dagen|days|uren|hours|24h|7d|30d|vergelijk\w*|compare)\b", re.I)
-AVIATION_WORDS = re.compile(r"\b(?:ads[- ]?b|vliegtuig\w*|vliegtuigen|aircraft|airplanes?)\b", re.I)
+AVIATION_WORDS = re.compile(r"\b(?:ads[- ]?b|vliegtuig\w*|vliegtuigen|aircraft|airplanes?|helikopter\w*|helicopter\w*)\b", re.I)
 PROFILE_WORDS = {
     "tug": r"\b(?:tugs?|sleepboot|sleepboten)\b",
     "tanker": r"\b(?:tankers?|olietanker\w*)\b",

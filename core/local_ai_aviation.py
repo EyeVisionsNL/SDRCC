@@ -6,7 +6,7 @@ import os
 import re
 import time
 
-from core import local_ai_reception as reception
+from core import local_ai_reception as reception, local_ai_maritime as maritime
 from core.local_ai_maritime import distance_km, finite, MARITIME_WORDS, HISTORY_WORDS, LIVE_WORDS
 
 AVIATION_QUERY=re.compile(r"\b(?:ads[- ]?b|vliegtuig\w*|luchtvaart|vluchten|aircraft|airplanes?|flights?|aviation|helicopter\w*|helikopter\w*)\b",re.I)
@@ -18,6 +18,120 @@ def is_live_question(question):
     return bool(AVIATION_QUERY.search(question) and (LIVE_WORDS.search(question) or CURRENT_QUERY.search(question))
                 and not MARITIME_WORDS.search(question) and not HISTORY_WORDS.search(question)
                 and not HELP_QUERY.search(question))
+
+
+# Bounded count grammar. Unsupported filters must not become exact counts.
+_COUNT_PREFIX = re.compile(r"^(?:(?:en|and)\s+)?(?P<language>hoeveel|how many)\s+(.+)$", re.I)
+_RADIUS_SUFFIX = re.compile(r"(?:^|\s+)(?:binnen|within)\s+\d+(?:[.,]\d+)?\s*(?:km|kilometers?|nm|zeemijl(?:en)?|nautical miles?)$", re.I)
+_NOW_SUFFIX = re.compile(r"\s+(?:nu|momenteel|now|currently)$", re.I)
+_ALL = r"(?:vliegtuigen|aircraft|airplanes)"
+_HELI = r"(?:helikopters|helicopters)"
+_MOTION_PATTERNS = {
+    "Climbing": r"(?:stijgen|zijn aan het stijgen|are climbing|climbing)",
+    "Descending": r"(?:dalen|zijn aan het dalen|are descending|descending)",
+    "Near level": r"(?:vliegen horizontaal|are flying level|are level)",
+    "ground": r"(?:staan op de grond|zijn op de grond|are on the ground|on the ground)",
+}
+_FOLLOW_PREFIX = re.compile(r"^(?:daarvan|ervan|daaronder|of those|of them|of these)(?:\s+|$)", re.I)
+
+
+def query_plan(question, conversation=(), default_radius=25):
+    """Count supported live selections; never reuse previous answer numbers."""
+    previous=None
+    questions=[turn["question"] for turn in conversation]+[question]
+    for index,q in enumerate(questions):
+        q=q.strip().rstrip("?.!").strip()
+        match=_COUNT_PREFIX.fullmatch(q)
+        if not match or HISTORY_WORDS.search(q) or HELP_QUERY.search(q):
+            previous=None
+            continue
+        nl=match.group("language").lower()=="hoeveel"
+        rest=_NOW_SUFFIX.sub("",match.group(2).strip())
+        radius_match=_RADIUS_SUFFIX.search(rest)
+        radius_text=radius_match.group(0) if radius_match else ""
+        if radius_match:
+            rest=rest[:radius_match.start()].strip()
+        rest=_NOW_SUFFIX.sub("",rest).strip()
+        follow_match=_FOLLOW_PREFIX.match(rest)
+        follow=bool(follow_match or (not rest and radius_text and re.match(r"^(?:en|and)\s+",q,re.I)))
+        if follow:
+            if previous is None:
+                continue
+            if follow_match:
+                rest=rest[follow_match.end():].strip()
+            target=previous["target"]
+            motion=previous["motion"]
+            if re.fullmatch(r"(?:zijn|are)\s+"+_HELI,rest,re.I):
+                target="helicopters"
+            elif rest:
+                matched=next((key for key,pattern in _MOTION_PATTERNS.items() if re.fullmatch(pattern,rest,re.I)),None)
+                if matched is None or (motion is not None and motion!=matched):
+                    previous=None
+                    continue
+                motion=matched
+            elif not radius_text:
+                previous=None
+                continue
+        else:
+            noun=re.match(r"^("+_ALL+"|"+_HELI+r")(?:\s+|$)",rest,re.I)
+            if not noun:
+                previous=None
+                continue
+            target="helicopters" if re.fullmatch(_HELI,noun.group(1),re.I) else "aircraft"
+            tail=rest[noun.end():].strip()
+            motion=None
+            if tail and not re.fullmatch(r"(?:ontvang ik|zie ik|heb ik|do I receive|can I see|are there)",tail,re.I):
+                motion=next((key for key,pattern in _MOTION_PATTERNS.items() if re.fullmatch(pattern,tail,re.I)),None)
+                if motion is None:
+                    previous=None
+                    continue
+        try:
+            radius=maritime.question_radius(radius_text,previous["radius_km"] if follow else default_radius,RADII)
+        except ValueError:
+            if index==len(questions)-1:
+                raise
+            previous=None
+            continue
+        previous={"radius_km":radius,"target":target,"motion":motion,"language":"nl" if nl else "en"}
+    return previous
+
+
+def query_answer(evidence, plan):
+    if not plan or not evidence or evidence.get("radius_km")!=plan["radius_km"]:
+        return None
+    nl=plan["language"]=="nl"
+    radius=plan["radius_km"]
+    if evidence.get("status")!="ok":
+        return ("Actuele ADS-B-gegevens zijn niet beschikbaar; dit is geen telling van nul vliegtuigen."
+                if nl else "Live ADS-B data is unavailable; this is not a zero-aircraft count.")
+    target,motion=plan["target"],plan["motion"]
+    count=evidence.get(target)
+    unknown=None
+    if motion=="ground":
+        count=evidence.get("helicopters_ground" if target=="helicopters" else "ground_aircraft")
+    elif motion:
+        counts=evidence.get("helicopter_vertical_motion" if target=="helicopters" else "vertical_motion") or {}
+        count=counts.get(motion)
+        unknown=counts.get("Unknown")
+    if type(count) is not int:
+        return None
+    if nl:
+        noun=("helikopter" if count==1 else "helikopters") if target=="helicopters" else ("vliegtuig" if count==1 else "vliegtuigen")
+        suffix={None:"","ground":" met gemelde grondstatus","Climbing":" met gemelde stijgsnelheid van minstens 500 ft/min","Descending":" met gemelde daalsnelheid van minstens 500 ft/min","Near level":" met gemelde verticale snelheid tussen -500 en 500 ft/min"}[motion]
+        answer=f"Binnen {radius} km van de ingestelde Home Position ontvang je momenteel {count} {'uniek' if count==1 and target=='aircraft' else 'unieke'} {noun}{suffix}."
+        if target=="aircraft":
+            answer+=" Dit totaal omvat ook helikopters; gronddoelen zoals voertuigen zijn uitgesloten."
+        if unknown:
+            answer+=f" Verticale snelheid onbekend voor {unknown} ontvangen doelen in deze selectie."
+        return answer+"\n\nBron: actuele, unieke ADS-B-posities van maximaal 30 seconden oud; geen historische samples."
+    noun=("helicopter" if count==1 else "helicopters") if target=="helicopters" else "aircraft"
+    suffix={None:"","ground":" reporting ground status","Climbing":" reporting climb rate of at least 500 ft/min","Descending":" reporting descent rate of at least 500 ft/min","Near level":" reporting vertical rate between -500 and 500 ft/min"}[motion]
+    answer=f"Within {radius} km of the configured Home Position, you currently receive {count} unique {noun}{suffix}."
+    if target=="aircraft":
+        answer+=" This includes helicopters and excludes surface vehicles."
+    if unknown:
+        answer+=f" Vertical rate is unknown for {unknown} received targets in this selection."
+    return answer+"\n\nSource: live unique ADS-B positions at most 30 seconds old; not historical samples."
 
 
 def comparison(root,*,now=None):
@@ -171,11 +285,12 @@ def summarize(payload, home, radius, now):
     bins=dict.fromkeys(("Below 5,000 ft","5,000–14,999 ft","15,000–24,999 ft","25,000+ ft","Unknown"),0)
     cats=Counter()
     vertical=dict.fromkeys(("Climbing","Descending","Near level","Unknown"),0)
+    helicopter_vertical=dict.fromkeys(vertical,0)
     vertical_sources=dict.fromkeys(("Barometric","Geometric"),0)
     altitudes=[]
     speeds=[]
     ranges=[]
-    ground=helicopters=surface=aircraft_count=0
+    ground=helicopters=helicopters_ground=surface=aircraft_count=0
     for row,distance in local:
         category=str(row.get("category") or "").upper()
         if category in ("C1","C2","C3","C4","C5"):
@@ -196,6 +311,7 @@ def summarize(payload, home, radius, now):
         cats[group]+=1
         if row.get("alt_baro")=="ground":
             ground+=1
+            helicopters_ground+=int(helicopter)
             continue
         # Prefer reported barometric vertical rate; fall back to geometric.
         # Neither altitude differences nor missing values substitute for rate.
@@ -205,10 +321,13 @@ def summarize(payload, home, radius, now):
             rate=finite(row.get("geom_rate"))
             source="Geometric"
         if rate is None or abs(rate)>15000:
-            vertical["Unknown"]+=1
+            motion="Unknown"
         else:
             vertical_sources[source]+=1
-            vertical["Climbing" if rate>=500 else "Descending" if rate<=-500 else "Near level"]+=1
+            motion="Climbing" if rate>=500 else "Descending" if rate<=-500 else "Near level"
+        vertical[motion]+=1
+        if helicopter:
+            helicopter_vertical[motion]+=1
         altitude=finite(row.get("alt_baro"))
         if altitude is None:
             altitude=finite(row.get("alt_geom"))
@@ -221,6 +340,7 @@ def summarize(payload, home, radius, now):
         if speed is not None and 0<=speed<=2000:
             speeds.append(speed)
     return {"status":"ok","aircraft":aircraft_count,"helicopters":helicopters,"ground_aircraft":ground,
+            "helicopters_ground":helicopters_ground,"helicopter_vertical_motion":helicopter_vertical,
             "surface_targets_excluded":surface,"altitude_mean_ft":round(sum(altitudes)/len(altitudes)) if altitudes else None,
             "altitude_samples":len(altitudes),"speed_mean_knots":round(sum(speeds)/len(speeds),1) if speeds else None,
             "speed_samples":len(speeds),"max_range_nm":round(max(ranges)/1.852,1) if ranges else None,
