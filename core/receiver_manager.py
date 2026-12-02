@@ -862,6 +862,30 @@ _previous_active = {}
 _hardware_recovery_generation = uuid4().hex
 _tick_lock = RLock()
 _crash_budgets = {}
+def repair_ais_config_read_access(run_command, helper):
+    """Recover only missing read access, using the existing narrow root adapter."""
+    from core.receiver_authority import AIS_CONFIG
+    try:
+        with AIS_CONFIG.open("rb"):
+            pass
+        return None
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        result = run_command(["sudo", "-n", str(helper),
+                              "--repair-config-access"], timeout=25)
+        if result.returncode:
+            return "AIS config access repair unavailable; check ACL package and installer: " + (result.stderr or result.stdout or "").strip()[:300]
+        try:
+            with AIS_CONFIG.open("rb"):
+                pass
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            return "AIS config access repair did not restore read access"
+        return "AIS configuration read access restored"
+
+
 _CRASH_SERVICES = {"ais": "ais-catcher.service", "adsb": "readsb.service"}
 
 

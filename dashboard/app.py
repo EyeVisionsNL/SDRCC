@@ -5341,8 +5341,19 @@ def recover_confirmed_ais_input_flow():
 
 
 def receiver_hardware_worker():
+    next_access_check = 0.0
+    last_access_message = None
     while True:
         try:
+            if time.monotonic() >= next_access_check and not UPDATE_SERVICE_STATE_FILE.exists():
+                next_access_check = time.monotonic() + 60
+                try:
+                    message = receiver_manager.repair_ais_config_read_access(run_command, AIS_AUTOSTART_HELPER)
+                except (OSError, subprocess.SubprocessError) as error:
+                    message = "AIS config access repair unavailable: " + str(error)[:300]
+                if message and message != last_access_message:
+                    write_log(message)
+                last_access_message = message
             receiver_manager.hardware_tick(
                 service_state=service_state, service_action=run_systemctl,
                 wait_for_service=wait_for_service,
