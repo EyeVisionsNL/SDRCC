@@ -66,12 +66,25 @@ class LocalAI(unittest.TestCase):
             with patch.object(features.subprocess,"run",side_effect=error):
                 self.assertTrue(features.adsb_available())
 
+    def test_intelligence_capability_is_rendered_into_actual_template(self):
+        from jinja2 import Environment
+        template=(Path(__file__).resolve().parents[1]/"dashboard/templates/index.html").read_text()
+        panel=next(line for line in template.splitlines() if 'id="local-ai-panel"' in line)
+        for available in (True,False):
+            rendered=Environment().from_string(panel).render(ai_adsb_available=available)
+            self.assertIn('data-adsb-available="'+str(available).lower()+'"',rendered)
+        self.assertIn('data-adsb-available="true"',Environment().from_string(panel).render())
+
     def test_missing_adsb_chat_reports_unavailable_without_model(self):
         from core import local_ai_aviation
         with patch.object(features,"adsb_available",return_value=False),patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer") as infer,patch.object(local_ai_aviation,"snapshot") as observe:
             response=self.client.post("/api/local-ai/chat",json={"question":"Hoeveel vliegtuigen ontvang ik nu?"})
             self.assertEqual(response.status_code,200)
             self.assertIn("niet geïnstalleerd",response.get_json()["answer"])
+            response=self.client.post("/api/local-ai/chat",json={"question":"How many aircraft now?","reception_period":"live_adsb"})
+            self.assertIn("not installed",response.get_json()["answer"])
+            response=self.client.post("/api/local-ai/chat",json={"question":"Compare ADS-B","reception_period":"adsb_compare"})
+            self.assertIn("not installed",response.get_json()["answer"])
             response=self.client.post("/api/local-ai/chat",json={"question":"Waar vind ik Aviation Intelligence?"})
             self.assertIn("niet zichtbaar",response.get_json()["answer"])
             response=self.client.post("/api/local-ai/chat",json={"question":"Wat kan SDRCC?"})
