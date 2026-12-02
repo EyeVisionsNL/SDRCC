@@ -1858,11 +1858,11 @@
             </div>
             <div class="ai-anomaly-settings" id="local-ai-anomaly-settings" hidden>
                 <label><input type="checkbox" id="local-ai-anomaly-enabled"> Monitor every minute</label>
-                <label><input type="checkbox" id="local-ai-anomaly-mqtt"> MQTT technical / maritime alerts</label>
-                <label><input type="checkbox" id="local-ai-anomaly-auto"> Automatic AI incident analysis</label>
-                <label><input type="checkbox" id="local-ai-anomaly-recovery"> Automatic ADS-B sample-flow restart</label>
+                <label><input type="checkbox" id="local-ai-anomaly-mqtt" title="MQTT technical / maritime alerts"> MQTT alerts</label>
+                <label><input type="checkbox" id="local-ai-anomaly-auto" title="Automatic AI incident analysis"> Auto AI analysis</label>
+                <label><input type="checkbox" id="local-ai-anomaly-recovery" title="Automatic ADS-B sample-flow restart"> Auto ADS-B restart</label>
                 <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-anomaly-save">Save</button>
-                <span class="ai-subtitle">MQTT uses existing Emergency Monitor broker, separate topic. Auto AI: new alerts only, max one per 15 min. Auto restart (opt-in): confirmed zero sample flow only; one soft restart per episode, 15 min cooldown, existing receiver ownership checks.</span>
+                <span class="ai-subtitle" title="MQTT uses the existing Emergency Monitor broker on a separate topic. Auto AI: new alerts only, max one per 15 min. Receiver ownership and update guards apply to automatic restarts.">Auto restart: confirmed zero sample flow only, once per incident, 15 min cooldown.</span>
             </div>
             <p class="ai-subtitle" id="local-ai-inspect-status" role="status" aria-live="polite">Read-only observations.</p>
             <div class="ai-observer-grid" id="local-ai-inspect-metrics"></div>
