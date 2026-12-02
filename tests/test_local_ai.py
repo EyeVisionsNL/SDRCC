@@ -239,7 +239,7 @@ class LocalAI(unittest.TestCase):
             result = self.client.post("/api/local-ai/chat", json={"question": question})
             self.assertEqual(result.status_code, 200)
             self.assertEqual(result.get_json()["evidence"], live)
-            observe.assert_called_once_with(ai.ROOT, question,25)
+            observe.assert_called_once_with(ai.ROOT, question,25,selection=local_ai_maritime.query_plan(question))
             infer.assert_called_once_with(question, evidence=live)
             read.assert_not_called()
             result = self.client.post("/api/local-ai/chat", json={"question": question, "reception_period": "7d"})
@@ -251,16 +251,47 @@ class LocalAI(unittest.TestCase):
             for radius in (10,25,50,100):
                 result=self.client.post("/api/local-ai/chat",json={"question":question,"reception_period":"live_ais","maritime_radius_km":radius})
                 self.assertEqual(result.status_code,200)
-                observe.assert_called_with(ai.ROOT,question,radius)
+                observe.assert_called_with(ai.ROOT,question,radius,selection=local_ai_maritime.query_plan(question,default_radius=radius))
             for radius in (True,25.0,"25",0,200,None,[],{}):
                 result=self.client.post("/api/local-ai/chat",json={"question":question,"reception_period":"live_ais","maritime_radius_km":radius})
                 self.assertEqual(result.status_code,400)
             result=self.client.post("/api/local-ai/chat",json={"question":question,"maritime_radius_km":100})
             self.assertEqual(result.status_code,200)
-            observe.assert_called_with(ai.ROOT,question,25)
+            observe.assert_called_with(ai.ROOT,question,25,selection=local_ai_maritime.query_plan(question))
             result = self.client.post("/api/local-ai/chat", json={"question": question, "reception_period": "none","maritime_radius_km":100})
             self.assertNotIn("evidence", result.get_json())
             self.assertEqual(observe.call_count, 7)
+
+    def test_auto_live_counts_and_followup_reuse_observer(self):
+        from core import local_ai_maritime as maritime, local_ai_reception, config, receiver_monitor, local_ai_health
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        def row(mmsi, **kw):
+            return dict({"mmsi":mmsi,"lat":51.9,"lon":4.31,"validated":1,"last_signal":20,"speed":5,"shiptype":70,"shipname":"CARGO"},**kw)
+        rows=[row("123456781"),row("123456781",last_signal=90),
+              row("123456782",shiptype=52,shipname="TUG",speed=12),
+              row("123456783",lat=52.4),row("123456784",last_signal=301)]
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer") as infer,patch.object(local_ai_reception,"read_evidence") as history,patch.object(config,"get_home_position",return_value=home),patch.object(local_ai_health,"observe_service",return_value={"state":"active"}),patch.object(receiver_monitor,"_read_ais_ships",return_value=(rows,None)) as read,patch.object(maritime,"atis_history",return_value={"status":"ok"}):
+            q="Hoeveel schepen ontvang ik binnen 25 km?"
+            first=self.client.post("/api/local-ai/chat",json={"question":q}).get_json()
+            self.assertEqual(first["evidence"]["ais"]["query_result"]["count"],2)
+            self.assertIn("2 unieke schepen",first["answer"])
+            q2="En hoeveel daarvan zijn sleepboten?"
+            conversation=[{"question":q,"answer":"Incorrect old count: 1039"}]
+            second=self.client.post("/api/local-ai/chat",json={"question":q2,"conversation":conversation}).get_json()
+            self.assertIn("1 unieke sleepboot",second["answer"])
+            self.assertEqual(second["evidence"]["query_plan"]["radius_km"],25)
+            conversation.append({"question":q2,"answer":"Old answer: 999"})
+            third=self.client.post("/api/local-ai/chat",json={"question":"Welke sleepboten zijn dat?","conversation":conversation}).get_json()
+            self.assertIn("TUG",third["answer"])
+            fourth=self.client.post("/api/local-ai/chat",json={"question":"Welke ligt het dichtst bij mij?","conversation":conversation}).get_json()
+            self.assertIn("TUG",fourth["answer"])
+            fast=self.client.post("/api/local-ai/chat",json={"question":"Welke schepen varen sneller dan 10 knopen?"}).get_json()
+            self.assertEqual(fast["evidence"]["ais"]["query_result"]["count"],1)
+            self.assertIn("TUG",fast["answer"])
+            self.assertEqual(read.call_count,5)
+            infer.assert_not_called()
+            history.assert_not_called()
+            self.assertEqual(self.client.post("/api/local-ai/chat",json={"question":"Hoeveel schepen binnen 30 km?"}).status_code,400)
 
     def test_atis_chat_uses_existing_correlation_history(self):
         from core import local_ai_maritime, local_ai_reception

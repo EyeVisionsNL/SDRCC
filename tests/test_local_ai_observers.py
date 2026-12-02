@@ -95,6 +95,26 @@ class MaritimeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     maritime.chat_snapshot(Path("/unused"),"AIS overview",invalid)
 
+    def test_exact_live_selection_filters_and_missing_feed(self):
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        q="Hoeveel schepen binnen 50 km?"
+        prior=[{"question":q,"answer":"Do not trust old counts"}]
+        plan=maritime.query_plan("En hoeveel daarvan zijn sleepboten?",prior)
+        self.assertEqual(plan["radius_km"],50)
+        self.assertEqual(plan["profile"],"tug")
+        self.assertIsNone(maritime.query_plan("Hoeveel schepen afgelopen week?",prior))
+        self.assertIsNone(maritime.query_plan("Hoeveel AIS berichten?",prior))
+        rows=[self.row("123456781",shiptype=52,shipname="TUG",speed=12),
+              self.row("123456781",shiptype=52,last_signal=50),
+              self.row("123456782",shiptype=70,speed=14),
+              self.row("123456783",shiptype=52,last_signal=301)]
+        result=maritime.summarize({"ships":rows},home,50,selection=plan)["query_result"]
+        self.assertEqual(result["count"],1)
+        self.assertEqual(result["examples"][0]["name"],"TUG")
+        self.assertIn("niet beschikbaar",maritime.query_answer({"query_plan":plan,"ais":{"status":"inactive"}}))
+        empty=maritime.summarize({"ships":[]},home,50,selection=plan)
+        self.assertIn("0 unieke sleepboten",maritime.query_answer({"query_plan":plan,"ais":empty}))
+
     def test_live_chat_selection_and_explicit_history(self):
         self.assertTrue(maritime.is_live_question("Welke sleepboten zijn nu actief?"))
         self.assertTrue(maritime.is_live_question("Which ships are currently active?"))

@@ -38,6 +38,112 @@ def is_live_question(question):
                 and not HISTORY_WORDS.search(question) and not AVIATION_WORDS.search(question))
 
 
+# Chat queries use the existing observer, never historical samples or model arithmetic.
+QUERY_COUNT = re.compile(r"\b(?:hoeveel|how many|aantal|count)\b", re.I)
+QUERY_LIST = re.compile(r"\b(?:welke|which|list|noem|toon)\b", re.I)
+QUERY_NEAREST = re.compile(r"\b(?:dichtstbijzijnd\w*|dichtst bij|nearest|closest)\b", re.I)
+QUERY_FOLLOW = re.compile(r"\b(?:daarvan|daaronder|die|dat|those|them|of these|of those|of them)\b", re.I)
+QUERY_NOUN = re.compile(r"\b(?:ships?|vessels?|schepen|schip|vaartuig\w*|sleepboten|sleepboot|tugs?|tankers?|cargo|vrachtschepen|vrachtschip|containerschepen)\b", re.I)
+QUERY_OTHER = re.compile(r"\b(?:berichten|messages?|samples?|signalen|signals?|percentage|gemiddeld\w*|average|maximaal|maximum|bereik|range|atis|marifoon|vhf|bestemming|destination|naar|richting|koers|course|lengte|length|stillig\w*|stilst\w*|stationary|anchored|moored|langzamer|slower|geschiedenis|history|knop|button|menu|tabblad|install\w*|instell\w*|settings|configur\w*|hoe werkt|how to)\b", re.I)
+QUERY_SPEED = re.compile(r"\b(?:sneller dan|harder dan|faster than|above|over|meer dan)\s+(\d+(?:[.,]\d+)?)\s*(?:knopen|knot(?:s)?|kt|kts)\b", re.I)
+QUERY_DUTCH = re.compile(r"\b(?:hoeveel|aantal|welke|dichtst bij|dichtstbijzijnd\w*|noem|toon|daarvan|daaronder|schepen|sleepboten)\b", re.I)
+QUERY_RADIUS = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(km|kilometers?|nm|zeemijl(?:en)?|nautical miles?)\b(?!\s*/)", re.I)
+
+
+def question_radius(question, default, radii):
+    matches = QUERY_RADIUS.findall(question)
+    if not matches:
+        return default
+    if len(matches) != 1:
+        raise ValueError("Specify one supported radius in km.")
+    value, unit = matches[0]
+    number = float(value.replace(",", "."))
+    if unit.lower() not in ("km", "kilometer", "kilometers") or number not in radii:
+        raise ValueError("Supported radius (km): " + ", ".join(map(str, radii)))
+    return int(number)
+
+
+def query_plan(question, conversation=(), default_radius=DEFAULT_RADIUS):
+    """Recognize bounded NL/EN live queries; inherit only prior user filters."""
+    previous = None
+    for q in [turn["question"] for turn in conversation] + [question]:
+        if HISTORY_WORDS.search(q) or AVIATION_WORDS.search(q) or QUERY_OTHER.search(q):
+            previous = None
+            continue
+        explicit = bool(QUERY_NOUN.search(q))
+        follow = bool(previous and (QUERY_FOLLOW.search(q) or (QUERY_NEAREST.search(q) and not explicit)))
+        operation = ("nearest" if QUERY_NEAREST.search(q) else
+                     "count" if QUERY_COUNT.search(q) else
+                     "list" if QUERY_LIST.search(q) else None)
+        if not operation or not (explicit or follow):
+            previous = None
+            continue
+        if re.search(r"\b(?:minder dan|less than|below|at least|ten minste|exactly|precies)\b", q, re.I):
+            previous = None
+            continue
+        profiles = [name for name, pattern in PROFILE_WORDS.items() if re.search(pattern, q, re.I)]
+        # Multiple types and unsupported comparisons are not exact queries.
+        if len(profiles) > 1 or re.search(r"\b(?:geen|zonder|except|excluding|without|not|niet|of|or)\b", q, re.I) and not QUERY_FOLLOW.search(q):
+            previous = None
+            continue
+        speed_match = QUERY_SPEED.search(q)
+        if re.search(r"\b(?:knopen|knots?|kts?)\b", q, re.I) and not speed_match:
+            previous = None
+            continue
+        speed = float(speed_match.group(1).replace(",", ".")) if speed_match else (previous["min_speed_knots"] if follow else None)
+        if speed is not None and not 0 <= speed <= 100:
+            raise ValueError("Unsupported vessel speed filter.")
+        radius = question_radius(q, previous["radius_km"] if follow else default_radius, RADII)
+        previous = {
+            "radius_km": radius, "operation": operation,
+            "profile": profiles[0] if profiles else (previous["profile"] if follow else None),
+            "min_speed_knots": speed,
+            "language": "nl" if QUERY_DUTCH.search(q) else "en",
+        }
+    return previous
+
+
+def query_answer(evidence):
+    """Deterministic answer for supported count/list/nearest queries."""
+    ais = evidence.get("ais", {})
+    result = ais.get("query_result")
+    plan = evidence.get("query_plan")
+    if not isinstance(plan, dict):
+        return None
+    nl = plan["language"] == "nl"
+    radius = plan["radius_km"]
+    if ais.get("status") != "ok":
+        return (f"Actuele AIS-gegevens binnen {radius} km zijn niet beschikbaar (status: {ais.get('status', 'unknown')}). Dit is geen telling van nul schepen."
+                if nl else f"Live AIS data within {radius} km is unavailable (status: {ais.get('status', 'unknown')}). This is not a zero-vessel count.")
+    if not isinstance(result, dict):
+        return None
+    profile = plan["profile"]
+    label = ({"tug": "sleepboten", "tanker": "tankers", "cargo": "vrachtschepen"}.get(profile, "schepen")
+             if nl else {"tug": "tugs", "tanker": "tankers", "cargo": "cargo vessels"}.get(profile, "vessels"))
+    speed = plan["min_speed_knots"]
+    if speed is not None:
+        label += (f" met gemelde snelheid boven {speed:g} knopen" if nl else f" with reported speed above {speed:g} knots")
+    n = result["count"]
+    if n == 1:
+        if nl:
+            label = label.replace("sleepboten", "sleepboot", 1).replace("vrachtschepen", "vrachtschip", 1).replace("schepen", "schip", 1).replace("tankers", "tanker", 1)
+        else:
+            label = label.replace("vessels", "vessel", 1).replace("tugs", "tug", 1).replace("tankers", "tanker", 1)
+    lead = (f"Binnen {radius} km van de ingestelde Home Position ontvang je momenteel {n} {('uniek' if profile is None or profile == 'cargo' else 'unieke') if n == 1 else 'unieke'} {label}."
+            if nl else f"Within {radius} km of the configured Home Position, you currently receive {n} unique {label}.")
+    if plan["operation"] != "count":
+        examples = result["examples"][:1] if plan["operation"] == "nearest" else result["examples"]
+        if examples:
+            lines = [f"- {v['name']}: {v['distance_km']} km" for v in examples]
+            lead += "\n\n" + ("Dichtstbijzijnde beschikbare naam:" if nl else "Nearest available named example:") if plan["operation"] == "nearest" else "\n\n" + ("Beschikbare scheepsnamen:" if nl else "Available vessel names:")
+            lead += "\n" + "\n".join(lines)
+        if result["names_limited"] or (n and not examples):
+            lead += "\n\n" + ("De namenlijst is beperkt; niet alle ontvangen schepen worden individueel getoond." if nl else "The name list is limited; not all received vessels are shown individually.")
+    if speed is not None and result["speed_unknown"]:
+        lead += "\n\n" + (f"Snelheid onbekend voor {result['speed_unknown']} schepen in deze typeselectie." if nl else f"Speed is unknown for {result['speed_unknown']} vessels in this type selection.")
+    return lead + "\n\n" + ("Bron: actuele, gevalideerde AIS-posities van maximaal 5 minuten oud; geen historische samples." if nl else "Source: live validated AIS positions no more than 5 minutes old; not historical samples.")
+
+
 def _question_matches(vessel, question):
     if not question:
         return False
@@ -135,7 +241,7 @@ def atis_snapshot(root, period, *, now=None):
                 observed_utc=local_ai_reception.utc(int(now)))
 
 
-def summarize(payload, home, radius, *, question=None):
+def summarize(payload, home, radius, *, question=None, selection=None):
     """Only fresh, validated, positioned MMSIs; map's existing profile logic."""
     from core import traffic_map, receiver_monitor
     rows = receiver_monitor._extract_list(payload, ("ships","vessels","targets","data"))
@@ -186,6 +292,21 @@ def summarize(payload, home, radius, *, question=None):
               "by_profile":dict(sorted(counts.items())), "nearest_examples":examples,
               "examples_limited":len(chosen)>MAX_EXAMPLES,
               "source_rows":len(rows),"freshness_seconds":MAX_AGE}
+    if selection is not None:
+        profile = selection["profile"]
+        minimum = selection["min_speed_knots"]
+        typed = [(d, v) for d, v in local if profile is None or v.get("render_profile") == profile]
+        filtered = [(d, v) for d, v in typed if minimum is None or
+                    (finite(v.get("speed_knots")) is not None and finite(v.get("speed_knots")) > minimum)]
+        allowed_ids = {id(v) for _, v in ordinary}
+        visible = [(d, v) for d, v in filtered if id(v) in allowed_ids]
+        names = [{"name": str(v["name"])[:60], "distance_km": round(d, 1),
+                  "speed_knots": v.get("speed_knots")} for d, v in visible[:MAX_EXAMPLES]]
+        result["query_result"] = {
+            "count": len(filtered), "examples": names,
+            "speed_unknown": sum(finite(v.get("speed_knots")) is None for _, v in typed),
+            "names_limited": len(names) < len(filtered),
+        }
     if question is not None:
         for example, (_, vessel) in zip(examples, chosen):
             example["reported_destination"] = str(vessel.get("destination") or "")[:60] or None
@@ -196,7 +317,7 @@ def summarize(payload, home, radius, *, question=None):
     return result
 
 
-def snapshot(root, radius, *, now=None, question=None):
+def snapshot(root, radius, *, now=None, question=None, selection=None):
     radius=validate_radius(radius)
     now=time.time() if now is None else now
     from core import config, receiver_monitor, local_ai_health
@@ -205,17 +326,19 @@ def snapshot(root, radius, *, now=None, question=None):
         ais={"status":"inactive" if state["state"]=="inactive" else "unavailable"}
     else:
         data,_=receiver_monitor._read_ais_ships()
-        ais=summarize(data,config.get_home_position(),radius,question=question)
+        ais=summarize(data,config.get_home_position(),radius,question=question,selection=selection)
     return {"kind":"maritime","observed_utc":local_ai_reception.utc(int(now)),
             "radius_km":radius,"source":"Local AIS-Catcher ships.json",
             "scope":"Current received AIS reports only; not all traffic. ATIS is station-wide last 24h.",
             "ais":ais,"atis":atis_history(root,now)}
 
 
-def chat_snapshot(root, question, radius=DEFAULT_RADIUS):
+def chat_snapshot(root, question, radius=DEFAULT_RADIUS, *, selection=None):
     """Use the same radius-filtered observer as Maritime Intelligence."""
-    data = snapshot(root, validate_radius(radius), question=question)
+    data = snapshot(root, validate_radius(radius), question=question, selection=selection)
     data["kind"] = "maritime_chat"
+    if selection is not None:
+        data["query_plan"] = selection
     return data
 
 

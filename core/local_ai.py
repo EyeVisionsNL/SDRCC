@@ -777,10 +777,18 @@ def api_chat():
         if mode=="auto":
             atis_period=local_ai_maritime.atis_question_period(question)
         period = None if mode in ("live_ais", "vessel", "live_adsb", "adsb_compare") or atis_period is not None else local_ai_reception.select_period(question, mode)
-        live_ais = mode == "live_ais" or (mode == "auto" and local_ai_maritime.is_live_question(question))
-        live_adsb = mode == "live_adsb" or (mode == "auto" and local_ai_aviation.is_live_question(question))
         maritime_radius = local_ai_maritime.validate_radius(body.get("maritime_radius_km",local_ai_maritime.DEFAULT_RADIUS)) if mode=="live_ais" else local_ai_maritime.DEFAULT_RADIUS
+        selection = (local_ai_maritime.query_plan(question, conversation if mode=="auto" else (), maritime_radius)
+                     if mode in ("auto", "live_ais") and atis_period is None else None)
+        live_ais = mode == "live_ais" or (mode == "auto" and (selection is not None or local_ai_maritime.is_live_question(question)))
+        live_adsb = mode == "live_adsb" or (mode == "auto" and local_ai_aviation.is_live_question(question))
+        if selection is not None:
+            maritime_radius = selection["radius_km"]
+        elif live_ais:
+            maritime_radius = local_ai_maritime.question_radius(question, maritime_radius, local_ai_maritime.RADII)
         aviation_radius = body.get("aviation_radius_km",25) if mode=="live_adsb" else 25
+        if live_adsb and mode == "auto":
+            aviation_radius = local_ai_maritime.question_radius(question, aviation_radius, local_ai_aviation.RADII)
         if live_adsb and (type(aviation_radius) is not int or aviation_radius not in local_ai_aviation.RADII):
             raise ValueError("Invalid aviation radius.")
     except ValueError as exc:
@@ -810,7 +818,8 @@ def api_chat():
                         else local_ai_maritime.vessel_snapshot(vessel_query,period=vessel_period))
         elif live_ais:
             _progress = "Reading live AIS observations..."
-            evidence = local_ai_maritime.chat_snapshot(ROOT, question, maritime_radius)
+            evidence = (local_ai_maritime.chat_snapshot(ROOT, question, maritime_radius, selection=selection)
+                        if selection is not None else local_ai_maritime.chat_snapshot(ROOT, question, maritime_radius))
         elif period is not None:
             if not enabled() or not installed():
                 raise RuntimeError("Install and enable Local AI first.")
@@ -818,14 +827,36 @@ def api_chat():
             evidence = local_ai_reception.read_evidence(ROOT, period)
         else:
             evidence = local_ai_knowledge.context(question, feature_flags)
-        if conversation:
+        exact = local_ai_maritime.query_answer(evidence) if evidence and evidence.get("kind") == "maritime_chat" else None
+        if (exact is None and live_adsb and evidence and evidence.get("radius_km") == aviation_radius
+                and local_ai_maritime.QUERY_COUNT.search(question)
+                and not local_ai_maritime.QUERY_OTHER.search(question)
+                and not local_ai_maritime.HISTORY_WORDS.search(question)
+                and not local_ai_aviation.HELP_QUERY.search(question)):
+            # Only plain aircraft/helicopter counts; other filters still need analysis.
+            import re
+            if re.fullmatch(r"\s*(?:hoeveel (?:vliegtuigen|helikopters)(?: (?:ontvang|zie|heb) ik)?|how many (?:aircraft|airplanes|helicopters)(?: (?:do I receive|can I see|are there))?)(?:\s+(?:nu|now|momenteel|currently))?(?:\s+(?:binnen|within)\s+\d+\s*(?:km|kilometers?))?\s*[?.]?\s*", question, re.I):
+                nl = question.strip().lower().startswith("hoeveel")
+                helicopter = bool(re.search(r"\b(?:helikopters|helicopters)\b", question, re.I))
+                key = "helicopters" if helicopter else "aircraft"
+                noun = ("helikopters" if helicopter else "vliegtuigen") if nl else ("helicopters" if helicopter else "aircraft")
+                count = evidence.get(key)
+                if evidence.get("status") == "ok" and type(count) is int:
+                    exact = (f"Binnen {aviation_radius} km ontvang je momenteel {count} unieke {noun} met een recente ADS-B-positie (maximaal 30 seconden oud)."
+                             if nl else f"Within {aviation_radius} km, {count} unique {noun} have a recent received ADS-B position (at most 30 seconds old).")
+                elif evidence.get("status") != "ok":
+                    exact = ("Actuele ADS-B-gegevens zijn niet beschikbaar; dit is geen telling van nul vliegtuigen."
+                             if nl else "Live ADS-B data is unavailable; this is not a zero-aircraft count.")
+        if exact is not None:
+            answer = exact
+        elif conversation:
             answer=infer(question.strip(),evidence=evidence,conversation=conversation)
         else:
             answer = infer(question.strip(), evidence=evidence) if evidence is not None else infer(question.strip())
         payload = {"answer": answer}
         if evidence is not None:
             payload["evidence"] = evidence
-        if _last_inference and _last_inference.get("truncated"):
+        if exact is None and _last_inference and _last_inference.get("truncated"):
             payload["truncated"] = True
         return jsonify(payload)
     except (OSError, RuntimeError, ValueError, KeyError, IndexError, http.client.HTTPException) as exc:
