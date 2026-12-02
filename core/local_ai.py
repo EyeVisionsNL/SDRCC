@@ -591,6 +591,10 @@ def infer(question, evidence=None, conversation=None):
                     "Observed changes are not proof of causality. Recommend cautious further measurements."
                 )
             system += "\nStructured evidence (UTC; read-only): " + json.dumps(evidence, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+        flags=features.intelligence_features()
+        missing=[name for name in ("ais","adsb","satellite","traffic_voice","radio_receiver") if not flags[name]]
+        if missing:
+            system += "\nUnavailable station features: "+", ".join(missing)+". Do not recommend their menus or controls, interpret absent observations as faults, or present historical records for unavailable features as current observations. Focus on the available features."
         system += ("\nStart with a concise conclusion, then only relevant findings and next steps. "
                    "Use short paragraphs or Markdown bullets; aim for 100 words unless the user needs more. "
                    "Finish your answer within the output budget.")
@@ -805,13 +809,16 @@ def api_chat():
     try:
         if not enabled() or not installed():
             raise RuntimeError("Install and enable Local AI first.")
-        feature_flags = features.get_features()
-        feature_flags["adsb"] = features.adsb_available()
+        feature_flags = features.intelligence_features()
         direct = local_ai_knowledge.direct_answer(question, feature_flags)
         if direct is not None and mode not in ("live_adsb","adsb_compare") and mode not in local_ai_maritime.ATIS_MODES:
             return jsonify(answer=direct, source=local_ai_knowledge.SOURCE)
         if not feature_flags["adsb"] and (live_adsb or mode=="adsb_compare"):
             return jsonify(answer="ADS-B is not installed on this station; live aviation observations are unavailable." if not (local_ai_knowledge.DUTCH.search(local_ai_knowledge.normalize(question)) or (aviation_selection or {}).get("language")=="nl") else "ADS-B is niet geïnstalleerd op dit station; actuele vliegtuiggegevens zijn niet beschikbaar.",source=local_ai_knowledge.SOURCE)
+        if not feature_flags["ais"] and (live_ais or vessel_query is not None):
+            return jsonify(answer="AIS reception is not available in this installation.",source=local_ai_knowledge.SOURCE)
+        if atis_period is not None and not feature_flags["atis"]:
+            return jsonify(answer="ATIS / AIS correlation requires both AIS and Traffic Voice.",source=local_ai_knowledge.SOURCE)
         if atis_period is not None:
             _progress = "Reading existing ATIS/AIS correlation statistics..."
             evidence = local_ai_maritime.atis_snapshot(ROOT,atis_period)
@@ -872,6 +879,10 @@ def api_inspect():
     if not isinstance(body, dict) or body.get("kind") not in ("station_health", "maritime", "reception_performance", "mission_analyst", "aviation", "station_memory", "anomaly_detection", "daily_briefing", "mission_advisor", "rf_optimization", "intelligence_feed"):
         return jsonify(error="Invalid inspection mode."), 400
     kind = body["kind"]
+    caps=features.intelligence_features()
+    requirement={"aviation":"adsb","maritime":"ais","mission_analyst":"satellite","mission_advisor":"satellite","rf_optimization":"rf_reception","reception_performance":"rf_reception"}.get(kind)
+    if requirement and not caps[requirement]:
+        return jsonify(error="This Intelligence view is unavailable in this installation."),409
     feed_category = body.get("feed_category","all")
     if kind=="intelligence_feed":
         from core import local_ai_anomaly
@@ -983,7 +994,7 @@ def api_anomaly_status():
     if not enabled():
         return jsonify(enabled=False, active_count=0, status="paused")
     data=local_ai_anomaly.instance(ROOT).snapshot()
-    return jsonify(enabled=data["enabled"], active_count=len(data["active"]), adsb_active_count=sum(str(event.get("rule","")).startswith("adsb_") for event in data["active"]), status=data["status"])
+    return jsonify(enabled=data["enabled"], active_count=len(data["active"]), adsb_active_count=sum(str(event.get("rule","")).startswith("adsb_") for event in data["active"]), ais_active_count=sum(str(event.get("rule","")).startswith("ais_") for event in data["active"]), status=data["status"])
 
 
 @bp.post("/api/local-ai/anomaly-action")

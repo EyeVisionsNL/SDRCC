@@ -43,8 +43,10 @@ def decoder_available(role):
     so a temporary failure cannot conceal controls needed for diagnosis.
     """
     unit = {"ais":"ais-catcher.service","adsb":"readsb.service"}[role]
-    if not feature_enabled(role):
-        return False
+    return feature_enabled(role) and _unit_available(unit)
+
+
+def _unit_available(unit):
     try:
         result = subprocess.run(
             ["systemctl", "show", unit, "--property=LoadState", "--value"],

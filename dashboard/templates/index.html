@@ -600,13 +600,13 @@
                         </select>
                     </label>
                     <label>AIS
-                        <select id="receiver-assignment-ais">
+                        <select {% if not features.ais|default(true) %}disabled{% endif %} data-decoder-selected="{{ 'true' if features.ais|default(true) else 'false' }}" id="receiver-assignment-ais">
                             <option value="sdr1">SDR1</option>
                             <option value="sdr2">SDR2</option>
                         </select>
                     </label>
                     <label>ADS-B
-                        <select id="receiver-assignment-adsb">
+                        <select {% if not features.adsb|default(true) %}disabled{% endif %} data-decoder-selected="{{ 'true' if features.adsb|default(true) else 'false' }}" id="receiver-assignment-adsb">
                             <option value="sdr1">SDR1</option>
                             <option value="sdr2">SDR2</option>
                         </select>
@@ -1700,7 +1700,7 @@
 {% endif %}
 <section class="tab-page" id="tab-intelligence">
     <div class="ai-page">
-        <section class="ai-card ai-status-card" id="local-ai-panel" data-adsb-available="{{ 'true' if ai_adsb_available|default(true) else 'false' }}" aria-labelledby="local-ai-title">
+        <section class="ai-card ai-status-card" id="local-ai-panel" data-adsb-available="{{ 'true' if ai_adsb_available|default(true) else 'false' }}" data-ais-available="{{ 'true' if ai_ais_available|default(true) else 'false' }}" data-satellite-available="{{ 'true' if features.satellite|default(true) else 'false' }}" data-traffic-voice-available="{{ 'true' if features.traffic_voice|default(true) else 'false' }}" aria-labelledby="local-ai-title">
             <div class="ai-status-row">
                 <div class="ai-title">
                     <h2 id="local-ai-title">🧠 Local AI Intelligence</h2>
@@ -1728,12 +1728,12 @@
             <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="anomaly_detection" aria-pressed="false">Anomaly Detection</button>
             <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="station_memory" aria-pressed="false">Station Memory</button>
             <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="daily_briefing" aria-pressed="false">Daily Briefing</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="maritime" aria-pressed="false">Maritime Intelligence</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="maritime" data-ai-requires="ais" aria-pressed="false">Maritime Intelligence</button>
             <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="aviation" aria-pressed="false" data-ai-requires-adsb>Aviation Intelligence</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="reception_performance" aria-pressed="false">Reception Performance</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="rf_optimization" aria-pressed="false">RF Optimization</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="mission_analyst" aria-pressed="false">Mission Analyst</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="mission_advisor" aria-pressed="false">Mission Advisor</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="reception_performance" data-ai-requires="rf_reception" aria-pressed="false">Reception Performance</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="rf_optimization" data-ai-requires="rf_reception" aria-pressed="false">RF Optimization</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="mission_analyst" data-ai-requires="satellite" aria-pressed="false">Mission Analyst</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="mission_advisor" data-ai-requires="satellite" aria-pressed="false">Mission Advisor</button>
         </nav>
         <div class="ai-workspace" id="local-ai-ask-view">
             <section class="ai-card ai-chat" aria-labelledby="local-ai-chat-title">
@@ -1750,13 +1750,13 @@
                         <span>Data source</span>
                         <select id="local-ai-period" disabled>
                             <option value="auto" selected data-ai-no-adsb-text="Auto (live AIS / ATIS / history)">Auto (live AIS / ADS-B / ATIS / history)</option>
-                            <option value="live_ais">Live AIS</option>
+                            <option value="live_ais" data-ai-requires="ais">Live AIS</option>
                             <option value="live_adsb" data-ai-requires-adsb>Live ADS-B</option>
                             <option value="adsb_compare" data-ai-requires-adsb>ADS-B Traffic Comparison</option>
-                            <option value="vessel">Vessel Search &amp; History</option>
-                            <option value="atis_24h">ATIS / AIS Correlation (24h)</option>
-                            <option value="atis_7d">ATIS / AIS Correlation (7 days)</option>
-                            <option value="atis_30d">ATIS / AIS Correlation (30 days)</option>
+                            <option value="vessel" data-ai-requires="ais">Vessel Search &amp; History</option>
+                            <option value="atis_24h" data-ai-requires="atis">ATIS / AIS Correlation (24h)</option>
+                            <option value="atis_7d" data-ai-requires="atis">ATIS / AIS Correlation (7 days)</option>
+                            <option value="atis_30d" data-ai-requires="atis">ATIS / AIS Correlation (30 days)</option>
                             <option value="24h">Last 24 hours</option>
                             <option value="7d">Last 7 days</option>
                             <option value="30d">Last 30 days</option>
@@ -1850,7 +1850,7 @@
                 <h3 id="local-ai-inspect-title">Station Health</h3>
                 <div class="ai-observer-actions">
                     <label class="ai-field" id="local-ai-feed-category-field" hidden><span>Category</span>
-                        <select id="local-ai-feed-category"><option value="all" selected>All incidents</option><option value="open">Open alerts</option><option value="maritime">Maritime</option><option value="aviation" data-ai-requires-adsb>Aviation</option><option value="station">Station Health</option><option value="recovery">Receiver Recovery</option></select>
+                        <select id="local-ai-feed-category"><option value="all" selected>All incidents</option><option value="open">Open alerts</option><option value="maritime" data-ai-requires="ais">Maritime</option><option value="aviation" data-ai-requires-adsb>Aviation</option><option value="station">Station Health</option><option value="recovery">Receiver Recovery</option></select>
                     </label>
                     <label class="ai-field" id="local-ai-radius-field" hidden><span>Radius from Home Position</span>
                         <select id="local-ai-radius"><option value="10">10 km</option><option value="25" selected>25 km</option><option value="50">50 km</option><option value="100">100 km</option><option value="200" id="local-ai-radius-200" hidden disabled>200 km</option></select>
@@ -1873,7 +1873,7 @@
                 <label><input type="checkbox" id="local-ai-anomaly-mqtt" title="MQTT technical / maritime alerts"> MQTT alerts</label>
                 <label><input type="checkbox" id="local-ai-anomaly-auto" title="Automatic AI incident analysis"> Auto AI analysis</label>
                 <label data-ai-requires-adsb><input type="checkbox" id="local-ai-anomaly-recovery" title="Automatic ADS-B sample-flow restart"> Auto ADS-B restart</label>
-                <label><input type="checkbox" id="local-ai-anomaly-ais-recovery" title="Automatic AIS restart only when native raw-input flow is confirmed stalled"> Auto AIS restart</label>
+                <label data-ai-requires="ais"><input type="checkbox" id="local-ai-anomaly-ais-recovery" title="Automatic AIS restart only when native raw-input flow is confirmed stalled"> Auto AIS restart</label>
                 <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-anomaly-save">Save</button>
                 <span class="ai-subtitle" title="MQTT uses the existing Emergency Monitor broker on a separate topic. Auto AI: new alerts only, max one per 15 min. Receiver ownership and update guards apply to automatic restarts.">Auto restart: confirmed raw input stall only, once per incident, 15 min cooldown per decoder.</span>
             </div>
@@ -1914,7 +1914,7 @@
                         <details id="local-ai-rf-form">
                             <summary>Record RF change</summary>
                             <div class="ai-memory-fields">
-                                <label class="ai-field"><span>Reception</span><select id="local-ai-rf-service"><option value="ais">AIS</option><option value="adsb" data-ai-requires-adsb>ADS-B</option></select></label>
+                                <label class="ai-field"><span>Reception</span><select id="local-ai-rf-service"><option value="ais" data-ai-requires="ais">AIS</option><option value="adsb" data-ai-requires-adsb>ADS-B</option></select></label>
                                 <label class="ai-field"><span>Change type</span><select id="local-ai-rf-category"><option value="antenna">Antenna</option><option value="lna">LNA</option><option value="splitter">Splitter</option><option value="gain">Gain</option><option value="filter">Filter</option><option value="cable">Cable</option><option value="other">Other</option></select></label>
                                 <label class="ai-field"><span>Measurement window (each side)</span><select id="local-ai-rf-period"><option value="24h">24 hours</option><option value="7d">7 days</option></select></label>
                                 <label class="ai-field"><span>Title</span><input id="local-ai-rf-title" maxlength="80" placeholder="New 1090 MHz LNA"></label>
