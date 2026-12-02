@@ -488,8 +488,15 @@ def _ais_native_input(system, receivers, now, started, min_age=180):
             "engine_started_epoch":now-engine_uptime}
 
 
+AIS_METRICS_MAX_BYTES = 2 * 1024 * 1024
+
+
 def _ais_prometheus_input(text):
-    """Require the documented three counters for one streaming RTL-SDR."""
+    """Require three counters for a single streaming RTL-SDR input.
+
+    AIS-Catcher v0.71 may use the USB product name as the type label.
+    Its RTL-SDR driver description identifies the input in that case.
+    """
     metrics = {}
     for line in text.splitlines():
         if not line.startswith(("ais_input_bytes_in{","ais_input_count{","ais_input_up{")):
@@ -499,8 +506,11 @@ def _ais_prometheus_input(text):
             return None
         name, labels, value = match.groups()
         fields = dict(re.findall(r'(\w+)="([^"\\]*)"',labels))
-        if (str(fields.get("type","")).lower().replace("-","")!="rtlsdr"
-                or not fields.get("input") or name in metrics or len(value)>19):
+        input_type=fields.get("type","").strip()
+        description=fields.get("description","")
+        is_rtl=(input_type.lower().replace("-","")=="rtlsdr"
+                or (bool(input_type) and re.fullmatch(r"RTL-SDR #\d+",description,re.I) is not None))
+        if (not is_rtl or not fields.get("input") or name in metrics or len(value)>19):
             return None
         metrics[name]=(labels,_ais_counter(int(value)))
     if set(metrics)!={"bytes_in","count","up"} or len({v[0] for v in metrics.values()})!=1:
@@ -533,17 +543,18 @@ def ais_input_snapshot(service, *, now=None, min_age=180):
     url="http://127.0.0.1:8119/metrics"
     try:
         request=Request(url,headers={"Accept":"text/plain","Cache-Control":"no-cache","User-Agent":"SDRCC/ReceiverMonitor"})
-        with urlopen(request,timeout=.45) as response:
+        with urlopen(request,timeout=2) as response:
             if response.geturl()!=url:
                 raise ValueError("Unexpected AIS metrics redirect")
-            raw=response.read(256*1024+1)
-        if len(raw)<=256*1024:
-            value=_ais_prometheus_input(raw.decode("utf-8"))
-            if value is not None:
-                return dict(value,status="ok",source=url,observed_epoch=now,main_pid=pid,started_epoch=started)
+            raw=response.read(AIS_METRICS_MAX_BYTES+1)
+        if len(raw)>AIS_METRICS_MAX_BYTES:
+            return {"status":"unavailable","reason":"AIS Prometheus response exceeds 2 MiB safety limit; automatic restart unavailable"}
+        value=_ais_prometheus_input(raw.decode("utf-8"))
+        if value is not None:
+            return dict(value,status="ok",source=url,observed_epoch=now,main_pid=pid,started_epoch=started)
+        return {"status":"unavailable","reason":"AIS Prometheus reachable, but a complete single streaming RTL-SDR input counter set is missing or invalid; no restart"}
     except (OSError,URLError,ValueError,TypeError,UnicodeDecodeError):
-        pass
-    return {"status":"unavailable","reason":"Native AIS raw-input diagnostics unavailable; system API or per-input Prometheus counters required. No restart from message counts."}
+        return {"status":"unavailable","reason":"Native AIS raw-input diagnostics unavailable; system API or per-input Prometheus counters required. No restart from message counts."}
 
 
 def get_ais_metrics(service_active: bool) -> dict[str, Any]:

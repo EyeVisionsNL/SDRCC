@@ -410,6 +410,40 @@ class AnomalyTests(unittest.TestCase):
             self.assertEqual(anomaly.ais_input_check(sample,dict(sample,observed_epoch=now+10))["state"],"unknown")
             self.assertEqual(anomaly.ais_input_check(sample,{"status":"unavailable"})["state"],"unknown")
 
+    def test_v071_prometheus_usb_product_label_and_large_response(self):
+        from io import BytesIO
+        from core import receiver_monitor as rx
+        now=1770000000
+        service={"state":"active","sub_state":"running","main_pid":10,"started_epoch":now-600}
+        label='{input="1",type="NESDR SMArt v5",description="RTL-SDR #1"}'
+        rows="\n".join(["ais_input_count"+label+" 10138",
+                        "ais_input_bytes_in"+label+" 1327497216",
+                        "ais_input_up"+label+" 1",
+                        "ais_input_errors"+label[:-1]+',error="checksum"} 0'])
+        # Real v0.71 format: product name in type; unrelated per-message
+        # metrics can make the complete response larger than 256 KiB.
+        unrelated="# HELP ais_msg_ppm Frequency error\n"+"ais_msg_ppm{type=\"1\"} 0\n"*12000
+        payload=(unrelated+rows+"\n").encode()
+        self.assertGreater(len(payload),256*1024)
+        self.assertEqual(rx._ais_prometheus_input(rows)["raw_bytes"],1327497216)
+        self.assertIsNone(rx._ais_prometheus_input(rows.replace("RTL-SDR #1","Network input")))
+        self.assertIsNone(rx._ais_prometheus_input(rows.replace("ais_input_up"+label+" 1","ais_input_up"+label+" 0")))
+        self.assertIsNone(rx._ais_prometheus_input(rows+"\nais_input_count"+label.replace('input="1"','input="2"')+" 1"))
+        self.assertIsNone(rx._ais_prometheus_input("ais_stat_count 10138"))
+        class Response(BytesIO):
+            def geturl(self):
+                return "http://127.0.0.1:8119/metrics"
+        with patch.object(rx,"_read_json_url",return_value=(None,None)),patch.object(rx,"urlopen",return_value=Response(payload)):
+            snapshot=rx.ais_input_snapshot(service,now=now)
+        self.assertEqual(snapshot["status"],"ok")
+        self.assertEqual(snapshot["messages"],10138)
+        self.assertEqual(snapshot["raw_bytes"],1327497216)
+        for data,reason in ((b"x"*(rx.AIS_METRICS_MAX_BYTES+1),"2 MiB"),(b"ais_stat_count 10138","missing or invalid")):
+            with patch.object(rx,"_read_json_url",return_value=(None,None)),patch.object(rx,"urlopen",return_value=Response(data)):
+                sample=rx.ais_input_snapshot(service,now=now)
+            self.assertEqual(sample["status"],"unavailable")
+            self.assertIn(reason,sample["reason"])
+
     def test_confirmed_sample_recovery_claim_is_opt_in_durable_and_bounded(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); monitor=anomaly.Monitor(root); now=1770000000
