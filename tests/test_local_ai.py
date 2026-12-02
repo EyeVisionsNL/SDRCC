@@ -257,7 +257,7 @@ class LocalAI(unittest.TestCase):
                 self.assertEqual(result.status_code,400)
             result=self.client.post("/api/local-ai/chat",json={"question":question,"maritime_radius_km":100})
             self.assertEqual(result.status_code,200)
-            observe.assert_called_with(ai.ROOT,question,25)
+            observe.assert_called_with(ai.ROOT,question,25,selection=local_ai_maritime.query_plan(question))
             result = self.client.post("/api/local-ai/chat", json={"question": question, "reception_period": "none","maritime_radius_km":100})
             self.assertNotIn("evidence", result.get_json())
             self.assertEqual(observe.call_count, 7)
