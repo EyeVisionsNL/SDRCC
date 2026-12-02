@@ -556,6 +556,16 @@
     detailTable("Reception · latest minute sample vs historical comparison",
       ["Decoder","Service","Latest rate","Reception","Sample (local)","15-min mean","Historical comparison"],rateRows);
     note("Latest collector sample, refreshed by the station once per minute; not a new decoder poll. Zero is a measured value, not missing data.");
+    const patternRows=[["AIS rate","ais_rate","msg/s"],["AIS targets","ais_density",""],["ADS-B rate","adsb_rate","msg/s"],["ADS-B targets","adsb_density",""]].map(([label,key,unit])=>{
+      const c=data.checks?.[key]||{};
+      const basis=c.baseline_mode==="same_weekday"?"Same weekday":c.baseline_mode==="same_daytype"?"Same weekday/weekend type":"Insufficient / unavailable";
+      return [label,c.local_weekday?c.local_weekday+" "+c.local_time+" "+c.local_timezone:"—",basis,
+        display(c.prior_days),numberUnit(c.baseline,unit),
+        c.baseline_min==null?"—":numberUnit(c.baseline_min,unit)+" – "+numberUnit(c.baseline_max,unit)];
+    });
+    detailTable("Traffic Pattern Learning · existing reception history",
+      ["Metric","Station local time","Comparison basis","Valid days","Median","Observed min–max"],patternRows);
+    note("Same weekday over 8 weeks, otherwise matching weekday/weekend type over 28 days. At least 3 valid active windows. DST gaps/repeated times excluded. Min–max is descriptive; detection thresholds are unchanged. No new storage or AI training.");
     detailTable("Maritime observations · advisory alerts",["Check","Status","Observation"],
       ["ais_density","ais_motion","ais_course","ais_loop","ais_consistency"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");

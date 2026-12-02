@@ -1,4 +1,7 @@
 """Offline anomaly tests. No radio, subprocess, network or model inference."""
+import os
+import time
+from datetime import datetime
 import sqlite3
 import tempfile
 import unittest
@@ -75,7 +78,7 @@ class AnomalyTests(unittest.TestCase):
             root=Path(tmp); path=root/anomaly.reception.SOURCE; path.parent.mkdir(parents=True)
             with sqlite3.connect(path) as db:
                 db.execute("CREATE TABLE samples(ts INTEGER PRIMARY KEY,ais_on INTEGER,ais_fresh INTEGER,ais_rate REAL,adsb_on INTEGER,adsb_rate REAL)")
-                for day in range(4):
+                for day in (0,7,14,21):
                     db.executemany("INSERT INTO samples VALUES(?,?,?,?,?,?)",
                         [(now-day*86400-i*60,1,50,20 if day==0 else 100,1,100) for i in range(15)])
             before=path.read_bytes()
@@ -89,11 +92,78 @@ class AnomalyTests(unittest.TestCase):
             self.assertEqual(anomaly.history_checks(root,now)["ais_rate"]["state"],"unknown")
             self.assertEqual(anomaly.history_checks(root,now+600)["analytics"]["state"],"bad")
 
+    def test_pattern_weekday_preference_and_daytype_fallback(self):
+        # Sunday, quiet weekend reception. Different weekday samples must
+        # never raise the learned baseline for this Sunday.
+        old=os.environ.get("TZ")
+        try:
+            os.environ["TZ"]="UTC"
+            time.tzset()
+            now=int(datetime(2026,11,29,12,30).timestamp())
+            known={now-d*86400:100 for d in range(1,57)}
+            for d in range(1,57):
+                if datetime.fromtimestamp(now-d*86400).weekday()>=5:
+                    known[now-d*86400]=20
+            for d in (7,14,21,28,35,42,49,56):
+                known[now-d*86400]=15
+            baseline,meta=anomaly.pattern_baseline(now,known.get)
+            self.assertEqual(baseline,15)
+            self.assertEqual(meta["baseline_mode"],"same_weekday")
+            self.assertEqual(meta["prior_days"],8)
+            self.assertEqual(meta["local_weekday"],"Sunday")
+            for d in (7,14,21,28,35,42,49,56):
+                known.pop(now-d*86400)
+            baseline,meta=anomaly.pattern_baseline(now,known.get)
+            self.assertEqual(baseline,20)
+            self.assertEqual(meta["baseline_mode"],"same_daytype")
+            self.assertEqual(meta["prior_days"],4)
+            self.assertEqual(meta["baseline_min"],20)
+            self.assertEqual(meta["baseline_max"],20)
+            for d in (1,8,15,22):
+                known.pop(now-d*86400)
+            baseline,meta=anomaly.pattern_baseline(now,known.get)
+            self.assertIsNone(baseline)
+            self.assertEqual(meta["baseline_mode"],"insufficient")
+            self.assertEqual(meta["prior_days"],0)
+        finally:
+            if old is None:
+                os.environ.pop("TZ",None)
+            else:
+                os.environ["TZ"]=old
+            time.tzset()
+
+    def test_pattern_uses_local_clock_and_skips_dst_ambiguity(self):
+        old=os.environ.get("TZ")
+        try:
+            os.environ["TZ"]="Europe/Amsterdam"
+            time.tzset()
+            now=int(datetime(2026,11,1,12,30).timestamp())
+            context,weekday,daytype=anomaly.comparable_windows(now)
+            self.assertEqual(context["local_time"],"12:30")
+            # Two weeks earlier is CEST; same local time, not same UTC time.
+            prior=int(datetime(2026,10,18,12,30).timestamp())
+            self.assertIn(prior,weekday)
+            self.assertNotEqual(now-prior,14*86400)
+            ambiguous=int(datetime(2026,10,25,2,30,fold=0).timestamp())
+            _,weekday,daytype=anomaly.comparable_windows(ambiguous)
+            self.assertEqual(weekday,[])
+            self.assertEqual(daytype,[])
+            normal=int(datetime(2026,11,1,2,30).timestamp())
+            _,weekday,daytype=anomaly.comparable_windows(normal)
+            self.assertFalse(any(datetime.fromtimestamp(x).date()==datetime(2026,10,25).date() for x in weekday+daytype))
+            self.assertIsNone(anomaly._unambiguous_epoch(datetime(2026,3,29,2,30)))
+        finally:
+            if old is None:
+                os.environ.pop("TZ",None)
+            else:
+                os.environ["TZ"]=old
+            time.tzset()
+
     def test_density_comparison_and_coverage(self):
         now=1770000000
         with sqlite3.connect(":memory:") as db:
             db.execute("CREATE TABLE samples(ts INTEGER PRIMARY KEY, ais_on INTEGER, ais_fresh INTEGER)")
-            for day in range(4):
+            for day in (0,7,14,21):
                 db.executemany("INSERT INTO samples VALUES(?,?,?)",
                     [(now-day*86400-i*60,1,25 if day==0 else 60) for i in range(15)])
             self.assertEqual(anomaly.density_check(db,now)["state"],"bad")
@@ -108,7 +178,7 @@ class AnomalyTests(unittest.TestCase):
         now=1770000000
         with sqlite3.connect(":memory:") as db:
             db.execute("CREATE TABLE samples(ts INTEGER PRIMARY KEY, adsb_on INTEGER, adsb_targets INTEGER)")
-            for day in range(4):
+            for day in (0,7,14,21):
                 db.executemany("INSERT INTO samples VALUES(?,?,?)",
                     [(now-day*86400-i*60,1,5 if day==0 else 20) for i in range(15)])
             self.assertEqual(anomaly.density_check(db,now,"adsb")["state"],"bad")

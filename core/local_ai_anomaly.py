@@ -1,7 +1,7 @@
 """Low-cost observer: persistent alert episodes, no model or receiver actions."""
 from contextlib import closing
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 import math
@@ -187,23 +187,114 @@ def density_window(db, end, service="ais"):
     return avg if 10<=count<=20 and active==count and valid>=10 and valid>=count*.8 else None
 
 
-def density_check(db, now, service="ais"):
+PATTERN_MIN_DAYS=3
+PATTERN_WEEKDAY_WEEKS=8
+PATTERN_DAYTYPE_DAYS=28
+WEEKDAYS=("Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday")
+
+
+def _unambiguous_epoch(wall):
+    """Round-trip local wall time; skip DST gaps and repeated clock times."""
+    matches=set()
+    for fold in (0,1):
+        try:
+            stamp=wall.replace(fold=fold).timestamp()
+            if datetime.fromtimestamp(stamp)==wall:
+                matches.add(stamp)
+        except (OSError,ValueError,OverflowError):
+            continue
+    return next(iter(matches)) if len(matches)==1 else None
+
+
+def _day_type(wall):
+    return "weekend" if wall.weekday()>=5 else "weekday"
+
+
+def comparable_windows(now):
+    """Same local clock, entire 15-min window; no mixed weekend/workday baseline."""
+    now=int(now)
+    end=datetime.fromtimestamp(now)
+    start=datetime.fromtimestamp(now-900)
+    context={"local_weekday":WEEKDAYS[end.weekday()],"local_time":end.strftime("%H:%M"),
+             "local_timezone":time.strftime("%Z",time.localtime(now)),
+             "day_type":_day_type(end)}
+    same_weekday=[]
+    same_daytype=[]
+    if (_unambiguous_epoch(end)!=now or _unambiguous_epoch(start)!=now-900
+            or end-start!=timedelta(seconds=900)):
+        return context,same_weekday,same_daytype
+    day_types=(_day_type(start),_day_type(end))
+    for day in range(1,7*PATTERN_WEEKDAY_WEEKS+1):
+        if day%7 and day>PATTERN_DAYTYPE_DAYS:
+            continue
+        past_end=end-timedelta(days=day)
+        past_start=start-timedelta(days=day)
+        if (_day_type(past_start),_day_type(past_end))!=day_types:
+            continue
+        epoch=_unambiguous_epoch(past_end)
+        first=_unambiguous_epoch(past_start)
+        if epoch is None or first is None or epoch-first!=900:
+            continue
+        if day%7==0:
+            same_weekday.append(epoch)
+        if day<=PATTERN_DAYTYPE_DAYS:
+            same_daytype.append(epoch)
+    return context,same_weekday,same_daytype
+
+
+def pattern_baseline(now, read_window, windows=None):
+    """Deterministic adaptive median of valid active history, not LLM training."""
+    context,weekday,daytype=windows if windows is not None else comparable_windows(now)
+    cache={}
+    def values(epochs):
+        found=[]
+        for epoch in epochs:
+            if epoch not in cache:
+                cache[epoch]=read_window(epoch)
+            if cache[epoch] is not None:
+                found.append(cache[epoch])
+        return found
+    preferred=values(weekday)
+    mode="same_weekday"
+    prior=preferred
+    if len(preferred)<PATTERN_MIN_DAYS:
+        prior=values(daytype)
+        mode="same_daytype"
+    sufficient=len(prior)>=PATTERN_MIN_DAYS
+    meta=dict(context,baseline_mode=mode if sufficient else "insufficient",
+              prior_days=len(prior),same_weekday_days=len(preferred),
+              min_prior_days=PATTERN_MIN_DAYS,
+              baseline_min=round(min(prior),2) if sufficient else None,
+              baseline_max=round(max(prior),2) if sufficient else None)
+    if not sufficient:
+        return None,meta
+    return statistics.median(prior),meta
+
+
+def pattern_label(meta):
+    if meta["baseline_mode"]=="same_weekday":
+        return f"{meta['local_weekday']} at {meta['local_time']} local; {meta['prior_days']} comparable days / up to 8 weeks"
+    if meta["baseline_mode"]=="same_daytype":
+        return f"{meta['day_type']} at {meta['local_time']} local; {meta['prior_days']} comparable days / prior 28 days"
+    return f"{meta['day_type']} at {meta['local_time']} local; {meta['prior_days']}/3 required; {meta['same_weekday_days']} same-weekday days"
+
+
+def density_check(db, now, service="ais", *, windows=None):
     current=density_window(db,now,service)
-    prior=[v for d in range(1,8) if (v:=density_window(db,now-d*86400,service)) is not None]
+    baseline,meta=pattern_baseline(now,lambda end:density_window(db,end,service),windows)
     label="AIS" if service=="ais" else "ADS-B"
-    if current is None or len(prior)<3:
-        return result("unknown",f"Comparable active {label} target windows: {len(prior)}/3 prior days; current {'available' if current is not None else 'unavailable'}")
-    baseline=statistics.median(prior)
+    if current is None or baseline is None:
+        return result("unknown",f"Comparable active {label} target windows: {pattern_label(meta)}; current {'available' if current is not None else 'unavailable'}",current=current,baseline=baseline,**meta)
     if baseline<10:
-        return result("unknown",f"Baseline below 10 simultaneous {label} targets")
+        return result("unknown",f"Baseline below 10 simultaneous {label} targets; {pattern_label(meta)}",current=current,baseline=baseline,**meta)
     ratio=current/baseline
     delta=current-baseline
     # Require both a substantial absolute and relative change.
     bad=abs(delta)>=10 and (ratio<=.5 or ratio>=2)
     normal=.7<=ratio<=1.5 or abs(delta)<5
     return result("bad" if bad else "ok" if normal else "hold",
-                  f"15-min mean {current:.1f} simultaneous targets; baseline {baseline:.1f} ({len(prior)} prior days); {100*(ratio-1):+.1f}%",
-                  current=current,baseline=baseline,prior_days=len(prior),change_pct=round(100*(ratio-1),1))
+                  f"15-min mean {current:.1f} simultaneous targets; baseline {baseline:.1f} ({pattern_label(meta)}); {100*(ratio-1):+.1f}%",
+                  current=current,baseline=baseline,change_pct=round(100*(ratio-1),1),**meta)
 
 
 def history_checks(root, now):
@@ -223,12 +314,13 @@ def history_checks(root, now):
             age=now-newest
             checks["analytics"]=result("bad" if age>180 else "ok",f"Latest sample age: {int(age)} s")
             cols={r[1] for r in db.execute("PRAGMA table_info(samples)")}
+            windows=comparable_windows(now) if age<=180 else None
             if age<=180 and {"ais_on","ais_fresh"}<=cols:
-                checks["ais_density"]=density_check(db,now)
+                checks["ais_density"]=density_check(db,now,windows=windows)
             elif age>180:
                 checks["ais_density"]=result("unknown","Reception history is stale")
             if age<=180 and {"adsb_on","adsb_targets"}<=cols:
-                checks["adsb_density"]=density_check(db,now,"adsb")
+                checks["adsb_density"]=density_check(db,now,"adsb",windows=windows)
             elif age>180:
                 checks["adsb_density"]=result("unknown","Reception history is stale")
             for service in ("ais","adsb"):
@@ -243,10 +335,10 @@ def history_checks(root, now):
                     continue
                 window=window_stats(db,service,now)
                 current=window["mean"]
-                prior=[v for d in range(1,8) if (v:=rate_window(db,service,now-d*86400)) is not None]
-                meta={"latest_sample":sample,"current":current,"prior_days":len(prior),
+                baseline,pattern=pattern_baseline(now,lambda end:rate_window(db,service,end),windows)
+                meta={"latest_sample":sample,"current":current,**pattern,
                       "window_samples":window["count"],"active_samples":window["active"],"valid_samples":window["valid"]}
-                if current is None or len(prior)<3:
+                if current is None or baseline is None:
                     reasons=[]
                     if current is None:
                         if not 10<=window["count"]<=20:
@@ -255,16 +347,14 @@ def history_checks(root, now):
                             reasons.append(f"Decoder not continuously active ({window['active']}/{window['count']} active)")
                         if window["valid"]<10 or window["valid"]<window["count"]*.8:
                             reasons.append(f"Only {window['valid']} valid rate samples (need >=10 and >=80%)")
-                    if len(prior)<3:
-                        reasons.append(f"Comparable prior days: {len(prior)}/3 required")
-                    checks[key]=result("unknown","; ".join(reasons),**meta)
+                    reasons.append("Historical pattern: "+pattern_label(pattern))
+                    checks[key]=result("unknown","; ".join(reasons),baseline=baseline,**meta)
                     continue
-                baseline=statistics.median(prior)
                 if baseline<1:
-                    checks[key]=result("unknown","Baseline below 1 message/sec",baseline=baseline,**meta)
+                    checks[key]=result("unknown","Baseline below 1 message/sec; "+pattern_label(pattern),baseline=baseline,**meta)
                     continue
                 ratio=current/baseline
-                detail=f"15-min mean {current:.2f} msg/s; baseline {baseline:.2f} msg/s ({len(prior)} prior days); {100*(ratio-1):+.1f}%"
+                detail=f"15-min mean {current:.2f} msg/s; baseline {baseline:.2f} msg/s ({pattern_label(pattern)}); {100*(ratio-1):+.1f}%"
                 # Hysteresis remains unchanged: warning <=40%; clear >=60%.
                 checks[key]=result("bad" if ratio<=.4 else "ok" if ratio>=.6 else "hold",detail,baseline=baseline,change_pct=round(100*(ratio-1),1),**meta)
     except (OSError,sqlite3.Error,ValueError,TypeError):
@@ -926,7 +1016,7 @@ class Monitor:
                                        severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()},
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. Optional confirmed ADS-B sample-flow restart uses existing Receiver Manager authority, one attempt per episode and 15-minute cooldown; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of same UTC time windows on at least 3 of previous 7 days. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. Optional confirmed ADS-B sample-flow restart uses existing Receiver Manager authority, one attempt per episode and 15-minute cooldown; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair. No automatic repair."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now
