@@ -209,6 +209,39 @@ class ReceiverManualRecoveryTests(unittest.TestCase):
                     self.assertFalse(result)
                     self.assertEqual(actions,[])
 
+    def test_confirmed_ais_stall_uses_shared_guard_and_verifies_native_input(self):
+        self.write({})
+        sample={"status":"ok","main_pid":10,"started_epoch":700,"engine_started_epoch":710,
+                "observed_epoch":1000,"raw_bytes":2000,"messages":10,"source":"native","streaming":True}
+        candidate={"id":"episode","window_start_epoch":940,"window_end_epoch":1000,"input_sample":sample}
+        for mode in ("success","reserved","conflict","idle","unverified","advancing","missing","changed_pid","update","not_claimed","failed_verify"):
+            with self.subTest(mode=mode):
+                actions=[];logs=[]
+                state={"active":mode!="idle","state":"active" if mode!="idle" else "inactive",
+                       "sub_state":"running","main_pid":11 if mode=="changed_pid" else 10,"started_epoch":700,"active_age_seconds":300}
+                def service_state(service):
+                    return dict(state) if service=="ais-catcher.service" else {"active":mode=="conflict","state":"active" if mode=="conflict" else "inactive"}
+                def action(op,service):
+                    actions.append((op,service))
+                    state.update(main_pid=12,started_epoch=1001)
+                    return True
+                def read():
+                    if actions:
+                        return dict(sample,main_pid=12,started_epoch=1001,engine_started_epoch=1002,raw_bytes=0 if mode=="failed_verify" else 100)
+                    return dict(sample,status="unavailable" if mode=="missing" else "ok",
+                                raw_bytes=2001 if mode=="advancing" else 2000)
+                with patch.object(receiver_manager,"_crash_budgets",{}),patch.object(receiver_manager,"get_assigned_device",return_value=self.device("sdr2")),patch.object(receiver_manager,"hardware_ready",return_value=True),patch.object(receiver_manager,"service_action_block",return_value={"reason":"reserved"} if mode=="reserved" else None),patch("core.device_manager.get_conflicting_services",return_value=["ais-catcher.service","voice.service"]):
+                    result=receiver_manager.recover_confirmed_ais_stall(candidate,service_state=service_state,service_action=action,
+                        observe=lambda _ :{"runtime_verified":mode!="unverified"},verify=lambda _ :{"healthy":True,"runtime_verified":True},
+                        read_window=read,claim=lambda _:mode!="not_claimed",log=logs.append,allowed=lambda:mode!="update")
+                if mode in ("success","failed_verify"):
+                    self.assertEqual(actions,[("restart","ais-catcher.service")])
+                    self.assertEqual(result,mode=="success")
+                    self.assertIn("attempt 1/1",logs[0])
+                else:
+                    self.assertFalse(result)
+                    self.assertEqual(actions,[])
+
     def test_auto_recovery_restores_only_assigned_receiver(self):
         actions, exhausted, logs = self._run_crash_worker(healthy=True)
         self.assertEqual(actions, [("stop", "readsb.service"), ("start", "readsb.service")])

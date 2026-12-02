@@ -458,6 +458,94 @@ def match_ais_atis(
     return _complete_ais_match(result, ship, max_age_seconds=max_age_seconds)
 
 
+def _ais_counter(value):
+    """Native nonnegative integer counters; missing is never zero."""
+    return value if type(value) is int and 0 <= value <= 2**63-1 else None
+
+
+def _ais_native_input(system, receivers, now, started, min_age=180):
+    """Accept only a running engine with exactly one RTL-SDR input."""
+    if not isinstance(system, dict) or not isinstance(receivers, dict):
+        return None
+    engine = system.get("engine")
+    rows = receivers.get("data")
+    if (not isinstance(engine, dict) or engine.get("running") is not True
+            or type(engine.get("receivers")) is not int or engine["receivers"] != 1
+            or not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)):
+        return None
+    row = rows[0]
+    if (str(row.get("input", "")).lower().replace("-", "") != "rtlsdr"
+            or row.get("state") not in ("streaming", "lost")):
+        return None
+    uptime = _ais_counter(system.get("uptime_s"))
+    engine_uptime = _ais_counter(engine.get("uptime_s"))
+    raw = _ais_counter(system.get("received_bytes"))
+    messages = _ais_counter(row.get("messages"))
+    if (None in (uptime, engine_uptime, raw, messages)
+            or abs(now-uptime-started)>20 or engine_uptime>uptime+2 or engine_uptime<min_age):
+        return None
+    return {"raw_bytes":raw,"messages":messages,"streaming":row["state"]=="streaming",
+            "engine_started_epoch":now-engine_uptime}
+
+
+def _ais_prometheus_input(text):
+    """Require the documented three counters for one streaming RTL-SDR."""
+    metrics = {}
+    for line in text.splitlines():
+        if not line.startswith(("ais_input_bytes_in{","ais_input_count{","ais_input_up{")):
+            continue
+        match = re.fullmatch(r'ais_input_(bytes_in|count|up)\{([^{}\r\n]+)\}\s+([0-9]+)(?:\.0+)?', line)
+        if not match:
+            return None
+        name, labels, value = match.groups()
+        fields = dict(re.findall(r'(\w+)="([^"\\]*)"',labels))
+        if (str(fields.get("type","")).lower().replace("-","")!="rtlsdr"
+                or not fields.get("input") or name in metrics or len(value)>19):
+            return None
+        metrics[name]=(labels,_ais_counter(int(value)))
+    if set(metrics)!={"bytes_in","count","up"} or len({v[0] for v in metrics.values()})!=1:
+        return None
+    raw,messages,up=(metrics[k][1] for k in ("bytes_in","count","up"))
+    if raw is None or messages is None or up!=1:
+        return None
+    return {"raw_bytes":raw,"messages":messages,"streaming":True,"engine_started_epoch":None}
+
+
+def ais_input_snapshot(service, *, now=None, min_age=180):
+    """Read optional local native AIS diagnostics. Do not change decoder config."""
+    now=time.time() if now is None else now
+    pid=service.get("main_pid")
+    started=service.get("started_epoch")
+    if (not (service.get("active") or service.get("state")=="active")
+            or service.get("sub_state")!="running" or type(pid) is not int or pid<=0
+            or type(started) not in (int,float) or not min_age<=now-started):
+        return {"status":"unavailable","reason":"AIS service runtime not verified active or still starting"}
+    for port in (8118,8119):
+        base=f"http://127.0.0.1:{port}/api/v1/system"
+        system,_=_read_json_url((base,))
+        if not isinstance(system,dict) or not isinstance(system.get("engine"),dict):
+            continue
+        receivers,_=_read_json_url((base+"/receivers",))
+        value=_ais_native_input(system,receivers,now,started,min_age)
+        if value is not None:
+            return dict(value,status="ok",source=base,observed_epoch=now,main_pid=pid,started_epoch=started)
+        return {"status":"unavailable","reason":"Native AIS engine/input not confirmed running with one RTL-SDR"}
+    url="http://127.0.0.1:8119/metrics"
+    try:
+        request=Request(url,headers={"Accept":"text/plain","Cache-Control":"no-cache","User-Agent":"SDRCC/ReceiverMonitor"})
+        with urlopen(request,timeout=.45) as response:
+            if response.geturl()!=url:
+                raise ValueError("Unexpected AIS metrics redirect")
+            raw=response.read(256*1024+1)
+        if len(raw)<=256*1024:
+            value=_ais_prometheus_input(raw.decode("utf-8"))
+            if value is not None:
+                return dict(value,status="ok",source=url,observed_epoch=now,main_pid=pid,started_epoch=started)
+    except (OSError,URLError,ValueError,TypeError,UnicodeDecodeError):
+        pass
+    return {"status":"unavailable","reason":"Native AIS raw-input diagnostics unavailable; system API or per-input Prometheus counters required. No restart from message counts."}
+
+
 def get_ais_metrics(service_active: bool) -> dict[str, Any]:
     result = {
         "available": False,

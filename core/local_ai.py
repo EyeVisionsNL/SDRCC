@@ -1034,9 +1034,13 @@ def api_anomaly_settings():
         return jsonify(error="Invalid automatic analysis setting."),400
     if "auto_recovery" in body and type(body["auto_recovery"]) is not bool:
         return jsonify(error="Invalid automatic recovery setting."),400
+    if "auto_ais_recovery" in body and type(body["auto_ais_recovery"]) is not bool:
+        return jsonify(error="Invalid automatic AIS recovery setting."),400
     from core import local_ai_anomaly
     try:
         monitor=local_ai_anomaly.instance(ROOT)
+        if "auto_ais_recovery" in body:
+            return jsonify(evidence=monitor.configure(body["enabled"],body["mqtt"],body.get("auto_analysis"),body.get("auto_recovery"),body["auto_ais_recovery"]))
         if "auto_recovery" in body:
             return jsonify(evidence=monitor.configure(body["enabled"],body["mqtt"],body.get("auto_analysis"),body["auto_recovery"]))
         return jsonify(evidence=monitor.configure(body["enabled"],body["mqtt"],body["auto_analysis"])

@@ -33,7 +33,7 @@ def command(args):
 
 def observe_service(label):
     unit = UNITS[label]
-    raw = command(["systemctl", "show", unit, "--property=LoadState,ActiveState,SubState,Result,NRestarts"])
+    raw = command(["systemctl", "show", unit, "--property=LoadState,ActiveState,SubState,Result,NRestarts,MainPID,ActiveEnterTimestampMonotonic"])
     if raw is None:
         return {"state": "unknown", "status": "unknown", "detail": "Service status unavailable"}
     values = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
@@ -50,7 +50,12 @@ def observe_service(label):
     else:
         status = "unknown"
     restarts = values.get("NRestarts", "")
+    pid = values.get("MainPID", "")
+    entered = values.get("ActiveEnterTimestampMonotonic", "")
+    age = time.monotonic() - int(entered)/1_000_000 if entered.isdecimal() and int(entered)>0 else None
     return {"state": state, "status": status, "sub_state": sub,
+            "main_pid": int(pid) if pid.isdecimal() else 0,
+            "started_epoch": time.time()-age if age is not None and age>=0 else None,
             "restart_count": int(restarts) if restarts.isdecimal() else None,
             "detail": "Service state only; not proof of RF reception"}
 

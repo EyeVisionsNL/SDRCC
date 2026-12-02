@@ -367,6 +367,49 @@ class AnomalyTests(unittest.TestCase):
                 self.assertEqual(anomaly.Monitor(root).snapshot()["history"][0]["local_vessels"][0],evidence)
                 self.assertNotIn(ident,str(anomaly.load(root)["outbox"]))
 
+    def test_native_ais_input_and_independent_recovery(self):
+        from core import receiver_monitor as rx
+        now=1770000000
+        service={"state":"active","sub_state":"running","main_pid":10,"started_epoch":now-600}
+        system={"uptime_s":600,"received_bytes":2000,"engine":{"running":True,"uptime_s":590,"receivers":1}}
+        rows={"data":[{"input":"RTLSDR","state":"streaming","messages":10}]}
+        with patch.object(rx,"_read_json_url",side_effect=[(system,None),(rows,None)]):
+            sample=rx.ais_input_snapshot(service,now=now)
+        self.assertEqual(sample["raw_bytes"],2000)
+        self.assertEqual(sample["messages"],10)
+        self.assertIsNone(rx._ais_native_input(dict(system,engine={"running":False,"receivers":1}),rows,now,now-600))
+        self.assertIsNone(rx._ais_native_input(system,{"data":rows["data"]*2},now,now-600))
+        self.assertIsNotNone(rx._ais_native_input(dict(system,uptime_s=5,engine={"running":True,"uptime_s":4,"receivers":1}),rows,now,now-5,0))
+        label='{input="1",type="RTLSDR",description="receiver"}'
+        metrics="\n".join(["ais_input_bytes_in"+label+" 2000","ais_input_count"+label+" 0","ais_input_up"+label+" 1"])
+        self.assertEqual(rx._ais_prometheus_input(metrics)["raw_bytes"],2000)
+        self.assertIsNone(rx._ais_prometheus_input(metrics.replace(" 1"," 0")))
+        self.assertIsNone(rx._ais_prometheus_input(metrics+"\nais_input_up"+label+" 1"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            self.assertFalse(monitor.snapshot()["auto_ais_recovery"])
+            monitor.configure(True,False,False,True,True)
+            def reading(i,**kw):
+                return {"_ais_input_sample":dict(sample,observed_epoch=now+i*60,**kw)}
+            with patch.object(anomaly,"collect",side_effect=[reading(0),reading(1,raw_bytes=3000),reading(2,raw_bytes=3000),
+                    reading(3,raw_bytes=3000),reading(4,raw_bytes=3000)]):
+                for i in range(5):
+                    monitor.tick(lambda:True,now=now+i*60)
+                    if i<4:self.assertIsNone(monitor.recovery_candidate(now=now+i*60,plugin="ais"))
+                candidate=monitor.recovery_candidate(now=now+240,plugin="ais")
+                self.assertIsNotNone(candidate)
+                self.assertIsNone(monitor.recovery_candidate(now=now+261,plugin="ais"))
+                self.assertTrue(monitor.claim_recovery(candidate["id"],now=now+240,plugin="ais"))
+                self.assertFalse(monitor.claim_recovery(candidate["id"],now=now+240,plugin="ais"))
+            again=anomaly.Monitor(root)
+            self.assertTrue(again.snapshot()["auto_ais_recovery"])
+            self.assertEqual(again.get_state()["ais_recovery_last_epoch"],now+240)
+            self.assertEqual(again.get_state()["recovery_last_epoch"],0)
+            self.assertEqual(anomaly.ais_input_check(sample,dict(sample,observed_epoch=now+60,raw_bytes=3000,messages=10))["state"],"ok")
+            self.assertEqual(anomaly.ais_input_check(sample,dict(sample,observed_epoch=now+60,main_pid=11))["state"],"unknown")
+            self.assertEqual(anomaly.ais_input_check(sample,dict(sample,observed_epoch=now+10))["state"],"unknown")
+            self.assertEqual(anomaly.ais_input_check(sample,{"status":"unavailable"})["state"],"unknown")
+
     def test_confirmed_sample_recovery_claim_is_opt_in_durable_and_bounded(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); monitor=anomaly.Monitor(root); now=1770000000
