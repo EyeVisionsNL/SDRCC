@@ -94,6 +94,47 @@ class MissionTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(),before)
             self.assertEqual(list(path.parent.iterdir()),[path])
 
+    def test_matched_satellite_trends_use_equal_windows_and_exact_hardware(self):
+        now=1770000000
+        date=lambda age:datetime.fromtimestamp(now-age,timezone.utc).isoformat()
+        base={"satellite":"METEOR TEST","pipeline":"lrpt","receiver":"SDR2","receiver_serial":"private-serial",
+              "max_elevation":45,"result":"SUCCESS","peak_snr_db":5,"quality_score":60}
+        rows=[]
+        for i in range(3):
+            rows.append(dict(base,ended_at=date(86400+i*60),peak_snr_db=8,quality_score=80))
+            rows.append(dict(base,ended_at=date(5*86400+i*60),result="NO SYNC" if i==0 else "SUCCESS"))
+        rows.extend([dict(base,ended_at=date(60),receiver_serial="different"),
+                     dict(base,ended_at=date(60),pipeline="different"),
+                     dict(base,ended_at=date(60),max_elevation=75),
+                     dict(base,ended_at=date(60),receiver_serial=None),
+                     dict(base,ended_at=date(60),result="CANCELLED"),
+                     dict(base,ended_at=date(60),simulated=True),
+                     dict(base,ended_at=date(-60)),
+                     dict(base,ended_at=date(8*86400))])
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);path=root/missions.SOURCE;path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(rows));before=path.read_bytes()
+            data=missions.snapshot(root,"7d",now=now)
+            trend=data["satellite_performance"]
+            self.assertEqual(trend["status"],"ok")
+            self.assertEqual(trend["eligible_missions"],9)
+            self.assertEqual(trend["missing_match_fields"],1)
+            self.assertEqual(trend["total_cohorts"],4)
+            r=trend["cohorts"][0]
+            self.assertEqual((r["prior_completed"],r["current_completed"]),(3,3))
+            self.assertEqual(r["success_change_pp"],33.3)
+            self.assertEqual(r["snr_change_db"],3)
+            self.assertEqual(r["quality_change_pp"],20)
+            self.assertIsNone(trend["cohorts"][1]["snr_change_db"])
+            self.assertNotIn("private-serial",json.dumps(data))
+            compact=missions.model_evidence(data)["satellite_performance"]
+            self.assertEqual(compact["rows"][0][compact["columns"].index("snr_change_db")],3)
+            self.assertEqual(path.read_bytes(),before)
+            self.assertIsNone(missions.snapshot(root,"24h",now=now)["satellite_performance"])
+        no_snr=[dict(r,peak_snr_db=None) for r in rows[:6]]
+        self.assertIsNone(missions.matched_trends(no_snr,"7d",now)["cohorts"][0]["snr_change_db"])
+        self.assertEqual(missions.matched_trends([], "all", now)["status"],"insufficient")
+
     def test_missing_empty_corrupt_and_limits(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); path=root/missions.SOURCE

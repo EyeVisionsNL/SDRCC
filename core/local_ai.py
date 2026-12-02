@@ -443,7 +443,10 @@ def infer(question, evidence=None):
                     "Directional rows use the supplied columns in order. Insufficient directional data is unknown; do not infer causes, blind spots, individual targets or positions. "
                     "Mission history is limited to retained records, known simulations excluded. Cancelled and unknown results are excluded from the success denominator. "
                     "Peak SNR is in dB, not linear percent; group counts and available measurements matter. "
-                    "Do not claim a causal elevation, satellite or receiver advantage from observational data. "
+                    "Satellite performance compares equal windows within matched recorded satellite, pipeline, physical receiver and elevation band. "
+                    "Read the compact rows in supplied column order; use only supplied changes, dB for SNR and percentage points for success or quality. "
+                    "At least three completed missions and three measured values per window are required for corresponding changes. "
+                    "No causal elevation, satellite, gain, antenna or receiver advantage can be established from observational data. "
                     "No future pass predictions. Give useful checks and cautious recommendations, not invented facts."
                 )
             if kind == "aviation_comparison":
@@ -879,6 +882,8 @@ def api_inspect():
             model_data = local_ai_advisor.model_evidence(evidence)
         if kind == "reception_performance":
             model_data = local_ai_performance.model_evidence(evidence)
+        if kind == "mission_analyst":
+            model_data = local_ai_missions.model_evidence(evidence)
         if kind == "rf_optimization":
             model_data = local_ai_rf.model_evidence(evidence)
         answer = infer(question.strip(), evidence=model_data)

@@ -76,11 +76,79 @@ def group_summary(rows, key):
         "omitted_groups":max(0,len(ordered)-MAX_GROUPS)}
 
 
+def elevation_band(elevation):
+    return 0 if elevation<30 else 1 if elevation<60 else 2
+
+
+ELEVATION_LABELS=("0–29°","30–59°","60–90°")
+TREND_LIMIT=6
+TREND_MIN=3
+TREND_SCOPE=("Two equal non-overlapping windows within the selected period (All: last 60 days). "
+             "Only dated known completed missions, no known simulations. Match exact recorded satellite, pipeline, physical receiver serial and maximum elevation band. "
+             "Receiver serial is used locally for matching, never returned. At least 3 completed missions in each window for success comparison and 3 measured values in each for SNR/quality. "
+             "SNR change is dB, success and recorded quality score changes are percentage points. "
+             "No controlled test of antenna, gain, receiver, weather or propagation; no causal conclusions. Missing data is unknown.")
+
+
+def matched_trends(rows, period, now):
+    span=PERIODS[period] or 60*86400
+    middle=now-span/2
+    start=now-span
+    base={"scope":TREND_SCOPE,"prior_start_utc":reception.utc(int(start)),
+          "current_start_utc":reception.utc(int(middle)),"end_utc":reception.utc(int(now)),
+          "min_samples":TREND_MIN}
+    cohorts=defaultdict(lambda:[[],[]])
+    excluded=0
+    eligible=0
+    for row in rows:
+        stamp=timestamp(row.get("ended_at"))
+        if (simulated(row) or stamp is None or not start<stamp<=now
+                or str(row.get("result") or "").strip().upper() not in COMPLETED):
+            continue
+        satellite,pipeline,serial=(str(row.get(k) or "").strip() for k in ("satellite","pipeline","receiver_serial"))
+        elev=numeric(row.get("max_elevation"),0,90)
+        if (not all(v and v.casefold() not in ("unknown","-","none","n/a") and len(v)<=128 for v in (satellite,pipeline,serial))
+                or elev is None):
+            excluded+=1
+            continue
+        eligible+=1
+        cohorts[(satellite,pipeline,serial,elevation_band(elev))][int(stamp>middle)].append(row)
+    result=[]
+    for (satellite,pipeline,serial,band),(prior,current) in cohorts.items():
+        p,c=summary(prior),summary(current)
+        enough=p["completed"]>=TREND_MIN and c["completed"]>=TREND_MIN
+        def delta(field,count):
+            return round(c[field]-p[field],2) if enough and c[count]>=TREND_MIN and p[count]>=TREND_MIN and c[field] is not None and p[field] is not None else None
+        # A label change must not split a known physical receiver; a serial
+        # must not be used as a display label. Number cohorts independently.
+        labels={safe_label(r.get("receiver")) for r in prior+current if r.get("receiver") and serial not in str(r["receiver"])}
+        result.append({"satellite":safe_label(satellite),"pipeline":safe_label(pipeline),
+            "receiver":", ".join(sorted(labels))[:64] if labels else "Recorded hardware",
+            "elevation":ELEVATION_LABELS[band],
+            "prior_completed":p["completed"],"current_completed":c["completed"],
+            "prior_success_pct":p["success_pct"],"current_success_pct":c["success_pct"],
+            "success_change_pp":delta("success_pct","completed"),
+            "prior_snr_db":p["peak_snr_mean_db"],"current_snr_db":c["peak_snr_mean_db"],
+            "prior_snr_samples":p["snr_samples"],"current_snr_samples":c["snr_samples"],
+            "snr_change_db":delta("peak_snr_mean_db","snr_samples"),
+            "prior_quality_pct":p["quality_mean_pct"],"current_quality_pct":c["quality_mean_pct"],
+            "prior_quality_samples":p["quality_samples"],"current_quality_samples":c["quality_samples"],
+            "quality_change_pp":delta("quality_mean_pct","quality_samples"),
+            "status":"comparable" if enough else "insufficient"})
+    result.sort(key=lambda r:(-min(r["prior_completed"],r["current_completed"]),
+                             -(r["prior_completed"]+r["current_completed"]),r["satellite"],r["pipeline"],r["receiver"],r["elevation"]))
+    for index,row in enumerate(result[:TREND_LIMIT],1):
+        row["cohort"]=index
+    return dict(base,status="ok" if any(r["status"]=="comparable" for r in result) else "insufficient",
+                eligible_missions=eligible,missing_match_fields=excluded,total_cohorts=len(result),
+                omitted_cohorts=max(0,len(result)-TREND_LIMIT),cohorts=result[:TREND_LIMIT])
+
+
 def elevation_summary(rows):
     groups={"0–29°":[],"30–59°":[],"60–90°":[],"Unknown":[]}
     for row in rows:
         v=numeric(row.get("max_elevation"),0,90)
-        key="Unknown" if v is None else "0–29°" if v<30 else "30–59°" if v<60 else "60–90°"
+        key="Unknown" if v is None else ELEVATION_LABELS[elevation_band(v)]
         groups[key].append(row)
     return [{"name":key,**{k:v for k,v in summary(items).items() if k in (
         "missions","completed","success_pct","peak_snr_mean_db","snr_samples")}}
@@ -123,4 +191,20 @@ def snapshot(root, period="all", *, now=None):
     return dict(base,status="ok" if selected else "no_missions",retained_records=len(rows),
                 excluded_simulations=excluded,undated_records=undated,
                 summary=summary(selected),satellites=group_summary(selected,"satellite"),
-                receivers=group_summary(selected,"receiver"),elevation=elevation_summary(selected))
+                receivers=group_summary(selected,"receiver"),elevation=elevation_summary(selected),
+                satellite_performance=matched_trends(selected,period,now) if period!="24h" else None)
+
+
+def model_evidence(data):
+    trends=data.get("satellite_performance")
+    if not trends:
+        return data
+    # Compact row encoding, leaving the full evidence in the browser.
+    columns=("cohort","satellite","pipeline","receiver","elevation","status",
+             "prior_completed","current_completed","prior_success_pct","current_success_pct","success_change_pp",
+             "prior_snr_db","current_snr_db","prior_snr_samples","current_snr_samples","snr_change_db",
+             "prior_quality_pct","current_quality_pct","prior_quality_samples","current_quality_samples","quality_change_pp")
+    compact={k:v for k,v in trends.items() if k!="cohorts"}
+    compact["columns"]=list(columns)
+    compact["rows"]=[[row[k] for k in columns] for row in trends["cohorts"]]
+    return dict(data,satellite_performance=compact)
