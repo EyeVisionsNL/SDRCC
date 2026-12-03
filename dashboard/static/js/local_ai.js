@@ -160,6 +160,19 @@
           "Mean altitude: "+numberUnit(data.altitude_mean_ft,"ft")+" · Mean speed: "+numberUnit(data.speed_mean_knots,"kn"),
           "Max range: "+numberUnit(data.max_range_nm,"NM")+" · Station rate: "+numberUnit(data.message_rate_station,"msg/s"),
           ...aviationFieldLines(data.field_quality));
+        if(data.query_plan?.filters && data.query_result){
+          const p=data.query_plan, f=p.filters, r=data.query_result;
+          lines.push("Exact selection: "+p.target+" · "+r.count+" unique targets"+(p.motion?" · "+p.motion:""));
+          for(const [field,unit] of [["altitude","ft"],["speed","knots"]]){
+            for(const side of ["min","max"]){
+              const value=f[side+"_"+field+"_"+unit];
+              if(value==null)continue;
+              const inclusive=f[side+"_"+field+"_inclusive"];
+              lines.push((field==="altitude"?"Reported altitude":"Ground speed")+" "+(side==="min"?(inclusive?"≥":">"):(inclusive?"≤":"<"))+" "+value+" "+unit);
+            }
+          }
+          lines.push("Missing / invalid required fields (type selection; may overlap): "+JSON.stringify(r.unknown_fields||{}));
+        }
       }
       evidenceText.textContent=lines.join("\n");
       return;

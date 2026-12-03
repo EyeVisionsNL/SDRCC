@@ -22,7 +22,7 @@ def is_live_question(question):
 
 # Bounded count grammar. Unsupported filters must not become exact counts.
 _COUNT_PREFIX = re.compile(r"^(?:(?:en|and)\s+)?(?P<language>hoeveel|how many)\s+(.+)$", re.I)
-_RADIUS_SUFFIX = re.compile(r"(?:^|\s+)(?:binnen|within)\s+\d+(?:[.,]\d+)?\s*(?:km|kilometers?|nm|zeemijl(?:en)?|nautical miles?)$", re.I)
+_RADIUS_CLAUSE = re.compile(r"(?<!\w)(?:binnen|within)\s+\d+(?:[.,]\d+)?\s*(?:km|kilometers?|nm|zeemijl(?:en)?|nautical miles?)(?=\s|$)", re.I)
 _NOW_SUFFIX = re.compile(r"\s+(?:nu|momenteel|now|currently)$", re.I)
 _ALL = r"(?:vliegtuigen|aircraft|airplanes)"
 _HELI = r"(?:helikopters|helicopters)"
@@ -33,67 +33,189 @@ _MOTION_PATTERNS = {
     "ground": r"(?:staan op de grond|zijn op de grond|are on the ground|on the ground)",
 }
 _FOLLOW_PREFIX = re.compile(r"^(?:daarvan|ervan|daaronder|of those|of them|of these)(?:\s+|$)", re.I)
+_RECEIVE = r"(?:ontvang ik|zie ik|heb ik|do I receive|can I see|are there|zijn er)"
+_NUMBER = r"-?\d+(?:[.,]\d+)?"
+_UNIT = r"(?:ft|feet|foot|voet|knopen|knots?|kts?)"
+_RANGE = re.compile(r"(?:tussen|between)\s+(?P<low>"+_NUMBER+r")(?:\s*(?P<first_unit>"+_UNIT+r"))?\s+(?:en|and)\s+(?P<high>"+_NUMBER+r")\s*(?P<unit>"+_UNIT+r")\b",re.I)
+_COMPARE = re.compile(r"(?P<operator>sneller dan|harder dan|faster than|langzamer dan|slower than|meer dan|minder dan|greater than|less than|ten minste|at least|at most|minstens|hoogstens|maximaal|boven|onder|above|below|over|under)\s+(?P<value>"+_NUMBER+r")\s*(?P<unit>"+_UNIT+r")\b",re.I)
+_LOWER = {"sneller dan","harder dan","faster than","meer dan","greater than","ten minste","at least","minstens","boven","above","over"}
+_INCLUSIVE = {"ten minste","at least","minstens","at most","hoogstens","maximaal"}
+_SPEED_ONLY = {"sneller dan","harder dan","faster than","langzamer dan","slower than"}
+# The observer already uses these plausibility bounds for aggregate fields.
+_NUMERIC_FIELDS = {"altitude":("ft",(-2000,70000)), "speed":("knots",(0,2000))}
+
+
+def _field(unit):
+    return "altitude" if unit.lower() in ("ft","feet","foot","voet") else "speed"
+
+
+def _numeric_clause(text):
+    """Parse one complete comparison or inclusive range; no unit guessing."""
+    match = _RANGE.match(text)
+    if match:
+        field = _field(match["unit"])
+        if match["first_unit"] and _field(match["first_unit"]) != field:
+            raise ValueError("Use the same unit on both range bounds.")
+        unit, limits = _NUMERIC_FIELDS[field]
+        low, high = (float(match[key].replace(",",".")) for key in ("low","high"))
+        if not limits[0] <= low <= high <= limits[1]:
+            raise ValueError(f"Invalid ADS-B {field} range ({limits[0]}–{limits[1]} {unit}).")
+        return field,{f"min_{field}_{unit}":low,f"max_{field}_{unit}":high,
+                      f"min_{field}_inclusive":True,f"max_{field}_inclusive":True},match.end()
+    match = _COMPARE.match(text)
+    if not match:
+        return None
+    field = _field(match["unit"])
+    operator = match["operator"].lower()
+    if operator in _SPEED_ONLY and field != "speed":
+        return None
+    unit, limits = _NUMERIC_FIELDS[field]
+    value = float(match["value"].replace(",","."))
+    if not limits[0] <= value <= limits[1]:
+        raise ValueError(f"Invalid ADS-B {field} filter ({limits[0]}–{limits[1]} {unit}).")
+    side = "min" if operator in _LOWER else "max"
+    return field,{f"{side}_{field}_{unit}":value,f"{side}_{field}_inclusive":operator in _INCLUSIVE},match.end()
+
+
+def _merge_numeric(previous,current):
+    result={}
+    for field,(unit,_) in _NUMERIC_FIELDS.items():
+        bounds=maritime.intersect_bounds(previous,current,field=field,unit=unit,label=f"ADS-B {field}")
+        if any(bounds[f"{side}_{field}_{unit}"] is not None for side in ("min","max")):
+            result.update(bounds)
+    return result
+
+
+def _tail(text):
+    """Consume only allowlisted phrases and AND-combined numeric clauses."""
+    text=text.strip()
+    if not text or re.fullmatch(_RECEIVE,text,re.I):
+        return None,{}
+    text=re.sub(r"^(?:die|that|which)\s+","",text,flags=re.I)
+    motion=None
+    for key,pattern in _MOTION_PATTERNS.items():
+        match=re.match(pattern+r"(?=\s|$)",text,re.I)
+        if match:
+            motion=key
+            text=text[match.end():].strip()
+            break
+    if not text:
+        return (motion,{}) if motion else None
+    # A connector or ordinary flight/receive verb can precede the numeric
+    # clauses, but only exact comparisons may supply a bound.
+    if motion is None:
+        text=re.sub(r"^(?:"+_RECEIVE+r"|vliegen|vliegt|fly|flying|are flying)\s+","",text,flags=re.I)
+    elif re.match(r"^(?:en|and)\s+",text,re.I):
+        text=re.sub(r"^(?:en|and)\s+","",text,flags=re.I)
+    filters={}
+    for _ in range(4):
+        text=re.sub(r"^(?:(?:met|with)\s+(?:(?:een|a|the|gemelde|reported)\s+)*(?:(?:hoogte|altitude|snelheid|speed|ground speed|grondsnelheid)\s+(?:van\s+|of\s+)?)?|op\s+een\s+hoogte\s+van\s+)","",text,flags=re.I).strip()
+        clause=_numeric_clause(text)
+        if clause is None:
+            return None
+        field,bounds,consumed=clause
+        filters=_merge_numeric(filters,bounds)
+        text=text[consumed:].strip()
+        if not text:
+            return motion,filters
+        text=re.sub(r"^(?:en|and)\s+","",text,flags=re.I)
+        # Allow motion after the numeric clause as well, but never OR,
+        # negation, unrecognized conditions or a second conflicting motion.
+        matched=next((key for key,pattern in _MOTION_PATTERNS.items() if re.fullmatch(pattern,text,re.I)),None)
+        if matched is not None:
+            if motion is not None and matched != motion:
+                return None
+            return matched,filters
+    return None
+
+
+def _one_plan(question,previous,default_radius):
+    q=question.strip().rstrip("?.!").strip()
+    match=_COUNT_PREFIX.fullmatch(q)
+    if not match or HISTORY_WORDS.search(q) or HELP_QUERY.search(q):
+        return None
+    nl=match.group("language").lower()=="hoeveel"
+    rest=_NOW_SUFFIX.sub("",match.group(2).strip())
+    radii=list(_RADIUS_CLAUSE.finditer(rest))
+    if len(radii)>1:
+        raise ValueError("Specify one supported radius in km.")
+    radius_text=radii[0].group(0) if radii else ""
+    if radii:
+        r=radii[0]
+        rest=(rest[:r.start()]+" "+rest[r.end():]).strip()
+    rest=_NOW_SUFFIX.sub("",rest).strip()
+    rest=" ".join(rest.split())
+    follow_match=_FOLLOW_PREFIX.match(rest)
+    follow=bool(follow_match or (not rest and radius_text and re.match(r"^(?:en|and)\s+",q,re.I)))
+    if follow:
+        if previous is None:
+            return None
+        if follow_match:
+            rest=rest[follow_match.end():].strip()
+        target=previous["target"]
+        motion=previous["motion"]
+        filters=previous.get("filters",{})
+        if re.fullmatch(r"(?:zijn|are)\s+"+_HELI,rest,re.I):
+            target="helicopters"
+        elif rest:
+            parsed=_tail(rest)
+            if parsed is None:
+                return None
+            requested,new_filters=parsed
+            if requested is None and not new_filters:
+                return None
+            if requested and motion and requested!=motion:
+                return None
+            motion=requested or motion
+            filters=_merge_numeric(filters,new_filters)
+        elif not radius_text:
+            return None
+    else:
+        noun=re.match(r"^("+_ALL+"|"+_HELI+r")(?:\s+|$)",rest,re.I)
+        if not noun:
+            return None
+        target="helicopters" if re.fullmatch(_HELI,noun.group(1),re.I) else "aircraft"
+        parsed=_tail(rest[noun.end():])
+        if parsed is None:
+            return None
+        motion,filters=parsed
+    if motion=="ground" and filters:
+        raise ValueError("Altitude and speed filters exclude reported ground aircraft.")
+    radius=maritime.question_radius(radius_text,previous["radius_km"] if follow else default_radius,RADII)
+    plan={"radius_km":radius,"target":target,"motion":motion,"language":"nl" if nl else "en"}
+    if filters:
+        plan["filters"]=filters
+    return plan
 
 
 def query_plan(question, conversation=(), default_radius=25):
-    """Count supported live selections; never reuse previous answer numbers."""
+    """Count bounded live selections; never reuse previous answer numbers."""
     previous=None
-    questions=[turn["question"] for turn in conversation]+[question]
-    for index,q in enumerate(questions):
-        q=q.strip().rstrip("?.!").strip()
-        match=_COUNT_PREFIX.fullmatch(q)
-        if not match or HISTORY_WORDS.search(q) or HELP_QUERY.search(q):
-            previous=None
-            continue
-        nl=match.group("language").lower()=="hoeveel"
-        rest=_NOW_SUFFIX.sub("",match.group(2).strip())
-        radius_match=_RADIUS_SUFFIX.search(rest)
-        radius_text=radius_match.group(0) if radius_match else ""
-        if radius_match:
-            rest=rest[:radius_match.start()].strip()
-        rest=_NOW_SUFFIX.sub("",rest).strip()
-        follow_match=_FOLLOW_PREFIX.match(rest)
-        follow=bool(follow_match or (not rest and radius_text and re.match(r"^(?:en|and)\s+",q,re.I)))
-        if follow:
-            if previous is None:
-                continue
-            if follow_match:
-                rest=rest[follow_match.end():].strip()
-            target=previous["target"]
-            motion=previous["motion"]
-            if re.fullmatch(r"(?:zijn|are)\s+"+_HELI,rest,re.I):
-                target="helicopters"
-            elif rest:
-                matched=next((key for key,pattern in _MOTION_PATTERNS.items() if re.fullmatch(pattern,rest,re.I)),None)
-                if matched is None or (motion is not None and motion!=matched):
-                    previous=None
-                    continue
-                motion=matched
-            elif not radius_text:
-                previous=None
-                continue
-        else:
-            noun=re.match(r"^("+_ALL+"|"+_HELI+r")(?:\s+|$)",rest,re.I)
-            if not noun:
-                previous=None
-                continue
-            target="helicopters" if re.fullmatch(_HELI,noun.group(1),re.I) else "aircraft"
-            tail=rest[noun.end():].strip()
-            motion=None
-            if tail and not re.fullmatch(r"(?:ontvang ik|zie ik|heb ik|do I receive|can I see|are there)",tail,re.I):
-                motion=next((key for key,pattern in _MOTION_PATTERNS.items() if re.fullmatch(pattern,tail,re.I)),None)
-                if motion is None:
-                    previous=None
-                    continue
+    for turn in conversation:
         try:
-            radius=maritime.question_radius(radius_text,previous["radius_km"] if follow else default_radius,RADII)
+            previous=_one_plan(turn["question"],previous,default_radius)
         except ValueError:
-            if index==len(questions)-1:
-                raise
             previous=None
-            continue
-        previous={"radius_km":radius,"target":target,"motion":motion,"language":"nl" if nl else "en"}
-    return previous
+    return _one_plan(question,previous,default_radius)
+
+
+def _numeric_description(filters,nl):
+    parts=[]
+    for field,(unit,_) in _NUMERIC_FIELDS.items():
+        bounds=[]
+        for side in ("min","max"):
+            value=filters.get(f"{side}_{field}_{unit}")
+            if value is None:
+                continue
+            inclusive=filters.get(f"{side}_{field}_inclusive")
+            word=({"min":("minstens","boven"),"max":("hoogstens","onder")} if nl else
+                  {"min":("at least","above"),"max":("at most","below")})[side][0 if inclusive else 1]
+            bounds.append(f"{word} {value:g}")
+        if bounds:
+            label=("gemelde hoogte" if field=="altitude" else "gemelde grondsnelheid") if nl else ("reported altitude" if field=="altitude" else "reported ground speed")
+            units="voet" if nl and field=="altitude" else "knopen" if nl else unit
+            parts.append(label+" "+(" en " if nl else " and ").join(bounds)+" "+units)
+    return (" en " if nl else " and ").join(parts)
 
 
 def query_answer(evidence, plan):
@@ -105,9 +227,17 @@ def query_answer(evidence, plan):
         return ("Actuele ADS-B-gegevens zijn niet beschikbaar; dit is geen telling van nul vliegtuigen."
                 if nl else "Live ADS-B data is unavailable; this is not a zero-aircraft count.")
     target,motion=plan["target"],plan["motion"]
+    filters=plan.get("filters",{})
     count=evidence.get(target)
     unknown=None
-    if motion=="ground":
+    unknown_fields={}
+    if filters:
+        result=evidence.get("query_result",{})
+        if evidence.get("query_plan")!=plan or type(result.get("count")) is not int:
+            return ("Geen betrouwbare gefilterde ADS-B-telling beschikbaar." if nl else "No reliable filtered ADS-B count is available.")
+        count=result["count"]
+        unknown_fields=result.get("unknown_fields",{})
+    elif motion=="ground":
         count=evidence.get("helicopters_ground" if target=="helicopters" else "ground_aircraft")
     elif motion:
         counts=evidence.get("helicopter_vertical_motion" if target=="helicopters" else "vertical_motion") or {}
@@ -118,19 +248,33 @@ def query_answer(evidence, plan):
     if nl:
         noun=("helikopter" if count==1 else "helikopters") if target=="helicopters" else ("vliegtuig" if count==1 else "vliegtuigen")
         suffix={None:"","ground":" met gemelde grondstatus","Climbing":" met gemelde stijgsnelheid van minstens 500 ft/min","Descending":" met gemelde daalsnelheid van minstens 500 ft/min","Near level":" met gemelde verticale snelheid tussen -500 en 500 ft/min"}[motion]
+        if filters:
+            suffix+=(" en " if suffix else " met ")+_numeric_description(filters,True)
         answer=f"Binnen {radius} km van de ingestelde Home Position ontvang je momenteel {count} {'uniek' if count==1 and target=='aircraft' else 'unieke'} {noun}{suffix}."
         if target=="aircraft":
             answer+=" Dit totaal omvat ook helikopters; gronddoelen zoals voertuigen zijn uitgesloten."
         if unknown:
             answer+=f" Verticale snelheid onbekend voor {unknown} ontvangen doelen in deze selectie."
+        if filters:
+            for field,label in (("altitude","hoogte"),("speed","grondsnelheid"),("motion","verticale snelheid")):
+                if unknown_fields.get(field):
+                    answer+=f" Onbekende of ongeldige {label} bij {unknown_fields[field]} doelen in de typeselectie (uitgesloten als dit veld vereist is)."
+            answer+=" Gemelde grondstatus is uitgesloten; de leeftijd van afzonderlijke meetvelden is niet gegarandeerd."
         return answer+"\n\nBron: actuele, unieke ADS-B-posities van maximaal 30 seconden oud; geen historische samples."
     noun=("helicopter" if count==1 else "helicopters") if target=="helicopters" else "aircraft"
     suffix={None:"","ground":" reporting ground status","Climbing":" reporting climb rate of at least 500 ft/min","Descending":" reporting descent rate of at least 500 ft/min","Near level":" reporting vertical rate between -500 and 500 ft/min"}[motion]
+    if filters:
+        suffix+=(" and " if suffix else " with ")+_numeric_description(filters,False)
     answer=f"Within {radius} km of the configured Home Position, you currently receive {count} unique {noun}{suffix}."
     if target=="aircraft":
         answer+=" This includes helicopters and excludes surface vehicles."
     if unknown:
         answer+=f" Vertical rate is unknown for {unknown} received targets in this selection."
+    if filters:
+        for field,label in (("altitude","altitude"),("speed","ground speed"),("motion","vertical rate")):
+            if unknown_fields.get(field):
+                answer+=f" Missing or invalid {label} for {unknown_fields[field]} targets in the type selection (excluded when this field is required)."
+        answer+=" Reported ground status is excluded; individual field ages are not guaranteed."
     return answer+"\n\nSource: live unique ADS-B positions at most 30 seconds old; not historical samples."
 
 
@@ -272,7 +416,7 @@ def quality_snapshot(payload,now):
     return dict(field_quality(selected["rows"]),status="ok",snapshot_epoch=selected["stamp"])
 
 
-def summarize(payload, home, radius, now):
+def summarize(payload, home, radius, now, *, selection=None):
     from core import traffic_map
     selected=positioned_rows(payload,now)
     if selected["status"]!="ok":
@@ -291,6 +435,9 @@ def summarize(payload, home, radius, now):
     speeds=[]
     ranges=[]
     ground=helicopters=helicopters_ground=surface=aircraft_count=0
+    filters=selection.get("filters",{}) if selection else {}
+    filtered_count=0
+    unknown_fields={"altitude":0,"speed":0,"motion":0}
     for row,distance in local:
         category=str(row.get("category") or "").upper()
         if category in ("C1","C2","C3","C4","C5"):
@@ -339,7 +486,22 @@ def summarize(payload, home, radius, now):
         speed=finite(row.get("gs"))
         if speed is not None and 0<=speed<=2000:
             speeds.append(speed)
-    return {"status":"ok","aircraft":aircraft_count,"helicopters":helicopters,"ground_aircraft":ground,
+        if filters and (selection["target"]=="aircraft" or helicopter):
+            matches=True
+            for field,(unit,limits) in _NUMERIC_FIELDS.items():
+                if not any(filters.get(f"{side}_{field}_{unit}") is not None for side in ("min","max")):
+                    continue
+                value=altitude if field=="altitude" else speed
+                if value is None or not limits[0]<=value<=limits[1]:
+                    unknown_fields[field]+=1
+                if not maritime.bounds_match(value,filters,field=field,unit=unit,limits=limits):
+                    matches=False
+            if selection["motion"]:
+                if motion=="Unknown":
+                    unknown_fields["motion"]+=1
+                matches=matches and motion==selection["motion"]
+            filtered_count+=int(matches)
+    result={"status":"ok","aircraft":aircraft_count,"helicopters":helicopters,"ground_aircraft":ground,
             "helicopters_ground":helicopters_ground,"helicopter_vertical_motion":helicopter_vertical,
             "surface_targets_excluded":surface,"altitude_mean_ft":round(sum(altitudes)/len(altitudes)) if altitudes else None,
             "altitude_samples":len(altitudes),"speed_mean_knots":round(sum(speeds)/len(speeds),1) if speeds else None,
@@ -347,9 +509,12 @@ def summarize(payload, home, radius, now):
             "altitude_bands":bins,"categories":dict(sorted(cats.items())),"vertical_motion":vertical,
             "vertical_rate_sources":vertical_sources,"vertical_threshold_fpm":500,"source_rows":selected["source_rows"],
             "field_quality":field_quality(row for row,_ in local)}
+    if filters:
+        result.update(query_plan=selection,query_result={"count":filtered_count,"unknown_fields":unknown_fields})
+    return result
 
 
-def snapshot(root, radius, *, now=None):
+def snapshot(root, radius, *, now=None, selection=None):
     if type(radius) is not int or radius not in RADII:
         raise ValueError("Unsupported aviation radius")
     from core import config, receiver_monitor, local_ai_health
@@ -362,7 +527,7 @@ def snapshot(root, radius, *, now=None):
     if state["state"]!="active":
         return dict(base,status="inactive" if state["state"]=="inactive" else "unavailable",reason="ADS-B service not confirmed active.")
     payload=fresh_json(receiver_monitor.READSB_AIRCRAFT_FILES,now,5)
-    data=summarize(payload,config.get_home_position(),radius,now)
+    data=summarize(payload,config.get_home_position(),radius,now,selection=selection)
     stats=fresh_json(receiver_monitor.READSB_STATS_FILES,now,15)
     window=decoder_window(stats,now)
     base["decoder_window"]=window

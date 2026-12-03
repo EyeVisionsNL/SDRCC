@@ -827,7 +827,9 @@ def api_chat():
             evidence = local_ai_aviation.comparison(ROOT)
         elif live_adsb:
             _progress = "Reading live ADS-B observations..."
-            evidence = local_ai_aviation.snapshot(ROOT, aviation_radius)
+            evidence = (local_ai_aviation.snapshot(ROOT, aviation_radius, selection=aviation_selection)
+                        if aviation_selection and aviation_selection.get("filters")
+                        else local_ai_aviation.snapshot(ROOT, aviation_radius))
         elif vessel_query is not None:
             _progress = "Reading vessel observations and native track..."
             evidence = (local_ai_maritime.vessel_snapshot(vessel_query) if vessel_period=="1h"
