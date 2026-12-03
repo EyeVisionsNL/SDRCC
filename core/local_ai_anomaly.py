@@ -76,7 +76,7 @@ ADVICE = {
     "adsb_fields":"Check readsb data quality and decoder logs. Local plausibility bounds are not flight safety limits; missing or asynchronous fields are not proof of a fault.",
     "ais_density":"Compare reception coverage and normal port traffic patterns. This is a received-count anomaly, not proof of congestion or a fault.",
     "ais_motion":"Check ordinary vessel observations in AIS-Catcher. Port manoeuvres and stale or incorrect AIS fields can explain a speed change; this is not a distress alert.",
-    "ais_course":"Review received course reports; harbour turns and navigation manoeuvres may be normal.",
+    "ais_course":"Review unexpected course reports and local vessel evidence. Slow turns with corroborated departure or reverse-motion context are informational, not verified normal harbour operations.",
     "ais_loop":"Review the quality and coverage of received tracks. Circular manoeuvres may be normal; no intent is inferred.",
     "ais_consistency":"Check AIS report freshness, decoder data quality and RF reception. Inconsistent fields are not proof of spoofing or interference.",
     "ais_service":"Check AIS service logs and receiver recovery history. Use existing recovery controls only when safe.",
@@ -410,7 +410,10 @@ def motion_observations(payload, now, *, navigation=False):
                 course=None
             name=str(vessel.get("name") or "")
             name=" ".join("".join(c for c in name if 32<=ord(c)<=126).split())[:40]
-            observations[ident]=(stamp,speed,course,vessel["lat"],vessel["lon"],name if name!=ident else "")
+            heading=finite(raw.get("heading"))
+            if heading is not None and not 0<=heading<360:
+                heading=None
+            observations[ident]=(stamp,speed,course,vessel["lat"],vessel["lon"],name if name!=ident else "",heading)
         else:
             observations[ident]=(stamp,speed)
     return observations
@@ -481,6 +484,54 @@ def navigation_interval(a,b):
     return distance,conflict
 
 
+# Conservative first-stage context. This is not a port map or an inference
+# of the master's intention. Keep the existing warning for unknown context.
+MANOEUVRE_MAX_SPEED=6.0
+MANOEUVRE_CONTEXT_SECONDS=300
+
+
+def reported_heading(point):
+    from core.local_ai_maritime import finite
+    value=finite(point[6]) if len(point)>6 else None
+    return value if value is not None and 0<=value<360 else None
+
+
+def position_bearing(a,b):
+    """Initial bearing from two distinct reported positions, not hull heading."""
+    lat1,lat2=math.radians(a[3]),math.radians(b[3])
+    lon_delta=math.radians(b[4]-a[4])
+    x=math.sin(lon_delta)*math.cos(lat2)
+    y=math.cos(lat1)*math.sin(lat2)-math.sin(lat1)*math.cos(lat2)*math.cos(lon_delta)
+    return math.degrees(math.atan2(x,y))%360
+
+
+def course_context(points,index):
+    """Return possible manoeuvre context, never a verified safe/normal label."""
+    from core.local_ai_maritime import distance_km
+    a,b,c=points[index:index+3]
+    if max(p[1] for p in (a,b,c))>MANOEUVRE_MAX_SPEED:
+        return None
+    if abs(course_delta(position_bearing(b,c),c[2]))>35:
+        return None
+    hb,hc=reported_heading(b),reported_heading(c)
+    if hb is not None and hc is not None and abs(course_delta(hb,hc))<=30:
+        if all(abs(course_delta(h,p[2]))>=150 for h,p in ((hb,b),(hc,c))):
+            return "possible_reverse"
+    # Two distinct consecutive near-stationary reports preceding departure,
+    # near the turn itself. No inference of a berth or port.
+    for i in range(index-1,0,-1):
+        first,last=points[i-1:i+1]
+        if a[0]-first[0]>MANOEUVRE_CONTEXT_SECONDS:
+            break
+        if max(first[1],last[1])>.5:
+            continue
+        if distance_km(first[3],first[4],last[3],last[4])>.08:
+            continue
+        if all(distance_km(last[3],last[4],p[3],p[4])<=.5 for p in (a,b,c)):
+            return "possible_departure"
+    return None
+
+
 LOCAL_VESSEL_LIMIT=3
 
 
@@ -506,6 +557,8 @@ def navigation_checks(previous, observations, now):
     eligible={key:0 for key in NAV_RULES}
     hits={key:0 for key in NAV_RULES}
     examples={key:[] for key in NAV_RULES}
+    manoeuvres={"possible_departure":0,"possible_reverse":0}
+    manoeuvre_examples=[]
     for ident,point in observations.items():
         old=[p for p in previous.get(ident,[]) if 0<=now-p[0]<=NAV_WINDOW_SECONDS]
         if old:
@@ -524,6 +577,8 @@ def navigation_checks(previous, observations, now):
         # Check recent triples; do not combine different vessels or windows.
         course_possible=consistency_hit=course_hit=False
         course_example=consistency_example=None
+        contextual_example=None
+        contextual_kind=None
         for i in range(len(points)-2):
             a,b,c=points[i:i+3]
             if now-c[0]>NAV_EVENT_SECONDS:
@@ -539,9 +594,23 @@ def navigation_checks(previous, observations, now):
                     and min(intervals[i][0],intervals[i+1][0])>=.02):
                 course_possible=True
                 if abs(course_delta(a[2],b[2]))>=90 and abs(course_delta(b[2],c[2]))<=30:
-                    course_hit=True
-                    course_example=local_vessel_evidence(ident,a,c,
-                        f"COG {a[2]:.1f} -> {b[2]:.1f} -> {c[2]:.1f} deg; change {abs(course_delta(a[2],b[2])):.1f} deg; SOG {a[1]:.1f}/{b[1]:.1f}/{c[1]:.1f} kn")
+                    measurement=f"COG {a[2]:.1f} -> {b[2]:.1f} -> {c[2]:.1f} deg; change {abs(course_delta(a[2],b[2])):.1f} deg; SOG {a[1]:.1f}/{b[1]:.1f}/{c[1]:.1f} kn"
+                    context=course_context(points,i)
+                    if context is None:
+                        course_hit=True
+                        course_example=local_vessel_evidence(ident,a,c,measurement+"; no corroborated manoeuvre context")
+                    else:
+                        contextual_kind=context
+                        contextual_example=local_vessel_evidence(ident,a,c,measurement)
+                        if context=="possible_reverse":
+                            contextual_example["measurement"]+=f"; reported heading {reported_heading(b):.1f}/{reported_heading(c):.1f} deg"
+                        else:
+                            contextual_example["measurement"]+="; two recent nearby stationary reports"
+        # An unexplained course candidate on the same vessel takes precedence.
+        if contextual_kind and not course_hit:
+            manoeuvres[contextual_kind]+=1
+            if len(manoeuvre_examples)<LOCAL_VESSEL_LIMIT:
+                manoeuvre_examples.append(dict(contextual_example,classification=contextual_kind))
         for key,example in (("ais_course",course_example),("ais_consistency",consistency_example)):
             if example is not None and len(examples[key])<LOCAL_VESSEL_LIMIT:
                 examples[key].append(example)
@@ -587,6 +656,15 @@ def navigation_checks(previous, observations, now):
                                comparable_count=eligible[key])
         else:
             checks[key]=result("unknown","Waiting for sufficient distinct fresh reports and required AIS fields")
+    if eligible["ais_course"]:
+        course=checks["ais_course"]
+        total=sum(manoeuvres.values())
+        course["manoeuvre_counts"]=manoeuvres
+        course["manoeuvre_examples"]=manoeuvre_examples
+        if total:
+            if not hits["ais_course"]:
+                course["detail"]="No unexplained confirmed course change in the retained window."
+            course["detail"]+=f" Informational context: {manoeuvres['possible_departure']} possible departure / turning, {manoeuvres['possible_reverse']} possible reverse motion; not verified normal or safe."
     return checks,history
 
 
@@ -1086,7 +1164,7 @@ class Monitor:
                                        severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()},
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. AIS raw input checks require distinct native byte and message counters from the same runtime; three unchanged intervals after previous input confirm an observation, missing diagnostics never trigger restart. Optional confirmed AIS and ADS-B flow restarts use existing Receiver Manager authority, one attempt per episode and independent 15-minute cooldowns; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair; optional guarded decoder restarts only."}
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. At <=6 kn, corroborated recent nearby stationary reports or opposing stable reported heading plus aligned ground displacement are informational, not proof of normal harbour manoeuvres. Unexplained changes still warn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. AIS raw input checks require distinct native byte and message counters from the same runtime; three unchanged intervals after previous input confirm an observation, missing diagnostics never trigger restart. Optional confirmed AIS and ADS-B flow restarts use existing Receiver Manager authority, one attempt per episode and independent 15-minute cooldowns; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair; optional guarded decoder restarts only."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now
