@@ -1878,6 +1878,12 @@
                 <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-anomaly-save">Save</button>
                 <span class="ai-subtitle" title="MQTT uses the existing Emergency Monitor broker on a separate topic. Auto AI: new alerts only, max one per 15 min. Receiver ownership and update guards apply to automatic restarts.">Auto restart: confirmed raw input stall only, once per incident, 15 min cooldown per decoder.</span>
             </div>
+            <div class="ai-anomaly-settings" id="local-ai-voice-settings" hidden>
+                <span>Voice Alerts</span>
+                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-toggle">Enable voice alerts</button>
+                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-test">Test voice</button>
+                <span class="ai-subtitle" id="local-ai-voice-status" role="status">Off · this browser tab only. Local English voice; confirmed technical alerts and automatic recovery events.</span>
+            </div>
             <p class="ai-subtitle" id="local-ai-inspect-status" role="status" aria-live="polite">Read-only observations.</p>
             <div class="ai-observer-grid" id="local-ai-inspect-metrics"></div>
             <div class="ai-observer-workspace">

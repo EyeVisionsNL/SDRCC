@@ -709,15 +709,103 @@
     detailTable("Recent transitions",["Time (local)","Event","Check","Observation"],data.history.map(e=>[localHealthTime(e.timestamp),e.transition,e.title,[e.detail,...localVesselLines(e)].join(" · ")]),1);
     note(data.scope||"");
   }
+  // Use the existing 30-second badge poll, not a second monitoring loop.
+  const voiceSettings=by("local-ai-voice-settings"), voiceToggle=by("local-ai-voice-toggle"),
+    voiceTest=by("local-ai-voice-test"), voiceStatus=by("local-ai-voice-status");
+  let voiceEnabled=false, voiceAudio=null, voiceBaseline=null, voiceSeen=new Map(),
+      voiceQueue=[], voiceGeneration=0, voicePlaying=false, anomalyPollBusy=false;
+  function selectVoiceEvents(batch,baseline,seen){
+    if(!Number.isFinite(batch?.epoch)||!Number.isFinite(baseline))return [];
+    for(const [id,stamp] of seen)if(batch.epoch-stamp>120)seen.delete(id);
+    const fresh=[];
+    for(const event of Array.isArray(batch.events)?batch.events:[]){
+      if(!event||typeof event.id!=="string"||!Number.isFinite(event.epoch)||
+         typeof event.code!=="string"||!/^[a-z_]+$/.test(event.code)||event.code==="test"||
+         event.epoch<=baseline||batch.epoch-event.epoch>120||event.epoch>batch.epoch||seen.has(event.id))continue;
+      seen.set(event.id,event.epoch);
+      fresh.push(event);
+    }
+    // A burst of incidents must not produce an unbounded audio queue.
+    return fresh.sort((a,b)=>a.epoch-b.epoch).slice(-3);
+  }
+  function stopVoice(message="Off · this browser tab only."){
+    voiceEnabled=false;voiceGeneration++;voiceBaseline=null;voiceSeen.clear();voiceQueue=[];
+    voicePlaying=false;
+    if(voiceAudio){voiceAudio.onended=null;voiceAudio.onerror=null;voiceAudio.pause();}
+    voiceToggle.textContent="Enable voice alerts";
+    voiceStatus.textContent=message;
+  }
+  function playVoice(code,done){
+    if(!voiceAudio)voiceAudio=new Audio();
+    const generation=voiceGeneration;
+    voicePlaying=true;
+    voiceAudio.onended=()=>{if(generation===voiceGeneration){voicePlaying=false;done();}};
+    const fail=()=>{if(generation===voiceGeneration)stopVoice("Voice unavailable or playback blocked. Use Test voice to retry.");};
+    voiceAudio.onerror=fail;
+    voiceAudio.src="/api/local-ai/voice-audio/"+encodeURIComponent(code);
+    try{Promise.resolve(voiceAudio.play()).catch(fail);}catch(_){fail();}
+  }
+  function drainVoice(){
+    if(!voiceEnabled||voicePlaying||document.hidden||!voiceQueue.length)return;
+    const event=voiceQueue.shift();
+    playVoice(event.code,drainVoice);
+  }
+  function testVoice(arm){
+    stopVoice();
+    const generation=voiceGeneration;
+    voiceStatus.textContent="Playing local voice test…";
+    playVoice("test",()=>{
+      if(generation!==voiceGeneration)return;
+      if(arm){
+        voiceEnabled=true;voiceBaseline=null;
+        voiceToggle.textContent="Disable voice alerts";
+        voiceStatus.textContent="Voice enabled · waiting for live alert baseline.";
+        void updateAnomalyBadge();
+      }else voiceStatus.textContent="Voice test finished · alerts off.";
+    });
+  }
+  voiceToggle.addEventListener("click",()=>voiceEnabled||voicePlaying?stopVoice():testVoice(true));
+  voiceTest.addEventListener("click",()=>testVoice(voiceEnabled));
+  document.addEventListener("visibilitychange",()=>{
+    if(document.hidden&&voiceEnabled){
+      voiceGeneration++;voiceBaseline=null;voiceSeen.clear();voiceQueue=[];voicePlaying=false;
+      if(voiceAudio){voiceAudio.onended=null;voiceAudio.onerror=null;voiceAudio.pause();}
+      voiceStatus.textContent="Voice paused · dashboard not visible.";
+    }else if(!document.hidden&&voiceEnabled)void updateAnomalyBadge();
+  });
   async function updateAnomalyBadge(){
-    if(!anomalyCount)return; // Embedded Intelligence has no desktop navigation badge.
+    if((!anomalyCount&&!voiceEnabled)||anomalyPollBusy)return;
+    anomalyPollBusy=true;
+    const generation=voiceGeneration;
     try{
-      const data=await api("anomaly-status");
+      const data=await api("anomaly-status"+(voiceEnabled?"?voice=1":""));
       const count=Math.max(0,(data.active_count||0)-(adsbAvailable?0:(data.adsb_active_count||0))-(aisAvailable?0:(data.ais_active_count||0)));
-      anomalyCount.hidden=!data.enabled||!count;
-      anomalyCount.textContent=String(count||"");
-      anomalyCount.title=count+" open technical alerts · click to view";
-    }catch(_){anomalyCount.hidden=true;}
+      if(anomalyCount){
+        anomalyCount.hidden=!data.enabled||!count;
+        anomalyCount.textContent=String(count||"");
+        anomalyCount.title=count+" open technical alerts · click to view";
+      }
+      if(voiceEnabled&&generation===voiceGeneration&&!document.hidden){
+        if(!data.voice||data.status!=="monitoring"){
+          voiceBaseline=null;voiceSeen.clear();voiceQueue=[];
+          voiceStatus.textContent="Voice enabled · waiting for active monitoring.";
+        }else if(voiceBaseline===null){
+          // First observation is a baseline, never a historical replay.
+          voiceBaseline=data.voice.epoch;
+          voiceStatus.textContent="Voice enabled · listening for new technical alerts.";
+        }else{
+          voiceQueue=[...voiceQueue,...selectVoiceEvents(data.voice,voiceBaseline,voiceSeen)].slice(-3);
+          voiceStatus.textContent="Voice enabled · listening for new technical alerts.";
+          drainVoice();
+        }
+      }
+    }catch(_){
+      if(anomalyCount)anomalyCount.hidden=true;
+      if(voiceEnabled&&generation===voiceGeneration){
+        voiceBaseline=null;voiceSeen.clear();voiceQueue=[];
+        voiceStatus.textContent="Voice paused · station connection unavailable.";
+      }
+    }finally{anomalyPollBusy=false;}
   }
   if(anomalyCount) anomalyCount.addEventListener("click",()=> {
     if(!pending) {
@@ -1073,7 +1161,7 @@
     memoryTools.hidden=next!=="station_memory";
     rfTools.hidden=next!=="rf_optimization";
     rfCurrent=null;
-    anomalySettings.hidden=next!=="anomaly_detection";
+    anomalySettings.hidden=voiceSettings.hidden=next!=="anomaly_detection";
     by("local-ai-briefing-date-field").hidden=next!=="daily_briefing";
     by("local-ai-advisor-hours-field").hidden=next!=="mission_advisor";
     anomalyDirty=false;
@@ -1138,6 +1226,8 @@
     renderMemoryControls(busy || !s?.enabled || !s?.installed);
     renderRFControls(busy || !s?.enabled || !s?.installed);
     anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalyRecovery.disabled=anomalyAISRecovery.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed;
+    voiceToggle.disabled=voiceTest.disabled=!s?.enabled||!s?.installed;
+    if(s&&(!s.enabled||!s.installed)&&(voiceEnabled||voicePlaying))stopVoice("Off · Local AI unavailable.");
     for(const button of inspectData.querySelectorAll("[data-anomaly-action]")) {
       if(!button.dataset.originalDisabled)button.dataset.originalDisabled=String(button.disabled);
       button.disabled=busy || !s?.enabled || !s?.installed || button.dataset.originalDisabled==="true";

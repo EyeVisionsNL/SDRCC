@@ -43,6 +43,22 @@ const root = path.join(__dirname, "..");
   assert(ui.includes('Time (local)') && ui.includes('dataset.recoveryOutcome'), "Recovery outcome styling missing");
   assert(ui.includes('Active Technical Alerts') && ui.includes('api("anomaly-action"'), "Actionable technical alerts missing");
   assert(ui.includes('anomalyCount.addEventListener("click"'), "Alert badge navigation missing");
+  const voiceSource=ui.slice(ui.indexOf("  function selectVoiceEvents("),ui.indexOf("  function stopVoice("));
+  const selectVoiceEvents=new Function(voiceSource+"\nreturn selectVoiceEvents;")();
+  const seen=new Map(), baseline=1000, batch={epoch:1040,events:[
+    {id:"old",code:"usb_identity_opened",epoch:999},
+    {id:"a",code:"usb_identity_opened",epoch:1010},
+    {id:"b",code:"adsb_failed",epoch:1020},
+    {id:"a",code:"usb_identity_opened",epoch:1010},
+    {id:"bad",code:"test",epoch:1025},
+    {id:"future",code:"adsb_verified",epoch:1050}]};
+  assert.deepEqual(selectVoiceEvents(batch,baseline,seen).map(e=>e.id),["a","b"]);
+  assert.deepEqual(selectVoiceEvents(batch,baseline,seen),[]);
+  assert.deepEqual(selectVoiceEvents(batch,1040,new Map()),[]);
+  assert.deepEqual(selectVoiceEvents({epoch:1200,events:batch.events},baseline,seen),[]);
+  assert(ui.includes('voiceBaseline=data.voice.epoch'));
+  assert(ui.includes('voiceEnabled?"?voice=1":""'));
+  for(const id of ["voice-toggle","voice-test"])assert(section.includes('id="local-ai-'+id+'"'));
   const source = ui.slice(ui.indexOf("  function renderAIAnswer("), ui.indexOf("  function showEvidence("));
   const makeNode = tag => ({tagName:tag.toUpperCase(), textContent:"", children:[], append(...nodes){this.children.push(...nodes);}});
   const fakeDocument = {createElement:makeNode, createTextNode:text=>({tagName:"#TEXT",textContent:text,children:[]})};

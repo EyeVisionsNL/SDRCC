@@ -636,6 +636,28 @@ class LocalAI(unittest.TestCase):
             self.assertEqual(self.client.post("/api/local-ai/memory",json={"action":"import"},headers={"Origin":"https://foreign.example"}).status_code,403)
         self.assertFalse(ai.LOCK.locked())
 
+    def test_voice_alert_api_is_optional_and_fixed(self):
+        from core import local_ai_anomaly, local_ai_voice
+        from unittest.mock import Mock
+        monitor=Mock()
+        monitor.snapshot.return_value={"enabled":True,"status":"monitoring","active":[],"history":[]}
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(local_ai_anomaly,"instance",return_value=monitor),patch.object(local_ai_voice,"snapshot",return_value={"epoch":1000,"events":[]}) as observe,patch.object(local_ai_voice,"audio",return_value=(b"local audio","audio/mpeg")) as synth,patch.object(ai,"infer") as infer:
+            self.assertNotIn("voice",self.client.get("/api/local-ai/anomaly-status").get_json())
+            observe.assert_not_called()
+            self.assertEqual(self.client.get("/api/local-ai/anomaly-status?voice=1").get_json()["voice"]["epoch"],1000)
+            observe.assert_called_once()
+            response=self.client.get("/api/local-ai/voice-audio/test")
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.mimetype,"audio/mpeg")
+            self.assertEqual(response.data,b"local audio")
+            self.assertEqual(self.client.get("/api/local-ai/voice-audio/user-text").status_code,404)
+            synth.assert_called_once_with("test")
+            infer.assert_not_called()
+        with patch.object(ai,"enabled",return_value=False),patch.object(local_ai_voice,"audio") as synth:
+            self.assertEqual(self.client.get("/api/local-ai/voice-audio/test").status_code,503)
+            self.assertNotIn("voice",self.client.get("/api/local-ai/anomaly-status?voice=1").get_json())
+            synth.assert_not_called()
+
     def test_anomaly_read_and_settings_api(self):
         from core import local_ai_anomaly
         from unittest.mock import Mock
