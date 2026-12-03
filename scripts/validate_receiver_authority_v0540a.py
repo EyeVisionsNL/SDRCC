@@ -52,7 +52,7 @@ def write_external_configs(readsb: Path, ais: Path, ais_serial: str, adsb_serial
 
 
 def main() -> None:
-    from core import config, receiver_authority, receiver_registry
+    from core import config, features, receiver_authority, receiver_registry
     try:
         from core import receiver_monitor
     except ImportError as error:
@@ -96,6 +96,10 @@ def main() -> None:
     original_registry = yaml.safe_load(
         (ROOT / "config/receivers.yaml").read_text(encoding="utf-8")
     )
+    # The migration fixture represents an already bound legacy station, not
+    # the intentionally unbound clean-install registry shipped today.
+    for index, receiver in enumerate(original_registry["receivers"].values(), 1):
+        receiver.setdefault("hardware", {})["serial"] = f"TEST-RX{index:02d}"
     migrated_station, migrated_registry, report = migration.build_migration(
         original_station, original_registry
     )
@@ -122,6 +126,7 @@ def main() -> None:
     )
 
     previous_paths = {
+        "features": features.FEATURES_CONFIG,
         "station": config.STATION_CONFIG,
         "registry_config": config.RECEIVERS_CONFIG,
         "registry": receiver_registry.REGISTRY_FILE,
@@ -140,6 +145,8 @@ def main() -> None:
             write_yaml(station_file, migrated_station)
             write_yaml(registry_file, migrated_registry)
 
+            features.FEATURES_CONFIG = temp / "features.yaml"
+            write_yaml(features.FEATURES_CONFIG, {"features": {"ais": True, "adsb": True}})
             config.STATION_CONFIG = station_file
             config.RECEIVERS_CONFIG = registry_file
             receiver_registry.REGISTRY_FILE = registry_file
@@ -276,6 +283,7 @@ def main() -> None:
             check("standalone helper rewrites readsb safely", helper.read_readsb_serial() == "24006572")
             check("standalone helper rewrites AIS safely", helper.read_ais_serial() == "05419737")
     finally:
+        features.FEATURES_CONFIG = previous_paths["features"]
         config.STATION_CONFIG = previous_paths["station"]
         config.RECEIVERS_CONFIG = previous_paths["registry_config"]
         receiver_registry.REGISTRY_FILE = previous_paths["registry"]

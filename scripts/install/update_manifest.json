@@ -1917,7 +1917,8 @@
   ],
   "scripts/validate_receiver_authority_v0540a.py": [
     "5ef5b370887c0e6b84b2bcb9b52b451fe89f5c9e76b21256dffa81f5929c8ff3",
-    "2f03219d7937c69931184f449db40cf0bf30b22e0def23925d42c3107583b603"
+    "2f03219d7937c69931184f449db40cf0bf30b22e0def23925d42c3107583b603",
+    "42ea1cee33725bcf821ae9f132eb8a7cd48a7f07768b1b4f60c602f4d11ba7a8"
   ],
   "scripts/validate_receiver_flexibility_v0560q.py": [
     "57edef21e59be11b6f4005b04b8a9638ab0721b1cf8c04568f494d50336d766b",
