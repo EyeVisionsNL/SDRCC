@@ -46,7 +46,77 @@ QUERY_FOLLOW = re.compile(r"\b(?:daarvan|ervan|daaronder|degene|die|dat|those|th
 QUERY_RADIUS_FOLLOW = re.compile(r"^\s*(?:en|and)\s+(?:hoeveel|how many|welke|which)\b", re.I)
 QUERY_NOUN = re.compile(r"\b(?:ships?|vessels?|schepen|schip|vaartuig\w*|sleepboten|sleepboot|tugs?|tankers?|cargo|vrachtschepen|vrachtschip|containerschepen)\b", re.I)
 QUERY_OTHER = re.compile(r"\b(?:berichten|messages?|samples?|signalen|signals?|percentage|gemiddeld\w*|average|maximaal|maximum|bereik|range|atis|marifoon|vhf|bestemming|destination|naar|richting|koers|course|lengte|length|stillig\w*|stilst\w*|stationary|anchored|moored|langzamer|slower|geschiedenis|history|knop|button|menu|tabblad|install\w*|instell\w*|settings|configur\w*|hoe werkt|how to)\b", re.I)
-QUERY_SPEED = re.compile(r"\b(?:sneller dan|harder dan|faster than|above|over|meer dan)\s+(\d+(?:[.,]\d+)?)\s*(?:knopen|knot(?:s)?|kt|kts)\b", re.I)
+# Speeds are reported SOG, never inferred from movement or destination.
+_SPEED_NUMBER = r"(\d+(?:[.,]\d+)?)"
+_SPEED_UNIT = r"(?:knopen|knots?|kts?)"
+QUERY_SPEED_RANGE = re.compile(r"\b(?:tussen|between)\s+" + _SPEED_NUMBER + r"(?:\s*" + _SPEED_UNIT + r")?\s+(?:en|and)\s+" + _SPEED_NUMBER + r"\s*" + _SPEED_UNIT + r"\b", re.I)
+QUERY_SPEED = re.compile(r"\b(sneller dan|harder dan|faster than|above|over|meer dan|langzamer dan|slower than|below|under|minder dan|less than|minstens|ten minste|at least|hoogstens|at most|maximaal)\s+" + _SPEED_NUMBER + r"\s*" + _SPEED_UNIT + r"\b", re.I)
+_SPEED_LOWER = {"sneller dan", "harder dan", "faster than", "above", "over", "meer dan", "minstens", "ten minste", "at least"}
+_SPEED_INCLUSIVE = {"minstens", "ten minste", "at least", "hoogstens", "at most", "maximaal"}
+# Strip only recognized complete clauses, then reject stray numbers, units,
+# comparisons and unsupported words rather than pretending to count them.
+_SPEED_REMAINDER = re.compile(r"^(?:(?:hoeveel|how|many|aantal|count|welke|which|list|noem|toon|en|and|daarvan|ervan|daaronder|of|those|these|them|degene|die|dat|zijn|is|are|varen|vaart|sailing|sail|moving|receive|ontvang|ontvangen|ik|we|do|you|i|zie|heb|see|currently|nu|momenteel|current|active|actief|binnen|within|met|with|een|a|the|gemelde|reported|snelheid|speed|schepen|schip|ships?|vessels?|sleepboot|sleepboten|tugs?|tankers?|cargo|vrachtschepen|vrachtschip|containerschepen|container|ship|het|ligt|liggen|dichtstbijzijnd\w*|dichtst|dichts|bij|nearest|closest|mij|me|kan|je|noemen|alsjeblieft|please|dan)\b|[\s?.!,;])*$", re.I)
+
+
+def speed_selection(question):
+    """Return one complete speed clause, or reject unsupported comparisons."""
+    ranges = list(QUERY_SPEED_RANGE.finditer(question))
+    singles = list(QUERY_SPEED.finditer(question))
+    matches = ranges + singles
+    if not matches:
+        return None, question
+    if len(matches) != 1:
+        return None, question
+    match = matches[0]
+    if ranges:
+        low, high = (float(value.replace(",", ".")) for value in match.groups())
+        bounds = {"min_speed_knots":low, "max_speed_knots":high,
+                  "min_speed_inclusive":True, "max_speed_inclusive":True}
+    else:
+        operator, raw = match.groups()
+        operator = operator.lower()
+        value = float(raw.replace(",", "."))
+        prefix = "min" if operator in _SPEED_LOWER else "max"
+        bounds = {prefix+"_speed_knots":value, prefix+"_speed_inclusive":operator in _SPEED_INCLUSIVE}
+    if any(not 0 <= val <= 100 for key,val in bounds.items() if key.endswith("_knots")):
+        raise ValueError("Unsupported vessel speed filter (0–100 knots).")
+    if ranges and low > high:
+        raise ValueError("The lower vessel speed must not exceed the upper speed.")
+    return bounds, question[:match.start()] + " " + question[match.end():]
+
+
+def intersect_speed(previous, current):
+    """An explicit subset follow-up narrows, never widens, its speed filter."""
+    result = {}
+    for prefix in ("min", "max"):
+        key, inclusive = prefix+"_speed_knots", prefix+"_speed_inclusive"
+        candidates = [(row[key], bool(row.get(inclusive))) for row in (previous, current)
+                      if row.get(key) is not None]
+        if candidates:
+            bound = (max if prefix == "min" else min)(value for value,_ in candidates)
+            result[key] = bound
+            result[inclusive] = all(flag for value,flag in candidates if value == bound)
+        else:
+            result[key] = None
+            result[inclusive] = False
+    low, high = result["min_speed_knots"], result["max_speed_knots"]
+    if low is not None and high is not None and (low > high or
+            low == high and not (result["min_speed_inclusive"] and result["max_speed_inclusive"])):
+        raise ValueError("The combined vessel speed filters do not overlap.")
+    return result
+
+
+def speed_matches(value, plan):
+    low, high = plan.get("min_speed_knots"), plan.get("max_speed_knots")
+    if low is None and high is None:
+        return True
+    value = finite(value)
+    if value is None or not 0 <= value <= 100:
+        return False
+    return ((low is None or value > low or value == low and plan.get("min_speed_inclusive",False))
+            and (high is None or value < high or value == high and plan.get("max_speed_inclusive",False)))
+
+
 QUERY_DUTCH = re.compile(r"\b(?:hoeveel|aantal|welke|dichtst\s*bij|dichts\s*bij|dichtstbijzijnd\w*|noem(?:en)?|toon|daarvan|ervan|daaronder|degene|schepen|sleepboten)\b", re.I)
 QUERY_RADIUS = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(km|kilometers?|nm|zeemijl(?:en)?|nautical miles?)\b(?!\s*/)", re.I)
 
@@ -68,39 +138,47 @@ def query_plan(question, conversation=(), default_radius=DEFAULT_RADIUS):
     """Recognize bounded NL/EN live queries; inherit only prior user filters."""
     previous = None
     for q in [turn["question"] for turn in conversation] + [question]:
-        if HISTORY_WORDS.search(q) or AVIATION_WORDS.search(q) or QUERY_OTHER.search(q):
+        if HISTORY_WORDS.search(q) or AVIATION_WORDS.search(q):
             previous = None
             continue
+        speed_clause, remainder = speed_selection(q)
+        if QUERY_OTHER.search(remainder):
+            previous = None
+            continue
+        if speed_clause is not None:
+            clean = QUERY_RADIUS.sub(" ", remainder)
+            if not _SPEED_REMAINDER.fullmatch(clean):
+                previous = None
+                continue
         explicit = bool(QUERY_NOUN.search(q))
         follow = bool(previous and (QUERY_FOLLOW.search(q)
                       or (QUERY_NEAREST.search(q) and not explicit)
-                      or (not explicit and QUERY_RADIUS_FOLLOW.search(q) and QUERY_RADIUS.search(q))))
+                      or (not explicit and QUERY_RADIUS_FOLLOW.search(q) and (QUERY_RADIUS.search(q) or speed_clause is not None))))
         operation = ("nearest" if QUERY_NEAREST.search(q) else
                      "count" if QUERY_COUNT.search(q) else
                      "list" if QUERY_LIST.search(q) else None)
         if not operation or not (explicit or follow):
             previous = None
             continue
-        if re.search(r"\b(?:minder dan|less than|below|at least|ten minste|exactly|precies)\b", q, re.I):
+        if re.search(r"\b(?:minder dan|less than|below|under|at least|ten minste|minstens|hoogstens|at most|exactly|precies|tussen|between|sneller dan|faster than|langzamer dan|slower than)\b", remainder, re.I):
             previous = None
             continue
         profiles = [name for name, pattern in PROFILE_WORDS.items() if re.search(pattern, q, re.I)]
-        # Multiple types and unsupported comparisons are not exact queries.
-        if len(profiles) > 1 or re.search(r"\b(?:geen|zonder|except|excluding|without|not|niet|of|or)\b", q, re.I) and not QUERY_FOLLOW.search(q):
+        # Never change an inherited type to a different type in a subset query.
+        negation = re.sub(r"\bof (?:those|these|them)\b", "", remainder, flags=re.I)
+        if (len(profiles) > 1 or re.search(r"\b(?:geen|zonder|except|excluding|without|not|niet|of|or)\b", negation, re.I)
+                or (follow and profiles and previous["profile"] not in (None, profiles[0]))):
             previous = None
             continue
-        speed_match = QUERY_SPEED.search(q)
-        if re.search(r"\b(?:knopen|knots?|kts?)\b", q, re.I) and not speed_match:
+        if re.search(r"\b(?:knopen|knots?|kts?)\b", remainder, re.I):
             previous = None
             continue
-        speed = float(speed_match.group(1).replace(",", ".")) if speed_match else (previous["min_speed_knots"] if follow else None)
-        if speed is not None and not 0 <= speed <= 100:
-            raise ValueError("Unsupported vessel speed filter.")
+        speed = intersect_speed(previous if follow else {}, speed_clause or {})
         radius = question_radius(q, previous["radius_km"] if follow else default_radius, RADII)
         previous = {
             "radius_km": radius, "operation": operation,
             "profile": profiles[0] if profiles else (previous["profile"] if follow else None),
-            "min_speed_knots": speed,
+            **speed,
             "language": "nl" if QUERY_DUTCH.search(q) else "en",
         }
     return previous
@@ -123,9 +201,14 @@ def query_answer(evidence):
     profile = plan["profile"]
     label = ({"tug": "sleepboten", "tanker": "tankers", "cargo": "vrachtschepen"}.get(profile, "schepen")
              if nl else {"tug": "tugs", "tanker": "tankers", "cargo": "cargo vessels"}.get(profile, "vessels"))
-    speed = plan["min_speed_knots"]
-    if speed is not None:
-        label += (f" met gemelde snelheid boven {speed:g} knopen" if nl else f" with reported speed above {speed:g} knots")
+    low, high = plan.get("min_speed_knots"), plan.get("max_speed_knots")
+    bounds = []
+    if low is not None:
+        bounds.append(("minstens" if plan.get("min_speed_inclusive") else "boven") + f" {low:g}" if nl else ("at least" if plan.get("min_speed_inclusive") else "above") + f" {low:g}")
+    if high is not None:
+        bounds.append(("hoogstens" if plan.get("max_speed_inclusive") else "onder") + f" {high:g}" if nl else ("at most" if plan.get("max_speed_inclusive") else "below") + f" {high:g}")
+    if bounds:
+        label += (" met gemelde snelheid " + " en ".join(bounds) + " knopen" if nl else " with reported speed " + " and ".join(bounds) + " knots")
     n = result["count"]
     if n == 1:
         if nl:
@@ -142,7 +225,7 @@ def query_answer(evidence):
             lead += "\n" + "\n".join(lines)
         if result["names_limited"] or (n and not examples):
             lead += "\n\n" + ("De namenlijst is beperkt; niet alle ontvangen schepen worden individueel getoond." if nl else "The name list is limited; not all received vessels are shown individually.")
-    if speed is not None and result["speed_unknown"]:
+    if bounds and result["speed_unknown"]:
         lead += "\n\n" + (f"Snelheid onbekend voor {result['speed_unknown']} schepen in deze typeselectie." if nl else f"Speed is unknown for {result['speed_unknown']} vessels in this type selection.")
     return lead + "\n\n" + ("Bron: actuele, gevalideerde AIS-posities van maximaal 5 minuten oud; geen historische samples." if nl else "Source: live validated AIS positions no more than 5 minutes old; not historical samples.")
 
@@ -297,17 +380,15 @@ def summarize(payload, home, radius, *, question=None, selection=None):
               "source_rows":len(rows),"freshness_seconds":MAX_AGE}
     if selection is not None:
         profile = selection["profile"]
-        minimum = selection["min_speed_knots"]
         typed = [(d, v) for d, v in local if profile is None or v.get("render_profile") == profile]
-        filtered = [(d, v) for d, v in typed if minimum is None or
-                    (finite(v.get("speed_knots")) is not None and finite(v.get("speed_knots")) > minimum)]
+        filtered = [(d, v) for d, v in typed if speed_matches(v.get("speed_knots"), selection)]
         allowed_ids = {id(v) for _, v in ordinary}
         visible = [(d, v) for d, v in filtered if id(v) in allowed_ids]
         names = [{"name": str(v["name"])[:60], "distance_km": round(d, 1),
                   "speed_knots": v.get("speed_knots")} for d, v in visible[:MAX_EXAMPLES]]
         result["query_result"] = {
             "count": len(filtered), "examples": names,
-            "speed_unknown": sum(finite(v.get("speed_knots")) is None for _, v in typed),
+            "speed_unknown": sum(finite(v.get("speed_knots")) is None or not 0 <= finite(v.get("speed_knots")) <= 100 for _, v in typed),
             "names_limited": len(names) < len(filtered),
         }
     if question is not None:

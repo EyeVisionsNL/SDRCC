@@ -356,6 +356,25 @@ class LocalAI(unittest.TestCase):
             history.assert_not_called()
             self.assertEqual(self.client.post("/api/local-ai/chat",json={"question":"Hoeveel schepen binnen 30 km?"}).status_code,400)
 
+    def test_combined_ais_speed_queries_do_not_invoke_model(self):
+        from core import local_ai_maritime as maritime, config, receiver_monitor, local_ai_health
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        rows=[{"mmsi":f"12345678{i}","lat":51.9,"lon":4.31,"validated":1,"last_signal":20,"speed":speed,"shiptype":52,"shipname":f"TUG {i}"}
+              for i,speed in enumerate((3,5,7,10,12,None),1)]
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer") as infer,patch.object(config,"get_home_position",return_value=home),patch.object(local_ai_health,"observe_service",return_value={"state":"active"}),patch.object(receiver_monitor,"_read_ais_ships",return_value=(rows,None)) as read,patch.object(maritime,"atis_history",return_value={"status":"ok"}):
+            conversation=[]
+            for question,count in (("Hoeveel sleepboten binnen 10 km varen tussen 5 en 10 knopen?",3),
+                                   ("En hoeveel daarvan varen sneller dan 5 knopen?",2),
+                                   ("Welke ligt dichtstbij?",2),
+                                   ("En hoeveel binnen 25 km?",2)):
+                response=self.client.post("/api/local-ai/chat",json={"question":question,"conversation":conversation})
+                self.assertEqual(response.status_code,200,response.get_json())
+                data=response.get_json()
+                self.assertEqual(data["evidence"]["ais"]["query_result"]["count"],count)
+                conversation.append({"question":question,"answer":"untrusted old count 999"})
+            self.assertEqual(read.call_count,4)
+            infer.assert_not_called()
+
     def test_exact_user_followup_wording_keeps_ten_km_and_nearest_tug(self):
         from core import local_ai_maritime as maritime, local_ai_reception, config, receiver_monitor, local_ai_health
         home={"configured":True,"latitude":51.9,"longitude":4.3}
