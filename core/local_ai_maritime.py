@@ -142,9 +142,9 @@ def question_radius(question, default, radii):
     return int(number)
 
 
-def query_plan(question, conversation=(), default_radius=DEFAULT_RADIUS):
+def query_plan(question, conversation=(), default_radius=DEFAULT_RADIUS, *, prior_plan=None):
     """Recognize bounded NL/EN live queries; inherit only prior user filters."""
-    previous = None
+    previous = prior_plan
     for q in [turn["question"] for turn in conversation] + [question]:
         if HISTORY_WORDS.search(q) or AVIATION_WORDS.search(q):
             previous = None
