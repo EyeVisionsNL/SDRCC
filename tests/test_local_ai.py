@@ -477,7 +477,7 @@ class LocalAI(unittest.TestCase):
             infer.assert_not_called()
             history.assert_not_called()
             self.assertEqual(self.client.post("/api/local-ai/chat",json={"question":"Hoeveel vliegtuigen binnen 30 km?"}).status_code,400)
-        for q in ("Hoeveel vliegtuigen zijn er boven 5000 ft?","Hoeveel vliegtuigen waren er gisteren?","Hoeveel vliegtuigen en schepen?","Hoeveel ADS-B berichten?"):
+        for q in ("Hoeveel vliegtuigen zijn er boven 5000 ft of onder 2000 ft?","Hoeveel vliegtuigen waren er gisteren?","Hoeveel vliegtuigen en schepen?","Hoeveel ADS-B berichten?"):
             self.assertIsNone(aviation.query_plan(q))
         plan=aviation.query_plan("And how many of those are helicopters?",[{"question":"How many aircraft within 100 km?","answer":"999"}])
         self.assertEqual((plan["radius_km"],plan["target"]),(100,"helicopters"))
@@ -485,6 +485,34 @@ class LocalAI(unittest.TestCase):
         self.assertIsNone(aviation.query_plan("Hoeveel daarvan dalen?",[{"question":"Hoeveel vliegtuigen stijgen?","answer":"999"}]))
         self.assertIn("0 unieke helikopters",aviation.query_answer({"radius_km":25,"status":"ok","helicopters_ground":0},aviation.query_plan("Hoeveel helikopters staan op de grond?")))
         self.assertIn("geen telling van nul",aviation.query_answer({"radius_km":25,"status":"unavailable"},aviation.query_plan("Hoeveel helikopters?")))
+
+    def test_combined_aviation_queries_use_live_snapshot_and_no_model(self):
+        from core import local_ai_aviation as aviation, local_ai_reception, config, receiver_monitor, local_ai_health
+        now=1770000000
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        def row(i,**kw):
+            return dict({"hex":f"{i:06x}","lat":51.9,"lon":4.31,"seen":1,"seen_pos":1,
+                         "category":"A3","alt_baro":6000,"gs":220,"baro_rate":600},**kw)
+        payload={"now":now,"aircraft":[row(1),row(2,gs=150),row(3,category="A7",lat=52.15),
+                 row(4,category="A7",gs=220),row(5,alt_baro=3000),row(6,baro_rate=-600)]}
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer") as infer,patch.object(local_ai_reception,"read_evidence") as history,patch.object(config,"get_home_position",return_value=home),patch.object(local_ai_health,"observe_service",return_value={"state":"active"}),patch.object(aviation.time,"time",return_value=now),patch.object(aviation,"fresh_json",side_effect=lambda paths,*args:payload if paths==receiver_monitor.READSB_AIRCRAFT_FILES else None) as read:
+            conversation=[]
+            qs=[("Hoeveel vliegtuigen stijgen boven 5000 voet binnen 50 km?",4),
+                ("En hoeveel daarvan vliegen sneller dan 200 knopen?",3),
+                ("En hoeveel daarvan zijn helikopters?",2),
+                ("En hoeveel binnen 10 km?",1)]
+            for question,count in qs:
+                r=self.client.post("/api/local-ai/chat",json={"question":question,"conversation":conversation})
+                self.assertEqual(r.status_code,200,r.get_json())
+                data=r.get_json()
+                self.assertEqual(data["evidence"]["query_result"]["count"],count)
+                conversation.append({"question":question,"answer":"Untrusted previous count 999"})
+            self.assertEqual(data["evidence"]["radius_km"],10)
+            self.assertEqual(data["evidence"]["query_plan"]["target"],"helicopters")
+            self.assertEqual(read.call_count,8)
+            infer.assert_not_called()
+            history.assert_not_called()
+            self.assertEqual(self.client.post("/api/local-ai/chat",json={"question":"Hoeveel vliegtuigen vliegen boven 80000 ft?"}).status_code,400)
 
     def test_vessel_chat_requires_identity_and_uses_read_only_source(self):
         from core import local_ai_maritime

@@ -85,11 +85,11 @@ def speed_selection(question):
     return bounds, question[:match.start()] + " " + question[match.end():]
 
 
-def intersect_speed(previous, current):
-    """An explicit subset follow-up narrows, never widens, its speed filter."""
+def intersect_bounds(previous, current, *, field, unit, label):
+    """Shared numeric interval logic; subset follow-ups only narrow bounds."""
     result = {}
     for prefix in ("min", "max"):
-        key, inclusive = prefix+"_speed_knots", prefix+"_speed_inclusive"
+        key, inclusive = f"{prefix}_{field}_{unit}", f"{prefix}_{field}_inclusive"
         candidates = [(row[key], bool(row.get(inclusive))) for row in (previous, current)
                       if row.get(key) is not None]
         if candidates:
@@ -99,22 +99,30 @@ def intersect_speed(previous, current):
         else:
             result[key] = None
             result[inclusive] = False
-    low, high = result["min_speed_knots"], result["max_speed_knots"]
+    low, high = result[f"min_{field}_{unit}"], result[f"max_{field}_{unit}"]
     if low is not None and high is not None and (low > high or
-            low == high and not (result["min_speed_inclusive"] and result["max_speed_inclusive"])):
-        raise ValueError("The combined vessel speed filters do not overlap.")
+            low == high and not (result[f"min_{field}_inclusive"] and result[f"max_{field}_inclusive"])):
+        raise ValueError(f"The combined {label} filters do not overlap.")
     return result
 
 
-def speed_matches(value, plan):
-    low, high = plan.get("min_speed_knots"), plan.get("max_speed_knots")
+def intersect_speed(previous, current):
+    return intersect_bounds(previous, current, field="speed", unit="knots", label="vessel speed")
+
+
+def bounds_match(value, plan, *, field, unit, limits):
+    low, high = plan.get(f"min_{field}_{unit}"), plan.get(f"max_{field}_{unit}")
     if low is None and high is None:
         return True
     value = finite(value)
-    if value is None or not 0 <= value <= 100:
+    if value is None or not limits[0] <= value <= limits[1]:
         return False
-    return ((low is None or value > low or value == low and plan.get("min_speed_inclusive",False))
-            and (high is None or value < high or value == high and plan.get("max_speed_inclusive",False)))
+    return ((low is None or value > low or value == low and plan.get(f"min_{field}_inclusive",False))
+            and (high is None or value < high or value == high and plan.get(f"max_{field}_inclusive",False)))
+
+
+def speed_matches(value, plan):
+    return bounds_match(value, plan, field="speed", unit="knots", limits=(0,100))
 
 
 QUERY_DUTCH = re.compile(r"\b(?:hoeveel|aantal|welke|dichtst\s*bij|dichts\s*bij|dichtstbijzijnd\w*|noem(?:en)?|toon|daarvan|ervan|daaronder|degene|schepen|sleepboten)\b", re.I)

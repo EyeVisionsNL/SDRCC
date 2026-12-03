@@ -52,6 +52,61 @@ class AviationTests(unittest.TestCase):
         for q in ("ADS-B afgelopen week","Welke schepen en vliegtuigen zie ik nu?","Waar vind ik de ADS-B knop?","How many flights yesterday?"):
             self.assertFalse(aviation.is_live_question(q))
 
+    def test_combined_numeric_filters_reuse_fresh_observer(self):
+        now=1770000000
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        def row(i,**kw):
+            return dict({"hex":f"{i:06x}","lat":51.9,"lon":4.31,"seen":1,"seen_pos":1,
+                         "category":"A3","alt_baro":6000,"gs":210,"baro_rate":600},**kw)
+        payload={"now":now,"aircraft":[row(1),row(2,alt_baro=5000,gs=200),row(3,alt_baro=10000,gs=250),
+                 row(4,alt_baro=10001),row(5,gs=199),row(6,category="A7",alt_baro=None,alt_geom=7000),
+                 row(7,category="A7",gs=None),row(8,alt_baro="ground"),row(9,category="C1"),
+                 row(10,seen_pos=31),row(11,lat=54),row(12,baro_rate=-600),
+                 row(13,baro_rate=None),row(1,seen_pos=10,gs=1),row(14,alt_baro=999999,gs=210)]}
+        q="Hoeveel vliegtuigen stijgen tussen 5000 en 10000 voet en minstens 200 knopen binnen 50 km?"
+        plan=aviation.query_plan(q)
+        self.assertEqual((plan["radius_km"],plan["motion"]),(50,"Climbing"))
+        self.assertEqual(plan["filters"]["min_altitude_ft"],5000)
+        self.assertTrue(plan["filters"]["max_altitude_inclusive"])
+        result=dict(aviation.summarize(payload,home,50,now,selection=plan),radius_km=50)
+        self.assertEqual(result["query_result"]["count"],4)
+        self.assertEqual(result["query_result"]["unknown_fields"],{"altitude":1,"speed":1,"motion":1})
+        self.assertIn("4 unieke vliegtuigen",aviation.query_answer(result,plan))
+        self.assertIn("gemelde grondsnelheid minstens 200 knopen",aviation.query_answer(result,plan))
+        self.assertNotIn("000001",json.dumps(result))
+        history=[{"question":q,"answer":"999"}]
+        q2="En hoeveel daarvan zijn helikopters?"
+        follow=aviation.query_plan(q2,history)
+        self.assertEqual(follow["filters"],plan["filters"])
+        self.assertEqual(follow["target"],"helicopters")
+        self.assertEqual(aviation.summarize(payload,home,50,now,selection=follow)["query_result"]["count"],1)
+        history.append({"question":q2,"answer":"999"})
+        narrower=aviation.query_plan("Hoeveel daarvan vliegen sneller dan 210 knopen?",history)
+        self.assertEqual(narrower["filters"]["min_speed_knots"],210)
+        self.assertFalse(narrower["filters"]["min_speed_inclusive"])
+        self.assertEqual(aviation.summarize(payload,home,50,now,selection=narrower)["query_result"]["count"],0)
+        history.append({"question":"Hoeveel daarvan vliegen sneller dan 210 knopen?","answer":"999"})
+        radius=aviation.query_plan("En hoeveel binnen 10 km?",history)
+        self.assertEqual((radius["radius_km"],radius["filters"],radius["motion"],radius["target"]),(10,narrower["filters"],"Climbing","helicopters"))
+        english=aviation.query_plan("How many aircraft within 50 km are flying above 5000 ft and below 250 knots?")
+        self.assertEqual((english["filters"]["min_altitude_ft"],english["filters"]["max_speed_knots"]),(5000,250))
+        self.assertEqual(english["language"],"en")
+        for question in ("Hoeveel vliegtuigen vliegen boven 5000 ft of onder 2000 ft?",
+                         "Hoeveel vliegtuigen vliegen niet boven 5000 ft?",
+                         "Hoeveel vliegtuigen vliegen boven 5000 ft naar Rotterdam?",
+                         "Hoeveel vliegtuigen vliegen precies 5000 ft?",
+                         "Hoeveel vliegtuigen vliegen sneller dan 5000 ft?",
+                         "Hoeveel vliegtuigen vliegen boven 5000 meter?"):
+            self.assertIsNone(aviation.query_plan(question),question)
+        for question in ("Hoeveel vliegtuigen vliegen tussen 10000 en 5000 ft?",
+                         "Hoeveel vliegtuigen vliegen boven 80000 ft?",
+                         "Hoeveel vliegtuigen staan op de grond en sneller dan 5 knopen?",
+                         "Hoeveel vliegtuigen vliegen tussen 5 ft en 10 knopen?"):
+            with self.assertRaises(ValueError,msg=question):
+                aviation.query_plan(question)
+        self.assertIn("geen telling van nul",aviation.query_answer({"radius_km":50,"status":"unavailable"},plan))
+        self.assertIn("Geen betrouwbare",aviation.query_answer({"radius_km":50,"status":"ok","aircraft":999},plan))
+
     def test_field_quality_uses_shared_freshness_and_excludes_ground(self):
         now=1770000000
         home={"configured":True,"latitude":51.9,"longitude":4.3}
