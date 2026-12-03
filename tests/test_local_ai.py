@@ -743,6 +743,80 @@ class LocalAI(unittest.TestCase):
             self.assertEqual(self.client.post("/api/local-ai/inspect",json={"kind":"rf_optimization","rf_id":True}).status_code,400)
         self.assertFalse(ai.LOCK.locked())
 
+    def test_long_live_context_survives_history_trimming_and_switches(self):
+        from core import local_ai_maritime as maritime, local_ai_aviation as aviation
+        from core import config, receiver_monitor, local_ai_health
+        now=1770000000
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        def vessel(i, speed=8, **kw):
+            return dict({"mmsi":f"12345678{i}","lat":51.9,"lon":4.31,"validated":1,"last_signal":10,
+                         "shiptype":52,"shipname":f"TUG {i}","speed":speed},**kw)
+        rows=[vessel(1),vessel(2,5),vessel(3,12),vessel(4,8,shiptype=70,shipname="CARGO FOUR"),vessel(5,8,lat=52.15)]
+        aircraft={"now":now,"aircraft":[{"hex":"aaaa01","lat":51.9,"lon":4.31,"seen":1,"seen_pos":1,
+                         "category":"A7","alt_baro":6000,"gs":220,"baro_rate":600}]}
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer",return_value="generic") as infer,patch.object(config,"get_home_position",return_value=home),patch.object(local_ai_health,"observe_service",return_value={"state":"active"}),patch.object(receiver_monitor,"_read_ais_ships",return_value=(rows,None)) as read,patch.object(maritime,"atis_history",return_value={"status":"ok"}),patch.object(aviation.time,"time",return_value=now),patch.object(aviation,"fresh_json",side_effect=lambda paths,*args:aircraft if paths==receiver_monitor.READSB_AIRCRAFT_FILES else None):
+            context=None
+            history=[]
+            def ask(question,expected,domain):
+                nonlocal context,history
+                response=self.client.post("/api/local-ai/chat",json={"question":question,"conversation":history,"query_context":context})
+                self.assertEqual(response.status_code,200,response.get_json())
+                data=response.get_json()
+                context=data["query_context"]
+                self.assertEqual(context["domain"],domain)
+                result=data["evidence"]["ais"]["query_result"] if domain=="ais" else data["evidence"]["query_result"]
+                self.assertEqual(result["count"],expected)
+                # Full-size multibyte answers can make the model excerpt empty.
+                history=(history+[{"question":question,"answer":"😀"*420}])[-3:]
+                return context["plan"]
+            ask("Hoeveel sleepboten varen tussen 5 en 10 knopen binnen 10 km?",2,"ais")
+            ask("En hoeveel daarvan varen sneller dan 5 knopen?",1,"ais")
+            for _ in range(7):
+                plan=ask("En nu?",1,"ais")
+                self.assertEqual((plan["radius_km"],plan["profile"],plan["min_speed_knots"],plan["max_speed_knots"]),(10,"tug",5,10))
+            rows.append(vessel(6,9))
+            ask("En hoeveel nu?",2,"ais")
+            plan=ask("En hoeveel binnen 50 km?",3,"ais")
+            self.assertEqual(plan["radius_km"],50)
+            self.assertEqual(read.call_count,11)
+            ask("Hoeveel vliegtuigen stijgen boven 5000 voet binnen 25 km?",1,"adsb")
+            ask("En hoeveel daarvan vliegen sneller dan 200 knopen?",1,"adsb")
+            for _ in range(6):
+                plan=ask("En nu?",1,"adsb")
+                self.assertEqual((plan["radius_km"],plan["motion"],plan["filters"]["min_altitude_ft"],plan["filters"]["min_speed_knots"]),(25,"Climbing",5000,200))
+            aircraft["aircraft"].clear()
+            ask("En nu?",0,"adsb")
+            infer.assert_not_called()
+            # New Chat / explicit null must not reconstruct an old selection.
+            r=self.client.post("/api/local-ai/chat",json={"question":"En hoeveel binnen 10 km?","conversation":history,"query_context":None})
+            self.assertNotIn("query_context",r.get_json())
+            r=self.client.post("/api/local-ai/chat",json={"question":"Explain radio reception","query_context":context})
+            self.assertNotIn("query_context",r.get_json())
+            r=self.client.post("/api/local-ai/chat",json={"question":"En nu?","query_context":context,"reception_period":"none"})
+            self.assertNotIn("query_context",r.get_json())
+
+    def test_query_context_is_strictly_validated(self):
+        from core import local_ai_maritime as maritime, local_ai_aviation as aviation
+        ais={"domain":"ais","plan":maritime.query_plan("Hoeveel sleepboten tussen 5 en 10 knopen binnen 10 km?")}
+        adsb={"domain":"adsb","plan":aviation.query_plan("Hoeveel vliegtuigen stijgen boven 5000 voet binnen 25 km?")}
+        for context in (ais,adsb):
+            self.assertEqual(ai.validate_query_context(context),context)
+        invalid=[[],{},{"domain":"other","plan":{}},{"domain":"ais","plan":[]},
+                 dict(ais,answer="old count"),dict(ais,plan=dict(ais["plan"],count=999)),
+                 dict(ais,plan=dict(ais["plan"],radius_km=True)),dict(ais,plan=dict(ais["plan"],radius_km=200)),
+                 dict(ais,plan=dict(ais["plan"],profile="invalid")),
+                 dict(ais,plan=dict(ais["plan"],min_speed_knots=20)),
+                 dict(ais,plan=dict(ais["plan"],min_speed_knots=True)),
+                 dict(ais,plan=dict(ais["plan"],min_speed_inclusive="true")),
+                 dict(adsb,plan=dict(adsb["plan"],motion="ground")),
+                 dict(adsb,plan=dict(adsb["plan"],filters={"min_altitude_ft":5000})),
+                 dict(adsb,plan=dict(adsb["plan"],filters=dict(adsb["plan"]["filters"],min_altitude_ft=80000))),
+                 dict(adsb,plan=dict(adsb["plan"],filters=dict(adsb["plan"]["filters"],count=999)))]
+        for bad in invalid:
+            r=self.client.post("/api/local-ai/chat",json={"question":"En nu?","query_context":bad})
+            self.assertEqual(r.status_code,400,bad)
+        self.assertFalse(ai.LOCK.locked())
+
     def test_conversation_validation_and_fresh_source(self):
         from core import local_ai_maritime
         prior=[{"question":"How many vessels?","answer":"Old answer: 42"}]

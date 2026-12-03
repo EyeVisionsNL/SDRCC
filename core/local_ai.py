@@ -347,6 +347,87 @@ def conversation_excerpt(history):
     return selected
 
 
+def _context_bounds(value, field, unit, limits):
+    """Accept only a complete, bounded interval with boolean inclusivity."""
+    from core import local_ai_maritime as maritime
+    if type(value) is not dict:
+        raise ValueError("Invalid live query context.")
+    keys={f"{side}_{field}_{suffix}" for side in ("min","max") for suffix in (unit,"inclusive")}
+    if set(value)!=keys:
+        raise ValueError("Invalid live query context bounds.")
+    for side in ("min","max"):
+        number=value[f"{side}_{field}_{unit}"]
+        inclusive=value[f"{side}_{field}_inclusive"]
+        if type(inclusive) is not bool or (number is None and inclusive):
+            raise ValueError("Invalid live query context boundary.")
+        if number is not None and (type(number) not in (int,float) or not limits[0]<=number<=limits[1]):
+            raise ValueError("Invalid live query context value.")
+    return maritime.intersect_bounds({},value,field=field,unit=unit,label=field)
+
+
+def validate_query_context(value):
+    """Client-owned selection only, not remembered counts, evidence or prompts.
+
+    No persistence or model memory. Every field is allowlisted and bounded.
+    """
+    from core import local_ai_maritime as maritime, local_ai_aviation as aviation
+    if value is None:
+        return None
+    if type(value) is not dict or set(value)!={"domain","plan"}:
+        raise ValueError("Invalid live query context.")
+    domain,plan=value["domain"],value["plan"]
+    if domain not in ("ais","adsb") or type(plan) is not dict:
+        raise ValueError("Invalid live query context domain.")
+    radii=maritime.RADII if domain=="ais" else aviation.RADII
+    if type(plan.get("radius_km")) is not int or plan["radius_km"] not in radii or plan.get("language") not in ("nl","en"):
+        raise ValueError("Invalid live query context radius or language.")
+    common={"radius_km","language"}
+    if domain=="ais":
+        fixed=common|{"operation","profile"}
+        if (plan.get("operation") not in ("count","list","nearest")
+                or plan.get("profile") not in (None,*maritime.PROFILE_WORDS)):
+            raise ValueError("Invalid AIS query context.")
+        if not fixed.issubset(plan):
+            raise ValueError("Incomplete AIS query context.")
+        bounds=_context_bounds({k:v for k,v in plan.items() if k not in fixed},"speed","knots",(0,100))
+        plan={**{k:plan[k] for k in fixed},**bounds}
+    else:
+        fixed=common|{"target","motion"}
+        if (not fixed.issubset(plan) or set(plan)-fixed-{"filters"}
+                or plan.get("target") not in ("aircraft","helicopters")
+                or plan.get("motion") not in (None,*aviation._MOTION_PATTERNS)):
+            raise ValueError("Invalid ADS-B query context.")
+        filters=plan.get("filters",{})
+        if type(filters) is not dict:
+            raise ValueError("Invalid ADS-B query context filters.")
+        remaining=dict(filters)
+        checked={}
+        for field,(unit,limits) in aviation._NUMERIC_FIELDS.items():
+            keys={f"{side}_{field}_{suffix}" for side in ("min","max") for suffix in (unit,"inclusive")}
+            subset={k:remaining.pop(k) for k in keys if k in remaining}
+            if subset:
+                bounds=_context_bounds(subset,field,unit,limits)
+                if not any(bounds[f"{side}_{field}_{unit}"] is not None for side in ("min","max")):
+                    raise ValueError("Empty ADS-B query context interval.")
+                checked.update(bounds)
+        if remaining or (checked and plan["motion"]=="ground"):
+            raise ValueError("Invalid ADS-B query context filters.")
+        plan={k:plan[k] for k in fixed}
+        if checked:
+            plan["filters"]=checked
+    return {"domain":domain,"plan":plan}
+
+
+def refresh_query_context(question, context):
+    """A small, explicit refresh vocabulary, not arbitrary pronoun resolution."""
+    if context is None:
+        return False
+    normalized=" ".join(question.strip().rstrip("?.!").lower().split())
+    return normalized in ("en nu","nu","hoeveel nu","en hoeveel nu","hoeveel zijn het nu",
+                          "and now","now","how many now","and how many now",
+                          "vernieuw de telling","refresh the count")
+
+
 def infer(question, evidence=None, conversation=None):
     global _progress, _last_inference
     if not enabled() or not installed():
@@ -771,10 +852,16 @@ def api_chat():
     from core import local_ai_reception, local_ai_maritime, local_ai_aviation
     mode = body.get("reception_period", "auto")
     try:
-        conversation=conversation_excerpt(validate_conversation(body.get("conversation",[])))
+        history=validate_conversation(body.get("conversation",[]))
+        conversation=conversation_excerpt(history)
     except (ValueError,UnicodeError) as exc:
         return jsonify(error="Invalid conversation history."),400
     try:
+        query_context=validate_query_context(body.get("query_context"))
+        # Explicit null from a current client means the selection is cleared.
+        # Older clients still reconstruct from their bounded prior questions.
+        planner_history=history if mode=="auto" and "query_context" not in body else ()
+        active_context=query_context if mode=="auto" else None
         vessel_query = local_ai_maritime.validate_vessel_query(body.get("vessel_query")) if mode == "vessel" else None
         vessel_period = local_ai_maritime.validate_track_period(body.get("vessel_period","1h")) if mode=="vessel" else None
         atis_period = local_ai_maritime.ATIS_MODES.get(mode) if isinstance(mode,str) else None
@@ -785,10 +872,16 @@ def api_chat():
         aviation_radius = body.get("aviation_radius_km",25) if mode=="live_adsb" else 25
         if mode=="live_adsb" and (type(aviation_radius) is not int or aviation_radius not in local_ai_aviation.RADII):
             raise ValueError("Invalid aviation radius.")
-        aviation_selection = (local_ai_aviation.query_plan(question, conversation if mode=="auto" else (), aviation_radius)
-                              if mode in ("auto","live_adsb") and atis_period is None else None)
-        selection = (local_ai_maritime.query_plan(question, conversation if mode=="auto" else (), maritime_radius)
-                     if mode in ("auto", "live_ais") and atis_period is None and aviation_selection is None else None)
+        ais_prior=active_context["plan"] if active_context and active_context["domain"]=="ais" else None
+        adsb_prior=active_context["plan"] if active_context and active_context["domain"]=="adsb" else None
+        if refresh_query_context(question,active_context):
+            aviation_selection=dict(adsb_prior) if adsb_prior else None
+            selection=dict(ais_prior,operation="count") if ais_prior else None
+        else:
+            aviation_selection = (local_ai_aviation.query_plan(question, planner_history, aviation_radius, prior_plan=adsb_prior)
+                                  if mode in ("auto","live_adsb") and atis_period is None else None)
+            selection = (local_ai_maritime.query_plan(question, planner_history, maritime_radius, prior_plan=ais_prior)
+                         if mode in ("auto", "live_ais") and atis_period is None and aviation_selection is None else None)
         live_ais = mode == "live_ais" or (mode == "auto" and (selection is not None or local_ai_maritime.is_live_question(question)))
         live_adsb = mode == "live_adsb" or (mode == "auto" and (aviation_selection is not None or local_ai_aviation.is_live_question(question)))
         if selection is not None:
@@ -855,6 +948,11 @@ def api_chat():
         else:
             answer = infer(question.strip(), evidence=evidence) if evidence is not None else infer(question.strip())
         payload = {"answer": answer}
+        if mode=="auto" and exact is not None:
+            if aviation_selection is not None:
+                payload["query_context"]={"domain":"adsb","plan":aviation_selection}
+            elif selection is not None:
+                payload["query_context"]={"domain":"ais","plan":selection}
         if evidence is not None:
             payload["evidence"] = evidence
         if exact is None and _last_inference and _last_inference.get("truncated"):

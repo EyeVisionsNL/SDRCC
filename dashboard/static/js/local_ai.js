@@ -54,7 +54,12 @@
   const evidenceText = by("local-ai-evidence-text");
   const newChat=by("local-ai-new-chat"), conversationStatus=by("local-ai-conversation-status");
   const conversationPanel=by("local-ai-conversation"), conversationText=by("local-ai-conversation-text");
-  let conversation=[];
+  let conversation=[], queryContext=null;
+  function nextQueryContext(mode,data){
+    // Only the server's normalized selection is retained, never counts.
+    const ctx=data?.query_context;
+    return mode==="auto" && ctx && ["ais","adsb"].includes(ctx.domain) && ctx.plan ? ctx : null;
+  }
   function appendConversation(history,q,a){
     // Use code points, not UTF-16 halves; byte cap is enforced on the server.
     const short=(value,n)=>Array.from(String(value||"").trim()).slice(0,n).join("");
@@ -62,7 +67,8 @@
     return turn.question && turn.answer ? [...history,turn].slice(-3):history;
   }
   function renderConversation(){
-    conversationStatus.textContent=conversation.length?"Conversation: "+conversation.length+" recent":"Conversation: new";
+    conversationStatus.textContent=(conversation.length?"Conversation: "+conversation.length+" recent":"Conversation: new")+
+      (queryContext?" · "+(queryContext.domain==="ais"?"AIS":"ADS-B")+" filters retained":"");
     conversationPanel.hidden=!conversation.length;
     conversationText.replaceChildren();
     for(const turn of conversation){
@@ -71,7 +77,7 @@
     }
   }
   function clearConversation(){
-    conversation=[];conversationPanel.open=false;renderConversation();
+    conversation=[];conversationPanel.open=false;queryContext=null;renderConversation();
     question.value="";answer.textContent="";showEvidence(null);
   }
   // Small Markdown subset; model output is never interpreted as HTML or URLs.
@@ -1213,7 +1219,7 @@
   remove.addEventListener("click", () => {
     if (confirm("Remove the local AI model and engine? Receiver configuration is not affected.")) act("remove");
   });
-  period.addEventListener("change", render);
+  period.addEventListener("change",()=>{queryContext=null;renderConversation();render();});
   newChat.addEventListener("click",()=>{if(!pending)clearConversation();});
   send.addEventListener("click", async () => {
     const vesselMode = period.value === "vessel";
@@ -1231,9 +1237,11 @@
     }
     epoch++; pending = true; chatting = true; answer.textContent = ""; showEvidence(null); render(); schedule();
     try {
-      const data = await api("chat", {question: q, conversation, reception_period: period.value, ...(vesselMode ? {vessel_query: lookup,vessel_period:vesselPeriod.value} : {}), ...(period.value==="live_adsb"?{aviation_radius_km:Number(chatAviationRadius.value)}:{}), ...(period.value==="live_ais"?{maritime_radius_km:Number(chatMaritimeRadius.value)}:{})});
+      const requestMode=period.value;
+      const data = await api("chat", {question: q, conversation, query_context:requestMode==="auto"?queryContext:null, reception_period: requestMode, ...(vesselMode ? {vessel_query: lookup,vessel_period:vesselPeriod.value} : {}), ...(period.value==="live_adsb"?{aviation_radius_km:Number(chatAviationRadius.value)}:{}), ...(period.value==="live_ais"?{maritime_radius_km:Number(chatMaritimeRadius.value)}:{})});
       renderAIAnswer(answer, data.answer, data);
       conversation=appendConversation(conversation,q,data.answer);
+      queryContext=period.value===requestMode?nextQueryContext(requestMode,data):null;
       renderConversation();
       question.value="";
       answer.scrollTop = 0;

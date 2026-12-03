@@ -188,9 +188,9 @@ def _one_plan(question,previous,default_radius):
     return plan
 
 
-def query_plan(question, conversation=(), default_radius=25):
+def query_plan(question, conversation=(), default_radius=25, *, prior_plan=None):
     """Count bounded live selections; never reuse previous answer numbers."""
-    previous=None
+    previous=prior_plan
     for turn in conversation:
         try:
             previous=_one_plan(turn["question"],previous,default_radius)
