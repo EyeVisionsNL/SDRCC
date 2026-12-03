@@ -105,6 +105,9 @@ const root = path.join(__dirname, "..");
   assert.equal(stale(old,{...old,observed_utc:"2026-11-30T14:01:00Z"}),"");
   assert(stale(old,{...old,observed_utc:"2026-11-30T14:06:00Z"}).includes("5 minutes"));
   assert(ui.includes("Reception · latest minute sample vs historical comparison"));
+  assert(ui.includes("Maritime Behaviour Awareness · current observation window"));
+  assert(ui.includes("Informational manoeuvre examples"));
+  assert(ui.includes("Unexplained confirmed course changes"));
   const capabilitySource=ui.slice(ui.indexOf("  function applyDecoderVisibility("),ui.indexOf("  applyDecoderVisibility(page, adsbAvailable);"));
   const {applyDecoderVisibility,visibleAnomaly}=new Function(capabilitySource+"\nreturn {applyDecoderVisibility,visibleAnomaly};")();
   const makeCapabilityRoot=()=>{

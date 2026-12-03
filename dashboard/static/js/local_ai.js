@@ -687,6 +687,19 @@
     note("AIS raw input counters must be available and unchanged across three distinct intervals. Missing diagnostics or quiet traffic never trigger an automatic restart.");
     detailTable("Maritime observations · advisory alerts",["Check","Status","Observation"],
       ["ais_density","ais_motion","ais_course","ais_loop","ais_consistency"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
+    const course=data.checks?.ais_course||{};
+    const contexts=course.manoeuvre_counts;
+    if(contexts && data.status==="monitoring"){
+      detailTable("Maritime Behaviour Awareness · current observation window",
+        ["Classification","Vessels"],[["Possible departure / turning",contexts.possible_departure||0],["Possible reverse motion",contexts.possible_reverse||0],["Unexplained confirmed course changes",course.confirmed_count||0]]);
+      const examples=course.manoeuvre_examples||[];
+      if(examples.length)detailTable("Informational manoeuvre examples",
+        ["Vessel","Context","Evidence","Reports (local, estimated)"],
+        examples.map(v=>[(v.name||"Name unavailable")+" · MMSI "+v.mmsi,
+          v.classification==="possible_reverse"?"Possible reverse motion":"Possible departure / turning",v.measurement,
+          localHealthTime(v.first_report_utc)+" → "+localHealthTime(v.confirm_report_utc)]));
+    }
+    note("Course changes with corroborated slow manoeuvre context are informational. No learned port zones yet; unknown context stays advisory. AIS data does not prove a manoeuvre is normal or safe. Speed drop, loop and consistency checks remain independent.");
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");
     }
     if(adsbAvailable){

@@ -314,6 +314,50 @@ class AnomalyTests(unittest.TestCase):
         obs=anomaly.motion_observations([raw],now,navigation=True)
         self.assertIsNone(obs[ident][2])
         self.assertEqual(obs[ident][5],"CARGO")
+        self.assertEqual(obs[ident][6],120)
+        self.assertIsNone(anomaly.motion_observations([dict(raw,heading=511)],now,navigation=True)[ident][6])
+
+    def test_navigation_context_slow_reverse_departure_and_unknown(self):
+        ident="123456781"
+        def points(speeds, courses, lats, headings):
+            return [(100+60*i,s,c,lat,4.3,"CARGO",h) for i,(s,c,lat,h) in enumerate(zip(speeds,courses,lats,headings))]
+        def evaluate(rows):
+            history={}
+            for point in rows:
+                checks,history=anomaly.navigation_checks(history,{ident:point},point[0])
+            return checks
+        reverse=points([4,4,4],[0,180,180],[51.902,51.901,51.900],[0,0,0])
+        checks=evaluate(reverse)
+        self.assertEqual(checks["ais_course"]["state"],"ok")
+        self.assertEqual(checks["ais_course"]["manoeuvre_counts"]["possible_reverse"],1)
+        self.assertIn("heading",checks["ais_course"]["manoeuvre_examples"][0]["measurement"])
+        self.assertEqual(checks["ais_consistency"]["state"],"ok")
+        # No heading, invalid heading, inconsistent ground displacement,
+        # or higher speed must not qualify as a reverse manoeuvre.
+        for rows in (
+            [p[:6]+(None,) for p in reverse],
+            [p[:6]+(511,) for p in reverse],
+            [p[:1]+(8,)+p[2:] for p in reverse],
+            points([4,4,4],[0,180,180],[51.900,51.901,51.902],[0,0,0]),
+        ):
+            self.assertEqual(evaluate(rows)["ais_course"]["state"],"bad")
+        departure=points([.2,.1,4,4,4],[0,0,0,180,180],[51.900,51.900,51.901,51.900,51.899],[None]*5)
+        checks=evaluate(departure)
+        self.assertEqual(checks["ais_course"]["state"],"ok")
+        self.assertEqual(checks["ais_course"]["manoeuvre_counts"]["possible_departure"],1)
+        self.assertEqual(evaluate(departure[1:])["ais_course"]["state"],"bad")
+        self.assertEqual(evaluate(departure[2:])["ais_course"]["state"],"bad")
+        # A separate unexplained candidate still generates a warning.
+        other="123456782"
+        unknown=[p[:6]+(None,) for p in reverse]
+        history={}
+        for a,b in zip(reverse,unknown):
+            checks,history=anomaly.navigation_checks(history,{ident:a,other:b},a[0])
+        self.assertEqual(checks["ais_course"]["state"],"bad")
+        self.assertEqual(checks["ais_course"]["confirmed_count"],1)
+        self.assertEqual(checks["ais_course"]["manoeuvre_counts"]["possible_reverse"],1)
+        self.assertEqual(checks["ais_course"]["local_vessels"][0]["mmsi"],other)
+        self.assertNotIn(ident,str(anomaly.model_evidence({"checks":checks,"active":[]})))
 
     def test_navigation_possible_loop_and_consistency(self):
         import math
