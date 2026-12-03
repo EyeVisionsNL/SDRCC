@@ -120,6 +120,39 @@ class AISConfigAccessTests(unittest.TestCase):
             self.assertEqual(config.read_text(),"{}")
 
 
+class OptionalDecoderTests(unittest.TestCase):
+    def test_single_decoder_adapter_never_touches_omitted_config(self):
+        from scripts import sdrcc_apply_receiver_roles as adapter
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)
+            readsb=directory/"readsb"
+            readsb.write_text('RECEIVER_OPTIONS="--device OLD"\n')
+            ais=directory/"aiscatcher.json"
+            with patch.object(adapter,"READSB_CONFIG",readsb),patch.object(adapter,"AIS_CONFIG",ais),patch.object(adapter,"BACKUP_ROOT",directory/"backup"),patch.object(adapter,"service_active",return_value=False),patch.object(adapter,"run",return_value=subprocess.CompletedProcess([],3,"inactive\n","")),patch.object(adapter,"read_ais_serial",side_effect=AssertionError("omitted AIS read")),patch.object(adapter,"write_ais_serial",side_effect=AssertionError("omitted AIS write")):
+                result=adapter.apply("","NEW")
+                self.assertTrue(result["ok"])
+                self.assertEqual(adapter.read_readsb_serial(),"NEW")
+                self.assertFalse(ais.exists())
+                self.assertFalse((Path(result["backup"])/"aiscatcher.json").exists())
+            with patch.object(adapter,"run",return_value=subprocess.CompletedProcess([],0,"active\n","")),patch.object(adapter,"read_readsb_serial",side_effect=AssertionError("must fail before configuration read")):
+                with self.assertRaisesRegex(adapter.ApplyError,"not confirmed stopped"):
+                    adapter.apply("","NEW")
+
+    def test_disabled_roles_do_not_require_serials(self):
+        from core import receiver_authority,features
+        with patch.object(features,"feature_enabled",side_effect=lambda role:role!="adsb"),patch.object(receiver_authority,"_identity",return_value={"serial":"A"}):
+            self.assertEqual(receiver_authority.service_serials({"ais":"sdr1","adsb":None}),("A",""))
+        with patch.object(features,"feature_enabled",return_value=False):
+            self.assertEqual(receiver_authority.service_serials({}),("",""))
+
+    def test_external_check_without_selected_decoders(self):
+        env={**os.environ,"SDRCC_FEATURE_AIS":"0","SDRCC_FEATURE_ADSB":"0","SDRCC_FEATURE_SATELLITE":"0","SDRCC_FEATURE_TRAFFIC_VOICE":"0"}
+        root=Path(__file__).resolve().parents[1]
+        result=subprocess.run(["bash",str(root/"scripts/install/provision_external.sh"),"--check"],env=env,capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertNotIn("MISS external",result.stdout)
+
+
 class ReceiverManualRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()

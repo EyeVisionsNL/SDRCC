@@ -451,6 +451,7 @@ def install_optional_ais_mobile_plugin(project: Path, backup: Path) -> dict:
 
 def install_privileged_helpers(source: Path, install_user: str) -> None:
     helpers = {
+        "scripts/sdrcc_apply_receiver_roles.py": "/usr/local/sbin/sdrcc-apply-receiver-roles",
         "scripts/sdrcc_disable_ais_autostart.py": "/usr/local/sbin/sdrcc-disable-ais-autostart",
         "scripts/sdrcc_disable_self_autostart.py": "/usr/local/sbin/sdrcc-disable-self-autostart",
         "scripts/sdrcc_sync_readsb_position.py": "/usr/local/sbin/sdrcc-sync-readsb-position",
@@ -696,11 +697,17 @@ def worker() -> int:
             install_privileged_helpers(source, install_user)
             ais_mobile_bridge = install_optional_ais_mobile_plugin(project, backup)
             latitude, longitude = home_position(project, install_user)
-            run(
-                ["/usr/local/sbin/sdrcc-sync-readsb-position", latitude, longitude],
-                timeout=60,
-                check=True,
-            )
+            selected=run([project / "venv/bin/python","-c",
+                          'from core.features import feature_enabled; print("yes" if feature_enabled("adsb") else "no")'],
+                         cwd=project, user=install_user, timeout=30, check=True)
+            if selected.stdout.strip()=="yes":
+                run(
+                    ["/usr/local/sbin/sdrcc-sync-readsb-position", latitude, longitude],
+                    timeout=60,
+                    check=True,
+                )
+            elif selected.stdout.strip()!="no":
+                raise RuntimeError("Could not verify ADS-B installation selection")
 
             compile_result = run(
                 [

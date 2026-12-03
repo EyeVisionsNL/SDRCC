@@ -365,6 +365,9 @@ def get_home_position():
 
 def _sync_readsb_home_position(position):
     """Synchronise the derived readsb position through the bounded root helper."""
+    from core.features import feature_enabled
+    if not feature_enabled("adsb"):
+        return
     if not READSB_POSITION_HELPER.exists():
         raise OSError(f"readsb position helper is missing: {READSB_POSITION_HELPER}")
 
@@ -507,7 +510,11 @@ def get_receiver_assignments():
     defaults = get_assignment_defaults()
     assignments = {}
 
+    from core.features import feature_enabled
     for role in get_assignment_roles():
+        if role in ("ais","adsb") and not feature_enabled(role):
+            assignments[role]=None
+            continue
         raw_value = configured.get(role, defaults.get(role))
         if raw_value in (None, "", "none", "null"):
             assignments[role] = None
@@ -536,6 +543,12 @@ def validate_assignment_changes(changes):
     normalized = {}
     for role, device_id in changes.items():
         normalized_role = _validate_assignment_role(role)
+        from core.features import feature_enabled
+        if normalized_role in ("ais","adsb") and not feature_enabled(normalized_role):
+            if device_id not in (None,""):
+                raise ValueError(f"{normalized_role.upper()} is not selected in this installation")
+            normalized[normalized_role]=None
+            continue
         normalized_device = _validate_assignment_device(
             device_id,
             allow_none=True,

@@ -20,6 +20,8 @@ ORIGINAL_ARG_COUNT=$#
 SKIP_THIRD_PARTY=0
 AIS_SETUP_ONLY=0
 AUDIO_COMPARISON_ONLY=0
+FEATURE_AIS="${SDRCC_FEATURE_AIS:-1}"
+FEATURE_ADSB="${SDRCC_FEATURE_ADSB:-1}"
 FEATURE_SATELLITE=1
 FEATURE_TRAFFIC_VOICE=1
 FEATURE_RADIO_RECEIVER=1
@@ -55,6 +57,9 @@ if ((ORIGINAL_ARG_COUNT == 0)) && [[ "${SDRCC_INSTALLER_NO_GUI:-0}" != 1 ]] \
   exec python3 "$SOURCE_ROOT/scripts/install/gui_installer.py"
 fi
 
+for value in "$FEATURE_AIS" "$FEATURE_ADSB"; do
+  [[ "$value" =~ ^[01]$ ]] || { echo "FAIL: invalid decoder selection"; exit 2; }
+done
 if ((GUI_CHOICES)); then
   for key in SDRCC_FEATURE_SATELLITE SDRCC_FEATURE_TRAFFIC_VOICE SDRCC_FEATURE_RADIO_RECEIVER; do
     [[ "${!key:-}" =~ ^[01]$ ]] || { echo "FAIL: invalid GUI selection for $key"; exit 2; }
@@ -114,6 +119,9 @@ fi
 if ((AIS_SETUP_ONLY)); then
   ((CHECK_ONLY == 0 && NON_INTERACTIVE == 0)) || { echo "FAIL: --ais-setup requires interactive setup, without --check."; exit 2; }
   [[ -x "$PYTHON" && -f "$PROJECT_ROOT/VERSION" ]] || { echo "FAIL: install SDRCC before resuming AIS setup."; exit 2; }
+  if ! PYTHONPATH="$PROJECT_ROOT" "$PYTHON" -c 'from core.features import feature_enabled; raise SystemExit(0 if feature_enabled("ais") else 1)'; then
+    echo "FAIL: AIS was not selected for this installation."; exit 2
+  fi
   need_sudo
   if ! command -v setfacl >/dev/null 2>&1; then
     sudo apt-get install -y acl
@@ -175,7 +183,7 @@ python3 "$SOURCE_ROOT/scripts/install/preflight.py" || {
   echo "Missing dependencies will be installed below."
 }
 if ((CHECK_ONLY)); then
-  SDRCC_FEATURE_SATELLITE="$FEATURE_SATELLITE" SDRCC_FEATURE_TRAFFIC_VOICE="$FEATURE_TRAFFIC_VOICE" "$SOURCE_ROOT/scripts/install/provision_external.sh" --check || true
+  SDRCC_FEATURE_AIS="$FEATURE_AIS" SDRCC_FEATURE_ADSB="$FEATURE_ADSB" SDRCC_FEATURE_SATELLITE="$FEATURE_SATELLITE" SDRCC_FEATURE_TRAFFIC_VOICE="$FEATURE_TRAFFIC_VOICE" "$SOURCE_ROOT/scripts/install/provision_external.sh" --check || true
   exit 0
 fi
 
@@ -209,9 +217,13 @@ if ((NON_INTERACTIVE || GUI_CHOICES)); then
   FEATURE_RADIO_RECEIVER="${SDRCC_FEATURE_RADIO_RECEIVER:-1}"
   FEATURE_LOCAL_AI="${SDRCC_FEATURE_LOCAL_AI:-0}"
   [[ "$FEATURE_LOCAL_AI" =~ ^[01]$ ]] || { echo "FAIL: invalid Local AI selection"; exit 2; }
-  echo "Satellites=$FEATURE_SATELLITE Traffic Voice=$FEATURE_TRAFFIC_VOICE Radio Receiver=$FEATURE_RADIO_RECEIVER"
+  echo "AIS=$FEATURE_AIS ADS-B=$FEATURE_ADSB Satellites=$FEATURE_SATELLITE Traffic Voice=$FEATURE_TRAFFIC_VOICE Radio Receiver=$FEATURE_RADIO_RECEIVER Local AI=$FEATURE_LOCAL_AI"
 else
   say "Optional SDRCC features"
+  read -r -p "Install AIS reception (AIS-catcher)? [Y/n] " ANSWER
+  [[ "$ANSWER" =~ ^[Nn]$ ]] && FEATURE_AIS=0
+  read -r -p "Install ADS-B reception (readsb)? [Y/n] " ANSWER
+  [[ "$ANSWER" =~ ^[Nn]$ ]] && FEATURE_ADSB=0
   read -r -p "Install satellite reception (SatDump + Mission tabs)? [Y/n] " ANSWER
   [[ "$ANSWER" =~ ^[Nn]$ ]] && FEATURE_SATELLITE=0
   read -r -p "Install Traffic Voice (including ATIS support)? [Y/n] " ANSWER
@@ -225,9 +237,9 @@ fi
 
 if ((SKIP_THIRD_PARTY)); then
   say "External runtime dependency check"
-  SDRCC_FEATURE_SATELLITE="$FEATURE_SATELLITE" SDRCC_FEATURE_TRAFFIC_VOICE="$FEATURE_TRAFFIC_VOICE" "$SOURCE_ROOT/scripts/install/provision_external.sh" --check
+  SDRCC_FEATURE_AIS="$FEATURE_AIS" SDRCC_FEATURE_ADSB="$FEATURE_ADSB" SDRCC_FEATURE_SATELLITE="$FEATURE_SATELLITE" SDRCC_FEATURE_TRAFFIC_VOICE="$FEATURE_TRAFFIC_VOICE" "$SOURCE_ROOT/scripts/install/provision_external.sh" --check
 else
-  SDRCC_FEATURE_SATELLITE="$FEATURE_SATELLITE" SDRCC_FEATURE_TRAFFIC_VOICE="$FEATURE_TRAFFIC_VOICE" SDRCC_INSTALL_RECEIPT="$INSTALL_RECEIPT" SDRCC_INSTALL_TEST_MODE="${SDRCC_INSTALL_TEST_MODE:-0}" "$SOURCE_ROOT/scripts/install/provision_external.sh"
+  SDRCC_FEATURE_AIS="$FEATURE_AIS" SDRCC_FEATURE_ADSB="$FEATURE_ADSB" SDRCC_FEATURE_SATELLITE="$FEATURE_SATELLITE" SDRCC_FEATURE_TRAFFIC_VOICE="$FEATURE_TRAFFIC_VOICE" SDRCC_INSTALL_RECEIPT="$INSTALL_RECEIPT" SDRCC_INSTALL_TEST_MODE="${SDRCC_INSTALL_TEST_MODE:-0}" "$SOURCE_ROOT/scripts/install/provision_external.sh"
 fi
 
 say "Install SDRCC source"
@@ -241,6 +253,8 @@ sudo chown -R "$INSTALL_USER:$PROJECT_GROUP" "$PROJECT_ROOT"
 mkdir -p "$PROJECT_ROOT/data" "$PROJECT_ROOT/logs"
 cat >"$PROJECT_ROOT/config/features.yaml" <<EOF
 features:
+  ais: $([[ "$FEATURE_AIS" == 1 ]] && echo true || echo false)
+  adsb: $([[ "$FEATURE_ADSB" == 1 ]] && echo true || echo false)
   satellite: $([[ "$FEATURE_SATELLITE" == 1 ]] && echo true || echo false)
   traffic_voice: $([[ "$FEATURE_TRAFFIC_VOICE" == 1 ]] && echo true || echo false)
   radio_receiver: $([[ "$FEATURE_RADIO_RECEIVER" == 1 ]] && echo true || echo false)
@@ -352,7 +366,10 @@ render_unit "$PROJECT_ROOT/systemd/sdrcc-traffic-voice.service.in" /etc/systemd/
 sudo systemctl daemon-reload
 sudo systemctl enable sdrcc.service
 # Continuous receiver services deliberately remain disabled until SDRCC asks for them.
-for svc in readsb.service ais-catcher.service ais-catcher-control.service sdrcc-traffic-voice.service; do
+services=(sdrcc-traffic-voice.service)
+if ((FEATURE_ADSB)); then services+=(readsb.service); fi
+if ((FEATURE_AIS)); then services+=(ais-catcher.service ais-catcher-control.service); fi
+for svc in "${services[@]}"; do
   sudo systemctl disable "$svc" >/dev/null 2>&1 || true
 done
 
@@ -365,7 +382,9 @@ for key in SDRCC_LOCATION SDRCC_LATITUDE SDRCC_LONGITUDE SDRCC_ALTITUDE_M; do
   [[ -z "${!key:-}" ]] || POSITION_VARS_SET=1
 done
 say "Initialise external service configs"
-sudo "$PYTHON" "$PROJECT_ROOT/scripts/install/initialize_external.py"
+if ((FEATURE_ADSB)); then
+  sudo "$PYTHON" "$PROJECT_ROOT/scripts/install/initialize_external.py"
+fi
 if ((POSITION_VARS_SET)); then
   : "${SDRCC_LOCATION:?Set SDRCC_LOCATION when providing explicit coordinates}"
   : "${SDRCC_LATITUDE:?Set SDRCC_LATITUDE when providing explicit coordinates}"
@@ -397,12 +416,16 @@ done
 echo "Dashboard API: HTTP $HTTP"
 [[ "$HTTP" == 200 ]] || exit 4
 
-say "Final AIS-catcher setup"
-show_rtlsdr_choices
-ais_setup_args=()
-((NON_INTERACTIVE)) && ais_setup_args+=(--non-interactive)
-run_ais_wizard "${ais_setup_args[@]}"
-install_ais_map_bridge || true
+if ((FEATURE_AIS)); then
+  say "Final AIS-catcher setup"
+  show_rtlsdr_choices
+  ais_setup_args=()
+  ((NON_INTERACTIVE)) && ais_setup_args+=(--non-interactive)
+  run_ais_wizard "${ais_setup_args[@]}"
+  install_ais_map_bridge || true
+else
+  echo "SKIP AIS-catcher wizard: AIS reception not selected"
+fi
 
 # setup_ais.py temporarily stops SDRCC while the AIS configuration page owns
 # the receiver. It restores SDRCC afterwards when it was already running.
@@ -417,7 +440,7 @@ echo "Dashboard API after AIS setup: HTTP $HTTP"
 
 echo
 echo "SDRCC clean-machine provisioning stage complete in $PROJECT_ROOT"
-if ! sudo "$PYTHON" "$PROJECT_ROOT/scripts/install/setup_ais.py" --check; then
+if ((FEATURE_AIS)) && ! sudo "$PYTHON" "$PROJECT_ROOT/scripts/install/setup_ais.py" --check; then
   echo "AIS setup deferred. Resume with: bash $PROJECT_ROOT/install.sh --ais-setup"
 fi
 echo "SDRCC starts automatically at boot. Receiver services are started on demand by SDRCC."

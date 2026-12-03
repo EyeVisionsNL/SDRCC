@@ -150,6 +150,14 @@ def main():
     latitude = coordinate(sys.argv[1], -90.0, 90.0, "Latitude")
     longitude = coordinate(sys.argv[2], -180.0, 180.0, "Longitude")
 
+    # Old installations may legitimately have no readsb runtime. Never create
+    # its configuration on an update, and never suppress a missing config of
+    # an installed service.
+    if not READSB_CONFIG.exists():
+        load=systemctl("show",READSB_SERVICE,"--property=LoadState","--value",check=False)
+        if load.stdout.strip()=="not-found":
+            print(json.dumps({"ok":True,"changed":False,"skipped":"readsb not installed"}))
+            return 0
     original = READSB_CONFIG.read_bytes()
     was_active = (
         systemctl("is-active", "--quiet", READSB_SERVICE, check=False).returncode == 0

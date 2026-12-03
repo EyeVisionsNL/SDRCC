@@ -253,7 +253,10 @@
             adsb: document.getElementById("receiver-assignment-adsb")?.value,
             iss_voice: document.getElementById("receiver-assignment-iss-voice")?.value,
         };
-        if (assignments.ais === assignments.adsb) {
+        for(const role of ["ais","adsb"]){
+            if(document.getElementById(`receiver-assignment-${role}`)?.dataset.decoderSelected==="false") delete assignments[role];
+        }
+        if (assignments.ais && assignments.ais === assignments.adsb) {
             setText("assignment-policy-result", "AIS and ADS-B cannot use the same receiver.");
             return;
         }

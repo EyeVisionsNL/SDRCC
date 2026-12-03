@@ -11,6 +11,9 @@ from flask import Flask
 from core import features, local_ai as ai
 
 
+_real_unit_available=features._unit_available
+
+
 class LocalAI(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -28,6 +31,9 @@ class LocalAI(unittest.TestCase):
             p = patch.object(obj, name, value)
             p.start()
             self.addCleanup(p.stop)
+        probe=patch.object(features,"_unit_available",return_value=True)
+        probe.start()
+        self.addCleanup(probe.stop)
         app = Flask(__name__)
         app.register_blueprint(ai.bp)
         self.client = app.test_client()
@@ -48,13 +54,70 @@ class LocalAI(unittest.TestCase):
         self.config.write_text("features:\n  satellite: false\n  traffic_voice: true\n  radio_receiver: false\n")
         ai.set_enabled(True)
         self.assertEqual(features.get_features(), {
-            "satellite": False, "traffic_voice": True, "radio_receiver": False, "local_ai": True})
+            "ais": True, "adsb": True, "satellite": False, "traffic_voice": True, "radio_receiver": False, "local_ai": True})
         ai.set_enabled(False)
         self.assertFalse(ai.enabled())
         self.assertFalse(features.feature_enabled("satellite"))
         self.assertFalse(features.feature_enabled("radio_receiver"))
         self.config.write_text("features:\n  local_ai: 'false'\n")
         self.assertFalse(ai.enabled())
+
+    def test_adsb_installation_availability_not_running_state(self):
+        import subprocess
+        self.addCleanup(setattr,features,"_unit_available",features._unit_available)
+        features._unit_available=_real_unit_available
+        for load_state,expected in (("loaded",True),("masked",True),("error",True),("not-found",False),("",True)):
+            with self.subTest(load_state=load_state),patch.object(features.subprocess,"run",return_value=subprocess.CompletedProcess([],1 if load_state=="not-found" else 0,load_state+"\n","")) as run:
+                self.assertEqual(features.adsb_available(),expected)
+                self.assertEqual(run.call_args.args[0],["systemctl","show","readsb.service","--property=LoadState","--value"])
+        for error in (OSError(),subprocess.TimeoutExpired("systemctl",2)):
+            with patch.object(features.subprocess,"run",side_effect=error):
+                self.assertTrue(features.adsb_available())
+
+    def test_intelligence_capability_is_rendered_into_actual_template(self):
+        from jinja2 import Environment
+        template=(Path(__file__).resolve().parents[1]/"dashboard/templates/index.html").read_text()
+        panel=next(line for line in template.splitlines() if 'id="local-ai-panel"' in line)
+        for available in (True,False):
+            rendered=Environment().from_string(panel).render(ai_adsb_available=available,ai_ais_available=available,features={})
+            self.assertIn('data-adsb-available="'+str(available).lower()+'"',rendered)
+        self.assertIn('data-adsb-available="true"',Environment().from_string(panel).render(features={}))
+
+    def test_missing_adsb_chat_reports_unavailable_without_model(self):
+        from core import local_ai_aviation
+        with patch.object(features,"adsb_available",return_value=False),patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer") as infer,patch.object(local_ai_aviation,"snapshot") as observe:
+            response=self.client.post("/api/local-ai/chat",json={"question":"Hoeveel vliegtuigen ontvang ik nu?"})
+            self.assertEqual(response.status_code,200)
+            self.assertIn("niet geïnstalleerd",response.get_json()["answer"])
+            response=self.client.post("/api/local-ai/chat",json={"question":"How many aircraft now?","reception_period":"live_adsb"})
+            self.assertIn("not installed",response.get_json()["answer"])
+            response=self.client.post("/api/local-ai/chat",json={"question":"Compare ADS-B","reception_period":"adsb_compare"})
+            self.assertIn("not installed",response.get_json()["answer"])
+            response=self.client.post("/api/local-ai/chat",json={"question":"Waar vind ik Aviation Intelligence?"})
+            self.assertIn("niet zichtbaar",response.get_json()["answer"])
+            response=self.client.post("/api/local-ai/chat",json={"question":"Wat kan SDRCC?"})
+            self.assertNotIn("Aviation Intelligence",response.get_json()["answer"])
+            infer.assert_not_called()
+            observe.assert_not_called()
+
+    def test_explicit_disabled_decoders_and_satellite_hide_live_views(self):
+        self.config.parent.mkdir()
+        self.config.write_text("features:\n  ais: false\n  adsb: false\n  satellite: false\n  traffic_voice: false\n  radio_receiver: true\n")
+        flags=features.intelligence_features()
+        self.assertFalse(flags["ais"])
+        self.assertFalse(flags["adsb"])
+        self.assertFalse(flags["atis"])
+        self.assertFalse(flags["rf_reception"])
+        self.assertTrue(flags["radio_receiver"])
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer") as infer:
+            for kind in ("aviation","maritime","mission_analyst","mission_advisor","rf_optimization","reception_performance"):
+                self.assertEqual(self.client.post("/api/local-ai/inspect",json={"kind":kind}).status_code,409)
+            result=self.client.post("/api/local-ai/chat",json={"question":"How many vessels now?","reception_period":"live_ais"})
+            self.assertIn("not available",result.get_json()["answer"])
+            result=self.client.post("/api/local-ai/chat",json={"question":"What can SDRCC do?"})
+            for label in ("Aviation Intelligence","Maritime Intelligence","Mission Analyst","Mission Advisor"):
+                self.assertNotIn(label,result.get_json()["answer"])
+            infer.assert_not_called()
 
     def test_bad_origin_and_invalid_request(self):
         self.assertEqual(self.client.post("/api/local-ai/action", json={"action": "install"},
@@ -445,7 +508,7 @@ class LocalAI(unittest.TestCase):
         from core import local_ai_knowledge as knowledge
         import re
         template = (Path(__file__).resolve().parents[1] / "dashboard/templates/index.html").read_text()
-        labels = re.findall(r'data-ai-view="[^"]+" aria-pressed="(?:true|false)">([^<]+)</button>', template)
+        labels = re.findall(r'<button\b[^>]*data-ai-view="[^"]+"[^>]*aria-pressed="(?:true|false)"[^>]*>([^<]+)</button>', template)
         self.assertEqual(len(labels), 12)
         self.assertTrue(set(labels).issubset({row[0] for row in knowledge.ENTRIES}))
         self.assertIsNone(knowledge.direct_answer("Hoeveel AIS berichten vandaag via RF Optimization?", {}))

@@ -48,6 +48,13 @@ jobs:
         run: python scripts/validate_mobile_ui.py
       - name: Local AI tests (offline)
         run: python -m unittest discover -s tests -p 'test_local_ai*.py' -v
+      - name: Optional installer and GUI regressions
+        run: |
+          bash -n scripts/install/provision_external.sh
+          python -m unittest discover -s scripts/install -p 'test_gui_installer.py'
+          python scripts/validate_installer_step1.py
+          python scripts/validate_receiver_flexibility_v0560q.py
+          python -m scripts.validate_receiver_authority_v0540a
       - name: Receiver recovery regressions (offline)
         run: |
           python -m unittest discover -s tests -p 'test_receiver*.py' -v

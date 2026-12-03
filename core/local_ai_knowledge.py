@@ -28,22 +28,22 @@ ENTRIES = (
      "Select Last 24 hours, Last 7 days or an available UTC archive day or week, choose Refresh and optionally Analyze with AI. Weekly archives are created automatically after Monday 00:05 UTC.", None),
     ("Maritime Intelligence", "Intelligence → Maritime Intelligence", ("maritime intelligence", "marine intelligence", "maritieme intelligence", "maritieme analyse"),
      "Kies een radius rond Home Position en Refresh. Bekijk recente gevalideerde AIS-waarnemingen en ATIS/AIS-matchpercentages over 24 uur. Gebruik in Ask AI de ATIS / AIS Correlation-bron voor 24 uur, 7 of 30 dagen; stationsbreed, geen kanaalhistorie.",
-     "Choose a radius around Home Position and Refresh. Review recent validated AIS observations and 24-hour ATIS/AIS match ratios. In Ask AI choose ATIS / AIS Correlation for 24 hours, 7 or 30 days; station-wide, no channel history.", None),
+     "Choose a radius around Home Position and Refresh. Review recent validated AIS observations and 24-hour ATIS/AIS match ratios. In Ask AI choose ATIS / AIS Correlation for 24 hours, 7 or 30 days; station-wide, no channel history.", "ais"),
     ("Aviation Intelligence", "Intelligence → Aviation Intelligence", ("aviation intelligence", "luchtvaart intelligence", "luchtvaart analyse"),
      "Kies een radius rond Home Position en Refresh. Bekijk recente ontvangen vliegtuiggegevens en hoogteverdeling; dit is niet al het luchtverkeer.",
-     "Choose a radius around Home Position and Refresh. Review recent received aircraft observations and altitude distribution, not all air traffic.", None),
+     "Choose a radius around Home Position and Refresh. Review recent received aircraft observations and altitude distribution, not all air traffic.", "adsb"),
     ("Reception Performance", "Intelligence → Reception Performance", ("reception performance", "ontvangstprestaties", "ontvangst prestaties"),
      "Vergelijk de laatste 24 uur met de voorafgaande zeven dagen. Verschillen bewijzen niet automatisch een antenneprobleem.",
-     "Compare the last 24 hours with the preceding seven days. Differences do not automatically prove an antenna problem.", None),
+     "Compare the last 24 hours with the preceding seven days. Differences do not automatically prove an antenna problem.", "rf_reception"),
     ("RF Optimization", "Intelligence → RF Optimization", ("rf optimization", "rf optimisation", "rf optimalisatie", "rf optimizer", "rf optimalization", "record rf change", "record change now", "rf experiment"),
-     "Open Record RF change. Kies AIS of ADS-B, het type wijziging (bijvoorbeeld antenna, LNA of gain), het meetvenster (24 uur of 7 dagen), titel en details. Kies Record change now direct na de fysieke wijziging. Vergelijk de metingen na afloop en gebruik Save result. SDRCC wijzigt zelf geen RF-instellingen.",
-     "Open Record RF change. Select AIS or ADS-B, change type (such as antenna, LNA or gain), measurement window (24 hours or 7 days), title and details. Choose Record change now immediately after the physical change. Compare measurements after the window and use Save result. SDRCC does not change RF settings itself.", None),
+     "Open Record RF change. Kies een beschikbare ontvangstbron, het type wijziging (bijvoorbeeld antenna, LNA of gain), het meetvenster (24 uur of 7 dagen), titel en details. Kies Record change now direct na de fysieke wijziging. Vergelijk de metingen na afloop en gebruik Save result. SDRCC wijzigt zelf geen RF-instellingen.",
+     "Open Record RF change. Select an available reception source, change type (such as antenna, LNA or gain), measurement window (24 hours or 7 days), title and details. Choose Record change now immediately after the physical change. Compare measurements after the window and use Save result. SDRCC does not change RF settings itself.", "rf_reception"),
     ("Mission Analyst", "Intelligence → Mission Analyst", ("mission analyst", "mission analysis", "missie analyse", "missieanalist"),
      "Selecteer de periode bij Mission history, kies Refresh en eventueel Analyze with AI. De analyse gebruikt bewaarde missieresultaten. Satellite Performance vergelijkt gelijke perioden voor dezelfde satelliet, pipeline, fysieke ontvanger en elevatieklasse.",
-     "Select the Mission history period, choose Refresh and optionally Analyze with AI. The analysis uses retained mission results. Satellite Performance compares equal windows for the same satellite, pipeline, physical receiver and elevation band.", None),
+     "Select the Mission history period, choose Refresh and optionally Analyze with AI. The analysis uses retained mission results. Satellite Performance compares equal windows for the same satellite, pipeline, physical receiver and elevation band.", "satellite"),
     ("Mission Advisor", "Intelligence → Mission Advisor", ("mission advisor", "missie advies", "missieadviseur"),
      "Kies Next 24 hours of Next 48 hours. Bekijk voorspelde passages en historische informatie. Dit is advies, geen reservering of automatische missieplanning.",
-     "Choose Next 24 hours or Next 48 hours. Review predicted passes and historical information. This is advice, not a reservation or automatic mission scheduling.", None),
+     "Choose Next 24 hours or Next 48 hours. Review predicted passes and historical information. This is advice, not a reservation or automatic mission scheduling.", "satellite"),
     ("AI Settings", "Intelligence → Ask AI → AI Settings", ("ai settings", "ai instellingen", "cpu threads", "answer length", "address space limit"),
      "Pas CPU threads, Answer length of Address space limit aan en kies Save settings. De adresruimtelimiet is geen hoeveelheid fysiek RAM. Houd ontvangstprioriteit in gedachten.",
      "Adjust CPU threads, Answer length or Address space limit and choose Save settings. The address-space limit is not physical RAM. Keep reception priority in mind.", None),
@@ -123,6 +123,8 @@ def matches(question):
 def available_text(row, dutch, feature_flags):
     label, path, aliases, nl, en, feature = row
     if feature and not feature_flags.get(feature, True):
+        if feature=="adsb":
+            return ("Aviation Intelligence is niet zichtbaar omdat ADS-B niet is geïnstalleerd." if dutch else "Aviation Intelligence is hidden because ADS-B is not installed.")
         return (path + "\n\n" +
                 ("Deze optionele functie is niet ingeschakeld in deze installatie." if dutch
                  else "This optional feature is not enabled in this installation."))

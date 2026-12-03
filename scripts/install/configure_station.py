@@ -14,6 +14,7 @@ import yaml
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from core.config import normalize_home_position
+from core.features import feature_enabled
 
 STATION=ROOT/'config/station.yaml'; RECEIVERS=ROOT/'config/receivers.yaml'
 READSB_POSITION_HELPER=Path('/usr/local/sbin/sdrcc-sync-readsb-position')
@@ -83,6 +84,10 @@ def main():
     if a.defer:
         atomic_yaml(RECEIVERS,receivers)
         print('Home Position pending; no readsb coordinates were written.')
+        return 0
+    if not feature_enabled('adsb'):
+        atomic_yaml(RECEIVERS,receivers)
+        print('Station configuration saved; ADS-B not selected, no readsb synchronization required.')
         return 0
     try:
         result=subprocess.run(

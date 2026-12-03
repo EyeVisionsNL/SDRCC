@@ -78,3 +78,11 @@ Version 0.80.53 accepts AIS-Catcher v0.71's USB product-name type label when its
 ### Live ADS-B chat counts (0.80.54)
 
 Ask AI Auto now uses a bounded Dutch/English count grammar for current aircraft, helicopters, reported ground status and reported vertical-motion bands. Follow-up subset counts and supported radius changes retain the previous user-question selection, never a previous answer's number. Helicopter ground and vertical-motion aggregate counts reuse the same fresh, deduplicated ADS-B observer. Historical and unsupported questions are not exact counts; individual aircraft identifiers or tracks are not added. No database or background worker is introduced.
+
+### Installation-aware Intelligence (0.80.56)
+
+When systemd confirms that `readsb.service` is not installed (LoadState=not-found), Intelligence hides aviation navigation, live ADS-B and comparison source choices, the aviation incident category, the ADS-B RF experiment choice and automatic ADS-B recovery control. Current reception and anomaly displays omit ADS-B rows; historical incident archives remain retained. Stopped, masked, faulty and unverified units keep the controls available. This is a presentation capability; no decoder installation, service state, stored recovery settings or historical data is changed. The existing installer still provisions readsb by default. Ask AI reports missing ADS-B rather than inferring a live count, and application help reflects the available aviation view.
+
+### Optional decoder selection (0.80.56)
+
+The existing GUI and CLI installer accept independent AIS and ADS-B choices, alongside satellite, traffic voice, direct radio and Local AI. New selections are written to the existing `config/features.yaml`; missing decoder keys preserve legacy defaults. Unselected decoder packages and AIS wizard are skipped. The receiver adapter skips explicitly disabled decoders without writing their configuration and refuses an omitted decoder that is still active. Updates preserve feature selection and do not install omitted runtimes. Intelligence combines configured selections and decoder installation checks, keeps stopped/failed decoders visible, hides unavailable dedicated views and controls, and informs Qwen of unavailable features. Historical archives are not deleted. Full fresh-machine combinations require integration testing before release.

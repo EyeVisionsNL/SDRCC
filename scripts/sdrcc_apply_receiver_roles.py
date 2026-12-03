@@ -241,23 +241,29 @@ def write_ais_serial(serial: str) -> None:
     atomic_write(AIS_CONFIG, encoded)
 
 
-def create_backup() -> Path:
+def create_backup(*, ais=True, adsb=True) -> Path:
     stamp = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S_%f")
     directory = BACKUP_ROOT / stamp
     directory.mkdir(parents=True, mode=0o700)
-    shutil.copy2(READSB_CONFIG, directory / "readsb")
-    shutil.copy2(AIS_CONFIG, directory / "aiscatcher.json")
+    if adsb:
+        shutil.copy2(READSB_CONFIG, directory / "readsb")
+    if ais:
+        shutil.copy2(AIS_CONFIG, directory / "aiscatcher.json")
     return directory
 
 
 def restore_files(backup: Path) -> None:
-    shutil.copy2(backup / "readsb", READSB_CONFIG)
-    shutil.copy2(backup / "aiscatcher.json", AIS_CONFIG)
+    if (backup / "readsb").is_file():
+        shutil.copy2(backup / "readsb", READSB_CONFIG)
+    if (backup / "aiscatcher.json").is_file():
+        shutil.copy2(backup / "aiscatcher.json", AIS_CONFIG)
 
 
 def restore_service_states(states: dict[str, bool]) -> list[str]:
     errors = []
     for service in (READSB_SERVICE, AIS_SERVICE, AIS_CONTROL_SERVICE):
+        if service not in states:
+            continue
         try:
             currently_active = service_active(service)
             should_be_active = states[service]
@@ -280,26 +286,38 @@ def stop_if_active(service: str) -> None:
 
 def apply(ais_serial: str, adsb_serial: str) -> dict[str, Any]:
     for serial in (ais_serial, adsb_serial):
-        if not SERIAL_RE.fullmatch(serial):
+        if serial and not SERIAL_RE.fullmatch(serial):
             raise ApplyError(f"Ongeldig receiver-serienummer: {serial!r}")
-    if ais_serial == adsb_serial:
+    if ais_serial and ais_serial == adsb_serial:
         raise ApplyError("AIS en ADS-B kunnen niet hetzelfde serienummer gebruiken")
 
-    current_ais = read_ais_serial()
-    current_adsb = read_readsb_serial()
-    states = {
-        READSB_SERVICE: service_active(READSB_SERVICE),
-        AIS_SERVICE: service_active(AIS_SERVICE),
-        AIS_CONTROL_SERVICE: service_active(AIS_CONTROL_SERVICE),
-    }
-    runtime_ais = ais_runtime_serial() if states[AIS_SERVICE] else None
-    runtime_adsb = readsb_runtime_serial() if states[READSB_SERVICE] else None
-    change_ais = current_ais != ais_serial or (
-        states[AIS_SERVICE] and runtime_ais != ais_serial
-    )
-    change_adsb = current_adsb != adsb_serial or (
-        states[READSB_SERVICE] and runtime_adsb != adsb_serial
-    )
+    # Empty serial is the explicit unselected-decoder sentinel, not a binding.
+    # Omitted services must be confirmed quiescent; never alter their files or
+    # service state. A running/transitioning omitted decoder is a conflict.
+    omitted = ([] if ais_serial else [AIS_SERVICE,AIS_CONTROL_SERVICE]) + ([] if adsb_serial else [READSB_SERVICE])
+    for service in omitted:
+        result=run(["systemctl","is-active",service],timeout=10)
+        state=result.stdout.strip()
+        if state not in ("inactive","failed"):
+            load=run(["systemctl","show",service,"--property=LoadState","--value"],timeout=10)
+            if load.stdout.strip()!="not-found":
+                raise ApplyError(f"Unselected decoder not confirmed stopped: {service}")
+    current_ais = read_ais_serial() if ais_serial else ""
+    current_adsb = read_readsb_serial() if adsb_serial else ""
+    states = {}
+    if adsb_serial:
+        states[READSB_SERVICE]=service_active(READSB_SERVICE)
+    if ais_serial:
+        states[AIS_SERVICE]=service_active(AIS_SERVICE)
+        states[AIS_CONTROL_SERVICE]=service_active(AIS_CONTROL_SERVICE)
+    runtime_ais = ais_runtime_serial() if states.get(AIS_SERVICE) else None
+    runtime_adsb = readsb_runtime_serial() if states.get(READSB_SERVICE) else None
+    change_ais = bool(ais_serial) and (current_ais != ais_serial or (
+        states.get(AIS_SERVICE) and runtime_ais != ais_serial
+    ))
+    change_adsb = bool(adsb_serial) and (current_adsb != adsb_serial or (
+        states.get(READSB_SERVICE) and runtime_adsb != adsb_serial
+    ))
 
     if not change_ais and not change_adsb:
         return {
@@ -310,12 +328,12 @@ def apply(ais_serial: str, adsb_serial: str) -> dict[str, Any]:
             "ais_serial": ais_serial,
             "adsb_serial": adsb_serial,
             "runtime_verified": {
-                "ais": not states[AIS_SERVICE] or runtime_ais == ais_serial,
-                "adsb": not states[READSB_SERVICE] or runtime_adsb == adsb_serial,
+                "ais": not states.get(AIS_SERVICE) or runtime_ais == ais_serial,
+                "adsb": not states.get(READSB_SERVICE) or runtime_adsb == adsb_serial,
             },
         }
 
-    backup = create_backup()
+    backup = create_backup(ais=bool(ais_serial),adsb=bool(adsb_serial))
     try:
         if change_ais:
             stop_if_active(AIS_CONTROL_SERVICE)
@@ -328,18 +346,18 @@ def apply(ais_serial: str, adsb_serial: str) -> dict[str, Any]:
         if current_adsb != adsb_serial:
             write_readsb_serial(adsb_serial)
 
-        if read_ais_serial() != ais_serial or read_readsb_serial() != adsb_serial:
+        if (ais_serial and read_ais_serial() != ais_serial) or (adsb_serial and read_readsb_serial() != adsb_serial):
             raise ApplyError("Serviceconfiguratie kon niet worden teruggelezen")
 
-        if change_adsb and states[READSB_SERVICE]:
+        if change_adsb and states.get(READSB_SERVICE):
             systemctl("start", READSB_SERVICE)
             wait_state(READSB_SERVICE, True)
             wait_runtime_serial(readsb_runtime_serial, adsb_serial, "readsb")
-        if change_ais and states[AIS_SERVICE]:
+        if change_ais and states.get(AIS_SERVICE):
             systemctl("start", AIS_SERVICE)
             wait_state(AIS_SERVICE, True)
             wait_runtime_serial(ais_runtime_serial, ais_serial, "AIS-catcher")
-        if change_ais and states[AIS_CONTROL_SERVICE]:
+        if change_ais and states.get(AIS_CONTROL_SERVICE):
             systemctl("start", AIS_CONTROL_SERVICE)
             wait_state(AIS_CONTROL_SERVICE, True)
 
@@ -355,13 +373,15 @@ def apply(ais_serial: str, adsb_serial: str) -> dict[str, Any]:
             "backup": str(backup),
             "service_states_preserved": True,
             "runtime_verified": {
-                "ais": not states[AIS_SERVICE] or ais_runtime_serial() == ais_serial,
-                "adsb": not states[READSB_SERVICE] or readsb_runtime_serial() == adsb_serial,
+                "ais": not states.get(AIS_SERVICE) or ais_runtime_serial() == ais_serial,
+                "adsb": not states.get(READSB_SERVICE) or readsb_runtime_serial() == adsb_serial,
             },
         }
     except Exception as error:
         rollback_errors = []
         for service in (AIS_CONTROL_SERVICE, AIS_SERVICE, READSB_SERVICE):
+            if service not in states:
+                continue
             try:
                 stop_if_active(service)
             except Exception as stop_error:
