@@ -23,7 +23,7 @@ import time
 import urllib.request
 
 import yaml
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 from core import features, local_ai_knowledge
 
 ROOT = features.PROJECT_ROOT
@@ -1093,8 +1093,28 @@ def api_anomaly_status():
     from core import local_ai_anomaly
     if not enabled():
         return jsonify(enabled=False, active_count=0, status="paused")
-    data=local_ai_anomaly.instance(ROOT).snapshot()
-    return jsonify(enabled=data["enabled"], active_count=len(data["active"]), adsb_active_count=sum(str(event.get("rule","")).startswith("adsb_") for event in data["active"]), ais_active_count=sum(str(event.get("rule","")).startswith("ais_") for event in data["active"]), status=data["status"])
+    voice_requested=request.args.get("voice")=="1"
+    monitor=local_ai_anomaly.instance(ROOT)
+    data=monitor.snapshot(history_limit=40) if voice_requested else monitor.snapshot()
+    payload=dict(enabled=data["enabled"], active_count=len(data["active"]), adsb_active_count=sum(str(event.get("rule","")).startswith("adsb_") for event in data["active"]), ais_active_count=sum(str(event.get("rule","")).startswith("ais_") for event in data["active"]), status=data["status"])
+    if voice_requested and installed() and not (ROOT/"data/state/update_service_state.json").exists():
+        from core import local_ai_voice
+        payload["voice"]=local_ai_voice.snapshot(ROOT,data,features.intelligence_features())
+    return jsonify(payload)
+
+
+@bp.get("/api/local-ai/voice-audio/<code>")
+def api_voice_audio(code):
+    from core import local_ai_voice
+    if code not in local_ai_voice.PHRASES:
+        return jsonify(error="Unknown voice alert."),404
+    if not enabled() or not installed() or (ROOT/"data/state/update_service_state.json").exists():
+        return jsonify(error="Local AI is unavailable."),503
+    try:
+        data,mimetype=local_ai_voice.audio(code)
+        return Response(data,mimetype=mimetype,headers={"Cache-Control":"private, max-age=86400"})
+    except (ValueError,RuntimeError) as exc:
+        return jsonify(error=str(exc)),503
 
 
 @bp.post("/api/local-ai/anomaly-action")
