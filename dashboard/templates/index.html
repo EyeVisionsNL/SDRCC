@@ -1880,9 +1880,16 @@
             </div>
             <div class="ai-anomaly-settings" id="local-ai-voice-settings" hidden>
                 <span>Voice Alerts</span>
+                <label>Speech engine <select id="local-ai-voice-engine"><option value="basic">Basic TTS</option><option value="piper">Piper Neural TTS</option></select></label>
+                <label>Language <select id="local-ai-voice-language"><option value="en">English</option><option value="nl">Nederlands</option></select></label>
+                <label id="local-ai-voice-choice-field" hidden>Voice <select id="local-ai-voice-choice"></select></label>
+                <label>Volume <input type="range" id="local-ai-voice-volume" min="0" max="100" step="5" value="80"><span id="local-ai-voice-volume-value">80%</span></label>
+                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-prepare" hidden>Prepare voice</button>
+                <span class="ai-subtitle" id="local-ai-voice-prepare-status" role="status"></span>
+                <a class="ai-subtitle" id="local-ai-voice-credit" href="https://github.com/OHF-Voice/piper1-gpl" target="_blank" rel="noopener noreferrer" hidden>Piper · voice model credit</a>
                 <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-toggle">Enable voice alerts</button>
                 <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-test">Test voice</button>
-                <span class="ai-subtitle" id="local-ai-voice-status" role="status">Off · this browser tab only. Local English voice; confirmed technical alerts and automatic recovery events.</span>
+                <span class="ai-subtitle" id="local-ai-voice-status" role="status">Off · this browser tab only. Local speech for confirmed technical alerts and automatic recovery events.</span>
             </div>
             <p class="ai-subtitle" id="local-ai-inspect-status" role="status" aria-live="polite">Read-only observations.</p>
             <div class="ai-observer-grid" id="local-ai-inspect-metrics"></div>
