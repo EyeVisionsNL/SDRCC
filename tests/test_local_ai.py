@@ -751,7 +751,7 @@ class LocalAI(unittest.TestCase):
         def vessel(i, speed=8, **kw):
             return dict({"mmsi":f"12345678{i}","lat":51.9,"lon":4.31,"validated":1,"last_signal":10,
                          "shiptype":52,"shipname":f"TUG {i}","speed":speed},**kw)
-        rows=[vessel(1),vessel(2,5),vessel(3,12),vessel(4,8,shiptype=70),vessel(5,8,lat=52.15)]
+        rows=[vessel(1),vessel(2,5),vessel(3,12),vessel(4,8,shiptype=70,shipname="CARGO FOUR"),vessel(5,8,lat=52.15)]
         aircraft={"now":now,"aircraft":[{"hex":"aaaa01","lat":51.9,"lon":4.31,"seen":1,"seen_pos":1,
                          "category":"A7","alt_baro":6000,"gs":220,"baro_rate":600}]}
         with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(ai,"infer",return_value="generic") as infer,patch.object(config,"get_home_position",return_value=home),patch.object(local_ai_health,"observe_service",return_value={"state":"active"}),patch.object(receiver_monitor,"_read_ais_ships",return_value=(rows,None)) as read,patch.object(maritime,"atis_history",return_value={"status":"ok"}),patch.object(aviation.time,"time",return_value=now),patch.object(aviation,"fresh_json",side_effect=lambda paths,*args:aircraft if paths==receiver_monitor.READSB_AIRCRAFT_FILES else None):
