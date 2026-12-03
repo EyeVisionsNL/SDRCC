@@ -711,7 +711,49 @@
   }
   // Use the existing 30-second badge poll, not a second monitoring loop.
   const voiceSettings=by("local-ai-voice-settings"), voiceToggle=by("local-ai-voice-toggle"),
-    voiceTest=by("local-ai-voice-test"), voiceStatus=by("local-ai-voice-status");
+    voiceTest=by("local-ai-voice-test"), voiceStatus=by("local-ai-voice-status"),
+    voiceEngine=by("local-ai-voice-engine"),voiceLanguage=by("local-ai-voice-language"),
+    voiceChoice=by("local-ai-voice-choice"),voiceChoiceField=by("local-ai-voice-choice-field"),
+    voiceVolume=by("local-ai-voice-volume"),voiceVolumeValue=by("local-ai-voice-volume-value"),
+    voicePrepare=by("local-ai-voice-prepare"),voicePrepareStatus=by("local-ai-voice-prepare-status"),
+    voiceCredit=by("local-ai-voice-credit");
+  const voiceOptions={nl:[["nathalie","Nathalie (Belgium)","nl/nl_BE/nathalie/medium","v1.0.0"],["ronnie","Ronnie (Netherlands)","nl/nl_NL/ronnie/medium","1af0d6b01d3dbe698a426f0c3424650ef77fc131"]],
+    en:[["cori","Cori (UK)","en/en_GB/cori/medium","v1.0.0"],["jenny","Jenny (UK)","en/en_GB/jenny_dioco/medium","v1.0.0"]]};
+  let voicePreparePending=false;
+  function setVoiceOptions(preferred){
+    const choices=voiceOptions[voiceLanguage.value]||voiceOptions.en;
+    voiceChoice.replaceChildren();
+    for(const [id,label] of choices){const option=document.createElement("option");option.value=id;option.textContent=label;voiceChoice.append(option);}
+    voiceChoice.value=choices.some(v=>v[0]===preferred)?preferred:choices[0][0];
+  }
+  function saveVoicePreferences(){
+    try{localStorage.setItem("sdrcc-voice-preferences",JSON.stringify({engine:voiceEngine.value,language:voiceLanguage.value,voice:voiceChoice.value,volume:Number(voiceVolume.value)}));}catch(_){}
+  }
+  let voicePrefs={};
+  try{voicePrefs=JSON.parse(localStorage.getItem("sdrcc-voice-preferences")||"{}")||{};}catch(_){}
+  voiceEngine.value=voicePrefs.engine==="piper"?"piper":"basic";
+  voiceLanguage.value=voicePrefs.language==="nl"?"nl":"en";
+  setVoiceOptions(voicePrefs.voice);
+  voiceVolume.value=Number.isFinite(voicePrefs.volume)?Math.max(0,Math.min(100,voicePrefs.volume)):80;
+  function voiceAudioURL(code,engine,language,voice){
+    return "/api/local-ai/voice-audio/"+encodeURIComponent(code)+"?"+new URLSearchParams({engine,language,voice}).toString();
+  }
+  function renderVoiceControls(s){
+    const piper=voiceEngine.value==="piper",state=s?.voice||{},isReady=(state.ready||[]).includes(voiceChoice.value),
+      unavailable=!s?.enabled||!s?.installed,preparing=!!state.preparing||voicePreparePending;
+    voiceChoiceField.hidden=voicePrepare.hidden=voiceCredit.hidden=!piper;
+    voiceChoice.disabled=voiceEngine.disabled=voiceLanguage.disabled=preparing;
+    voicePrepare.disabled=unavailable||preparing||!!s?.busy||isReady;
+    voicePrepare.textContent=isReady?"Voice prepared":"Prepare voice";
+    voiceToggle.disabled=voiceTest.disabled=unavailable||preparing||(piper&&!isReady);
+    voiceVolumeValue.textContent=voiceVolume.value+"%";
+    const option=(voiceOptions[voiceLanguage.value]||voiceOptions.en).find(v=>v[0]===voiceChoice.value);
+    if(option){
+      voiceCredit.href="https://huggingface.co/rhasspy/piper-voices/blob/"+option[3]+"/"+option[2]+"/MODEL_CARD";
+      voiceCredit.textContent=option[0]==="jenny"?"Jenny · Dioco dataset / Bryce Beattie · model credit":option[1]+" · Piper model credit";
+    }
+    voicePrepareStatus.textContent=preparing?(state.progress||"Starting voice preparation…"):piper?(state.error?state.error:isReady?"Ready · cached offline audio.":"Download only this voice and prepare offline audio."):(voiceLanguage.value==="nl"?"Basic Dutch voice requires eSpeak.":"Basic English · Flite or eSpeak.");
+  }
   let voiceEnabled=false, voiceAudio=null, voiceBaseline=null, voiceSeen=new Map(),
       voiceQueue=[], voiceGeneration=0, voicePlaying=false, anomalyPollBusy=false;
   function selectVoiceEvents(batch,baseline,seen){
@@ -742,7 +784,8 @@
     voiceAudio.onended=()=>{if(generation===voiceGeneration){voicePlaying=false;done();}};
     const fail=()=>{if(generation===voiceGeneration)stopVoice("Voice unavailable or playback blocked. Use Test voice to retry.");};
     voiceAudio.onerror=fail;
-    voiceAudio.src="/api/local-ai/voice-audio/"+encodeURIComponent(code);
+    voiceAudio.volume=Number(voiceVolume.value)/100;
+    voiceAudio.src=voiceAudioURL(code,voiceEngine.value,voiceLanguage.value,voiceChoice.value);
     try{Promise.resolve(voiceAudio.play()).catch(fail);}catch(_){fail();}
   }
   function drainVoice(){
@@ -764,6 +807,25 @@
       }else voiceStatus.textContent="Voice test finished · alerts off.";
     });
   }
+  for(const field of [voiceEngine,voiceLanguage,voiceChoice])field.addEventListener("change",()=>{
+    if(field===voiceLanguage)setVoiceOptions();
+    stopVoice("Off · voice selection changed. Test or enable again.");
+    saveVoicePreferences();renderVoiceControls(snapshot);
+  });
+  voiceVolume.addEventListener("input",()=>{
+    if(voiceAudio)voiceAudio.volume=Number(voiceVolume.value)/100;
+    voiceVolumeValue.textContent=voiceVolume.value+"%";saveVoicePreferences();
+  });
+  voicePrepare.addEventListener("click",async()=>{
+    if(voicePreparePending||!confirm("Download the selected Piper voice and install a temporary speech engine to pre-render the alerts? Internet is required only for preparation."))return;
+    stopVoice();voicePreparePending=true;renderVoiceControls(snapshot);
+    try{
+      const data=await api("voice-prepare",{voice:voiceChoice.value});
+      if(snapshot)snapshot={...snapshot,voice:data.voice};
+    }catch(err){
+      voiceStatus.textContent=err.message;
+    }finally{voicePreparePending=false;renderVoiceControls(snapshot);schedule();}
+  });
   voiceToggle.addEventListener("click",()=>voiceEnabled||voicePlaying?stopVoice():testVoice(true));
   voiceTest.addEventListener("click",()=>testVoice(voiceEnabled));
   document.addEventListener("visibilitychange",()=>{
@@ -1226,7 +1288,7 @@
     renderMemoryControls(busy || !s?.enabled || !s?.installed);
     renderRFControls(busy || !s?.enabled || !s?.installed);
     anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalyRecovery.disabled=anomalyAISRecovery.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed;
-    voiceToggle.disabled=voiceTest.disabled=!s?.enabled||!s?.installed;
+    renderVoiceControls(s);
     if(s&&(!s.enabled||!s.installed)&&(voiceEnabled||voicePlaying))stopVoice("Off · Local AI unavailable.");
     for(const button of inspectData.querySelectorAll("[data-anomaly-action]")) {
       if(!button.dataset.originalDisabled)button.dataset.originalDisabled=String(button.disabled);

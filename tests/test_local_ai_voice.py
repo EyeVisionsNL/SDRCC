@@ -62,3 +62,54 @@ class VoiceTests(unittest.TestCase):
         with patch.object(voice.shutil,"which",return_value=None):
             with self.assertRaisesRegex(RuntimeError,"unavailable"):
                 voice.audio("test")
+
+    def test_language_and_voice_allowlists(self):
+        self.assertEqual(set(voice.DUTCH),set(voice.PHRASES))
+        self.assertIn("actief",voice.DUTCH["test"])
+        voice.validate_voice("piper","nl","nathalie")
+        voice.validate_voice("piper","en","cori")
+        for args in (("piper","en","nathalie"),("piper","nl","../bad"),("other","nl","nathalie"),("basic","fr","")):
+            with self.assertRaises(ValueError):
+                voice.validate_voice(*args)
+        voice.audio.cache_clear()
+        self.addCleanup(voice.audio.cache_clear)
+        from subprocess import CompletedProcess
+        with patch.object(voice.shutil,"which",return_value="/usr/bin/espeak"),patch.object(voice.subprocess,"run",return_value=CompletedProcess([],0,b"RIFF"+b"x"*100)) as run:
+            self.assertEqual(voice.audio("test","nl")[1],"audio/wav")
+            self.assertIn("nl",run.call_args.args[0])
+            self.assertIn(voice.DUTCH["test"],run.call_args.args[0])
+
+    def test_prepared_cache_only_and_invalid_receipt(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self.assertFalse(voice.ready(root,"nathalie"))
+            with self.assertRaises(RuntimeError):
+                voice.cached_audio(root,"nathalie","test")
+            path=voice._voice_dir(root,"nathalie")
+            path.mkdir(parents=True)
+            data=b"RIFF"+b"1234"+b"WAVE"+b"x"*100
+            for code in voice.DUTCH:
+                (path/(code+".wav")).write_bytes(data)
+            (path/"receipt.json").write_text(json.dumps(voice._receipt("nathalie")))
+            self.assertTrue(voice.ready(root,"nathalie"))
+            with patch.object(voice.subprocess,"run") as run:
+                self.assertEqual(voice.cached_audio(root,"nathalie","test"),(data,"audio/wav"))
+                run.assert_not_called()
+            (path/"test.wav").unlink()
+            self.assertFalse(voice.ready(root,"nathalie"))
+            with self.assertRaises(ValueError):
+                voice.cached_audio(root,"nathalie","../test")
+
+    def test_download_verification_rejects_mismatch(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            asset=Path(tmp)/"asset"
+            asset.write_bytes(b"fixed")
+            meta={"size_bytes":5,"md5_digest":hashlib.md5(b"fixed",usedforsecurity=False).hexdigest()}
+            voice._verify_asset(asset,meta,hashlib.sha256(b"fixed").hexdigest())
+            with self.assertRaises(RuntimeError):
+                voice._verify_asset(asset,meta,"0"*64)
+            asset.write_bytes(b"wrong")
+            with self.assertRaises(RuntimeError):
+                voice._verify_asset(asset,meta)

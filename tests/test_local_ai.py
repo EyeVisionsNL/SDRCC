@@ -658,6 +658,20 @@ class LocalAI(unittest.TestCase):
             self.assertNotIn("voice",self.client.get("/api/local-ai/anomaly-status?voice=1").get_json())
             synth.assert_not_called()
 
+    def test_piper_voice_api_validates_language_and_uses_cache(self):
+        from core import local_ai_voice
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(local_ai_voice,"cached_audio",return_value=(b"cached","audio/wav")) as cached,patch.object(local_ai_voice,"audio") as basic:
+            self.assertEqual(self.client.get("/api/local-ai/voice-audio/test?engine=piper&language=en&voice=nathalie").status_code,400)
+            self.assertEqual(self.client.get("/api/local-ai/voice-audio/test?engine=piper&language=nl&voice=nathalie").data,b"cached")
+            cached.assert_called_once_with(ai.AI_DIR,"nathalie","test")
+            basic.assert_not_called()
+            self.assertEqual(self.client.post("/api/local-ai/voice-prepare",json={"voice":"../bad"}).status_code,400)
+            self.assertEqual(self.client.post("/api/local-ai/voice-prepare",json={"voice":"nathalie"},headers={"Origin":"https://foreign.example"}).status_code,403)
+            with patch.object(local_ai_voice,"ready",return_value=True):
+                response=self.client.post("/api/local-ai/voice-prepare",json={"voice":"nathalie"})
+                self.assertEqual(response.status_code,200)
+                self.assertIn("nathalie",response.get_json()["voice"]["ready"])
+
     def test_anomaly_read_and_settings_api(self):
         from core import local_ai_anomaly
         from unittest.mock import Mock

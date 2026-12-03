@@ -744,6 +744,17 @@ def infer(question, evidence=None, conversation=None):
                 process.wait(timeout=5)
 
 
+_voice_preparing = None
+_voice_progress = ""
+_voice_error = ""
+
+
+def voice_status():
+    from core import local_ai_voice
+    return {"ready": [v for v in local_ai_voice.VOICES if local_ai_voice.ready(AI_DIR,v)],
+            "preparing": _voice_preparing, "progress": _voice_progress, "error": _voice_error}
+
+
 def status():
     total, available = hardware()
     current = _transfer
@@ -766,7 +777,7 @@ def status():
             "engine": ENGINE, "ram_gib": round(total / GIB, 1),
             "available_gib": round(available / GIB, 1),
             "architecture": platform.machine(), "settings": settings(),
-            "max_threads": max_threads()}
+            "max_threads": max_threads(), "voice": voice_status()}
 
 
 def change_allowed():
@@ -1103,6 +1114,55 @@ def api_anomaly_status():
     return jsonify(payload)
 
 
+@bp.post("/api/local-ai/voice-prepare")
+def api_voice_prepare():
+    global _voice_preparing, _voice_progress, _voice_error
+    from core import local_ai_voice
+    if not change_allowed():
+        return jsonify(error="Invalid request origin or format."),403
+    body=request.get_json(silent=True)
+    voice=body.get("voice") if isinstance(body,dict) else None
+    if not isinstance(voice,str) or voice not in local_ai_voice.VOICES:
+        return jsonify(error="Unknown Piper voice."),400
+    if not enabled() or not installed() or (ROOT/"data/state/update_service_state.json").exists():
+        return jsonify(error="Local AI is unavailable or updating."),503
+    if local_ai_voice.ready(AI_DIR,voice):
+        return jsonify(voice=voice_status())
+    if not LOCK.acquire(blocking=False):
+        return jsonify(error="Local AI is busy."),409
+    def check():
+        if not enabled() or not installed() or (ROOT/"data/state/update_service_state.json").exists():
+            raise RuntimeError("Voice preparation paused: Local AI unavailable or update in progress.")
+    def progress(message):
+        global _voice_progress
+        _voice_progress=message
+    def worker():
+        global _voice_preparing, _voice_progress, _voice_error
+        try:
+            check()
+            if hardware()[1] < 2*GIB:
+                raise RuntimeError("Voice preparation requires at least 2 GiB available RAM.")
+            local_ai_voice.prepare_piper(AI_DIR,voice,progress,check)
+        except Exception as exc:
+            _voice_error=str(exc)[:300]
+            log.warning("Voice preparation failed: %s",exc)
+        finally:
+            _voice_preparing=None
+            _voice_progress=""
+            LOCK.release()
+    _voice_preparing=voice
+    _voice_progress="Preparing Piper voice…"
+    _voice_error=""
+    try:
+        threading.Thread(target=worker,daemon=True,name="sdrcc-voice-prepare").start()
+    except Exception:
+        _voice_preparing=None
+        _voice_progress=""
+        LOCK.release()
+        return jsonify(error="Could not start voice preparation."),503
+    return jsonify(voice=voice_status()),202
+
+
 @bp.get("/api/local-ai/voice-audio/<code>")
 def api_voice_audio(code):
     from core import local_ai_voice
@@ -1111,9 +1171,19 @@ def api_voice_audio(code):
     if not enabled() or not installed() or (ROOT/"data/state/update_service_state.json").exists():
         return jsonify(error="Local AI is unavailable."),503
     try:
-        data,mimetype=local_ai_voice.audio(code)
-        return Response(data,mimetype=mimetype,headers={"Cache-Control":"private, max-age=86400"})
-    except (ValueError,RuntimeError) as exc:
+        engine=request.args.get("engine","basic")
+        language=request.args.get("language","en")
+        voice=request.args.get("voice","")
+        local_ai_voice.validate_voice(engine,language,voice)
+    except ValueError as exc:
+        return jsonify(error=str(exc)),400
+    try:
+        if engine=="piper":
+            data,mimetype=local_ai_voice.cached_audio(AI_DIR,voice,code)
+        else:
+            data,mimetype=local_ai_voice.audio(code) if language=="en" else local_ai_voice.audio(code,language)
+        return Response(data,mimetype=mimetype,headers={"Cache-Control":"private, no-store"})
+    except (OSError,ValueError,RuntimeError) as exc:
         return jsonify(error=str(exc)),503
 
 
