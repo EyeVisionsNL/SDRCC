@@ -115,6 +115,45 @@ class MaritimeTests(unittest.TestCase):
         empty=maritime.summarize({"ships":[]},home,50,selection=plan)
         self.assertIn("0 unieke sleepboten",maritime.query_answer({"query_plan":plan,"ais":empty}))
 
+    def test_combined_speed_bounds_and_subset_followups(self):
+        home={"configured":True,"latitude":51.9,"longitude":4.3}
+        rows=[self.row(f"12345678{i}",shiptype=52,shipname=f"TUG {i}",speed=speed)
+              for i,speed in enumerate((0,5,7,10,12,None),1)]
+        rows += [self.row("123456787",shiptype=70,speed=7),
+                 self.row("123456788",shiptype=52,speed=7,lat=52.4),
+                 self.row("123456789",shiptype=52,speed=7,last_signal=301)]
+        q="Hoeveel sleepboten varen tussen 5 en 10 knopen binnen 10 km?"
+        plan=maritime.query_plan(q)
+        self.assertEqual((plan["radius_km"],plan["profile"],plan["min_speed_knots"],plan["max_speed_knots"]),(10,"tug",5,10))
+        self.assertTrue(plan["min_speed_inclusive"] and plan["max_speed_inclusive"])
+        result=maritime.summarize(rows,home,10,selection=plan)
+        self.assertEqual(result["query_result"]["count"],3)
+        self.assertEqual(result["query_result"]["speed_unknown"],1)
+        self.assertIn("minstens 5 en hoogstens 10 knopen",maritime.query_answer({"query_plan":plan,"ais":result}))
+        history=[{"question":q,"answer":"999"}]
+        q2="En hoeveel daarvan varen langzamer dan 10 knopen?"
+        subset=maritime.query_plan(q2,history)
+        self.assertFalse(subset["max_speed_inclusive"])
+        self.assertEqual(maritime.summarize(rows,home,10,selection=subset)["query_result"]["count"],2)
+        history.append({"question":q2,"answer":"999"})
+        nearest=maritime.query_plan("Welke ligt dichtstbij?",history)
+        self.assertEqual((nearest["min_speed_knots"],nearest["max_speed_knots"],nearest["radius_km"],nearest["profile"]),(5,10,10,"tug"))
+        widened=maritime.query_plan("En hoeveel daarvan varen sneller dan 2 knopen?",history)
+        self.assertEqual(widened["min_speed_knots"],5)
+        self.assertTrue(widened["min_speed_inclusive"])
+        for question in ("Hoeveel sleepboten varen niet sneller dan 5 knopen?",
+                         "Hoeveel sleepboten varen sneller dan 5 knopen of langzamer dan 2 knopen?",
+                         "Hoeveel sleepboten varen sneller dan 5 knopen richting Rotterdam?",
+                         "Hoeveel sleepboten varen precies 5 knopen?"):
+            self.assertIsNone(maritime.query_plan(question),question)
+        self.assertIsNone(maritime.query_plan("En hoeveel daarvan zijn tankers?",history))
+        with self.assertRaises(ValueError):
+            maritime.query_plan("Hoeveel sleepboten tussen 12 en 5 knopen?")
+        with self.assertRaises(ValueError):
+            maritime.query_plan("En hoeveel daarvan varen sneller dan 12 knopen?",history)
+        english=maritime.query_plan("How many tugs with reported speed between 5 and 10 knots within 25 km?")
+        self.assertEqual((english["language"],english["min_speed_knots"],english["max_speed_knots"]),("en",5,10))
+
     def test_followup_variants_keep_scope_without_reusing_old_answers(self):
         history=[{"question":"Hoeveel schepen ontvang ik binnen 10km","answer":"580"},
                  {"question":"En hoeveel ervan zijn sleepboten","answer":"69 within 25 km"}]

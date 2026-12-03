@@ -217,8 +217,16 @@
         lines.push("Validated targets: " + ais.validated_targets + " · Moving: " + ais.moving + " · Stationary / slow: " + ais.stationary_or_slow,
           "By profile: " + JSON.stringify(ais.by_profile),
           "Examples: " + ais.example_selection + (ais.examples_limited ? " (limited)" : ""));
-        for (const vessel of ais.vessel_examples || []) {
-          lines.push(vessel.name + " · " + vessel.profile + " · " + vessel.distance_km + " km · " +
+        const selected = ais.query_result;
+        if(selected && data.query_plan){
+          const p=data.query_plan;
+          lines.push("Exact selection: "+(p.profile||"all vessels")+" · "+selected.count+" unique targets");
+          if(p.min_speed_knots!=null)lines.push("Speed "+(p.min_speed_inclusive?"≥":">")+" "+p.min_speed_knots+" kn");
+          if(p.max_speed_knots!=null)lines.push("Speed "+(p.max_speed_inclusive?"≤":"<")+" "+p.max_speed_knots+" kn");
+          if(p.min_speed_knots!=null||p.max_speed_knots!=null)lines.push("Unknown speed in type selection: "+selected.speed_unknown);
+        }
+        for (const vessel of (selected ? (data.query_plan?.operation==="count"?[]:selected.examples.slice(0,data.query_plan?.operation==="nearest"?1:undefined)) : ais.vessel_examples) || []) {
+          lines.push(vessel.name + (vessel.profile ? " · " + vessel.profile : "") + " · " + vessel.distance_km + " km · " +
             (vessel.speed_knots == null ? "Speed unavailable" : vessel.speed_knots + " kn") +
             (vessel.reported_destination ? " · Destination: " + vessel.reported_destination : ""));
         }
