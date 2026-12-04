@@ -58,6 +58,7 @@ jobs:
       - name: Receiver recovery regressions (offline)
         run: |
           python -m unittest discover -s tests -p 'test_receiver*.py' -v
+          python -m unittest discover -s tests -p 'test_update_receiver_gate.py' -v
           python -m py_compile core/receiver_usb_reset.py core/receiver_manager.py
       - name: Map regressions (offline)
         run: |
