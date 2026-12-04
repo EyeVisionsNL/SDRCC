@@ -309,6 +309,8 @@ if (typeof AISCatcher !== "undefined" &&
   }
 
   // Capture before the upstream map normalizes its URL on first movement.
+  if (typeof location==="undefined" || typeof location.search!=="string" ||
+      !location.search.includes("sdrccReplayMmsi=") || typeof URLSearchParams!=="function") return;
   var request=readReplayRequest(location.search);
   if (!request||typeof AISCatcher==="undefined"||AISCatcher.PLUGIN_API_VERSION<5) return;
   var actions=AISCatcher.ACTIONS||{};
