@@ -8,6 +8,13 @@ changed. Non-SDRCC files are never overwritten.
 from __future__ import annotations
 
 import argparse
+import copy
+import json
+import shutil
+import socket
+import subprocess
+import time
+import urllib.request
 import os
 from pathlib import Path
 import stat
@@ -20,6 +27,218 @@ DEFAULT_SOURCE = PROJECT / "dashboard/static/mobile/atis-highlight.pjs"
 DEFAULT_TARGET = Path("/etc/AIS-catcher/plugins/sdrcc-mobile-atis.pjs")
 MARKER = b"SDRCC-ATIS-MOBILE-BRIDGE"
 MAX_BYTES = 25_000
+VIEWER_CONFIG = Path("/etc/AIS-catcher/aiscatcher.json")
+VIEWER_STATUS = Path("/var/lib/sdrcc/ais-plugin-viewer.json")
+VIEWER_PORT = 8120
+VIEWER_DESCRIPTION = "SDRCC plugin viewer"
+PLUGIN_DIR = "/etc/AIS-catcher/plugins"
+MANAGED_RESTRICTION = b"plugins and an about page are not served beside the control panel"
+
+
+def switch_on(value):
+    return value is True or str(value).strip().lower() in {"true", "on", "1", "yes"}
+
+
+def port_number(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def plugin_dirs(value):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise ValueError("Unsupported existing plugin_dir format")
+    return list(dict.fromkeys(x.strip() for x in value if x.strip()))
+
+
+def viewer_config_plan(value, *, port=VIEWER_PORT):
+    """Pure additive migration; never change receiver, output or main settings."""
+    if not isinstance(value, dict) or not isinstance(value.get("control"), dict):
+        raise ValueError("Managed AIS configuration unavailable")
+    services = value.get("services", [])
+    if not isinstance(services, list) or any(not isinstance(s, dict) for s in services):
+        raise ValueError("Invalid services list; existing configuration preserved")
+    legacy = value.get("server", [])
+    if isinstance(legacy, dict):
+        legacy = [legacy]
+    if not isinstance(legacy, list) or any(not isinstance(s, dict) for s in legacy):
+        raise ValueError("Invalid legacy server list")
+    mains = [s for s in services if switch_on(s.get("main"))]
+    if len(mains) > 1:
+        raise ValueError("Multiple main servers; existing configuration preserved")
+    main = mains[0] if mains else value["control"].get("viewer", {})
+    if not isinstance(main, dict):
+        raise ValueError("Invalid main viewer settings")
+    if main.get("tls"):
+        raise ValueError("Custom TLS viewer: configure the plugin server in AIS-Catcher Services")
+    existing = [s for s in services + legacy if port_number(s.get("port")) == port]
+    if existing:
+        s = existing[0]
+        if (len(existing) == 1 and s in services and
+                s.get("description") == VIEWER_DESCRIPTION and
+                switch_on(s.get("active", True)) and switch_on(s.get("ui", True)) and
+                switch_on(s.get("replay", True)) and s.get("bind") == "0.0.0.0" and
+                PLUGIN_DIR in plugin_dirs(s.get("plugin_dir")) and not s.get("tls")):
+            return value, False
+        raise ValueError("Port 8120 is already configured; no existing server changed")
+    extra = {k: copy.deepcopy(main[k]) for k in (
+        "plugin", "style", "about", "context", "station_link",
+        "webcontrol_http", "frame_ancestors", "mbtiles", "mboverlay",
+        "fstiles", "fsoverlay", "share_loc"
+    ) if k in main}
+    dirs = plugin_dirs(main.get("plugin_dir"))
+    if PLUGIN_DIR not in dirs:
+        dirs.append(PLUGIN_DIR)
+    extra.update({"description": VIEWER_DESCRIPTION, "port": port,
+                  "bind": "0.0.0.0", "active": True, "ui": True,
+                  "replay": True, "api": False, "mcp": False, "system": False,
+                  "log": False, "plugin_dir": ",".join(dirs)})
+    updated = copy.deepcopy(value)
+    updated["services"] = copy.deepcopy(services) + [extra]
+    return updated, True
+
+
+def binary_needs_plugin_viewer():
+    """Detect the upstream restriction instead of guessing an AIS version."""
+    binary = shutil.which("AIS-catcher")
+    if not binary:
+        raise ValueError("AIS-Catcher executable unavailable")
+    tail = b""
+    with open(binary, "rb") as handle:
+        while chunk := handle.read(65536):
+            if MANAGED_RESTRICTION in tail + chunk:
+                return True
+            tail = chunk[-len(MANAGED_RESTRICTION):]
+    return False
+
+
+def port_free(port=VIEWER_PORT):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("0.0.0.0", port))
+        except OSError:
+            return False
+    return True
+
+
+def safe_config_bytes(config):
+    if config.parent.is_symlink() or config.is_symlink() or not config.is_file():
+        raise ValueError("Unsafe or missing managed AIS configuration")
+    with config.open("rb") as handle:
+        data = handle.read(2*1024*1024+1)
+    if len(data) > 2*1024*1024:
+        raise ValueError("AIS configuration exceeds safe migration limit")
+    return data
+
+
+def replace_config(config, expected, data):
+    if safe_config_bytes(config) != expected:
+        raise ValueError("AIS configuration changed during migration")
+    original = config.stat()
+    fd, name = tempfile.mkstemp(prefix=".sdrcc-viewer-", dir=config.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chown(name, original.st_uid, original.st_gid)
+        # Keep existing permissions and extended attributes (including ACL).
+        shutil.copystat(config, name)
+        if safe_config_bytes(config) != expected:
+            raise ValueError("AIS configuration changed during migration")
+        os.replace(name, config)
+    finally:
+        if os.path.lexists(name):
+            os.unlink(name)
+
+
+def write_viewer_status(state, message, *, status_file=VIEWER_STATUS):
+    status_file.parent.mkdir(parents=True, exist_ok=True)
+    data = {"state": state, "port": VIEWER_PORT if state in ("configured", "verified") else 8119,
+            "message": message}
+    fd, name = tempfile.mkstemp(prefix=".ais-viewer-", dir=status_file.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+            handle.write("\n")
+        os.chmod(name, 0o644)
+        os.replace(name, status_file)
+    finally:
+        if os.path.lexists(name):
+            os.unlink(name)
+    return data
+
+
+def configure_viewer(*, config=VIEWER_CONFIG, status_file=VIEWER_STATUS,
+                     backup_dir=None, check_runtime=True):
+    """Call only while the normal receiver ownership gate keeps AIS stopped."""
+    rollback = None
+    try:
+        if check_runtime:
+            unit = subprocess.run(["/usr/bin/systemctl", "show", "ais-catcher.service",
+                                   "--property=ExecStart", "--value"],
+                                  capture_output=True, text=True, timeout=10, check=True).stdout
+            if "-E /etc/AIS-catcher/aiscatcher.json 0.0.0.0:8118" not in unit:
+                return write_viewer_status("legacy", "Unchanged viewer; managed 8118 layout not detected.", status_file=status_file), None
+            for service in ("ais-catcher.service", "ais-catcher-control.service"):
+                active = subprocess.run(["/usr/bin/systemctl", "is-active", service],
+                                        capture_output=True, text=True, timeout=10).stdout.strip()
+                if active not in ("inactive", "failed", "unknown", "not-found"):
+                    raise ValueError("AIS services must be stopped before viewer migration")
+            if not binary_needs_plugin_viewer():
+                return write_viewer_status("legacy", "Older AIS-Catcher viewer retained on 8119.", status_file=status_file), None
+        before = safe_config_bytes(config)
+        updated, changed = viewer_config_plan(json.loads(before))
+        if not port_free():
+            raise ValueError("Port 8120 is occupied; existing configuration preserved")
+        if changed:
+            after = (json.dumps(updated, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            backup_dir = backup_dir or status_file.parent / "ais-viewer-backups"
+            backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if backup_dir.is_symlink() or backup_dir.stat().st_mode & 0o077:
+                raise ValueError("Private backup directory is unsafe")
+            fd, backup = tempfile.mkstemp(prefix="aiscatcher-", suffix=".json", dir=backup_dir)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(before)
+                handle.flush()
+                os.fsync(handle.fileno())
+            replace_config(config, before, after)
+            rollback = (before, after)
+        return write_viewer_status("configured", "AIS plugin viewer configured on 8120; live verification pending.", status_file=status_file), rollback
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        if rollback:
+            replace_config(config, rollback[1], rollback[0])
+        return write_viewer_status("blocked", "AIS plugin viewer not configured: "+str(error)[:200], status_file=status_file), None
+
+
+def rollback_viewer(change, *, config=VIEWER_CONFIG, status_file=VIEWER_STATUS):
+    if change:
+        before, after = change
+        replace_config(config, after, before)
+    return write_viewer_status("blocked", "Plugin viewer failed to start; previous AIS configuration restored.", status_file=status_file)
+
+
+def verify_viewer(*, status_file=VIEWER_STATUS):
+    """Loopback only: require served SDRCC bridge and native replay API."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for _ in range(10):
+        try:
+            with opener.open("http://127.0.0.1:8120/custom/plugins.js", timeout=2) as response:
+                plugin = response.read(2*1024*1024)
+            with opener.open("http://127.0.0.1:8120/api/replay_info.json", timeout=2) as response:
+                info = json.loads(response.read(4096))
+            if MARKER in plugin and b"sdrccReplayMmsi" in plugin and isinstance(info, dict) and "oldest" in info:
+                return write_viewer_status("verified", "AIS-Catcher serves SDRCC plugins and native replay on 8120.", status_file=status_file)
+        except (OSError, ValueError):
+            pass
+        time.sleep(1)
+    return write_viewer_status("blocked", "Port 8120 did not serve the SDRCC plugin and replay API; standard viewer retained.", status_file=status_file)
 
 
 def validated_source(source: Path) -> bytes:
@@ -91,9 +310,16 @@ def main(argv=None) -> int:
     task = parser.add_mutually_exclusive_group(required=True)
     task.add_argument("--install", action="store_true")
     task.add_argument("--check", action="store_true")
+    task.add_argument("--configure-viewer", action="store_true")
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
     args = parser.parse_args(argv)
     try:
+        if args.configure_viewer:
+            if os.geteuid() != 0:
+                parser.error("--configure-viewer requires root")
+            result, _ = configure_viewer()
+            print(json.dumps(result))
+            return 0 if result["state"] in ("configured", "verified", "legacy") else 1
         if args.install:
             if os.geteuid() != 0:
                 parser.error("--install requires sudo (only this plugin file is written)")

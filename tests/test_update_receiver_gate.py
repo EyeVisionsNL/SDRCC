@@ -148,5 +148,69 @@ class HardwareTickTests(unittest.TestCase):
         }))
 
 
+class AISPluginViewerTests(unittest.TestCase):
+    def setUp(self):
+        import runpy
+        self.helper = runpy.run_path(str(ROOT/"scripts/install/install_ais_mobile_plugin.py"))
+        self.plan = self.helper["viewer_config_plan"]
+
+    def test_additive_migration_and_idempotence(self):
+        config={"control":{"viewer":{"plugin_dir":"/custom/plugins","about":"/custom/about","share_loc":False,
+                                     "plugin":"/custom/example.pjs","context":"existing"}},
+                "receiver":[{"serial":"abc"}],"output":[{"host":"private"}],
+                "tracking":{"track_time":3600},"services":[{"port":8200,"keys":[{"name":"existing"}]}]}
+        updated,changed=self.plan(config)
+        self.assertTrue(changed)
+        self.assertEqual({k:v for k,v in updated.items() if k!="services"},{k:v for k,v in config.items() if k!="services"})
+        self.assertEqual(updated["services"][:-1],config["services"])
+        entry=updated["services"][-1]
+        self.assertEqual(entry["port"],8120)
+        self.assertIn("/custom/plugins",entry["plugin_dir"])
+        self.assertIn("/etc/AIS-catcher/plugins",entry["plugin_dir"])
+        self.assertEqual(entry["plugin"],"/custom/example.pjs")
+        self.assertFalse(entry["share_loc"])
+        self.assertTrue(entry["ui"] and entry["replay"])
+        self.assertFalse(entry["system"] or entry["api"] or entry["mcp"])
+        self.assertNotIn("keys",entry)
+        self.assertEqual(self.plan(updated),(updated,False))
+        self.assertEqual(len(config["services"]),1)
+
+    def test_collision_and_main_schema(self):
+        for config in ({"control":{},"services":[{"port":"8120"}]},
+                       {"control":{},"server":{"port":8120}},
+                       {"control":{"viewer":{"tls":{"cert":"test"}}}}):
+            with self.assertRaises(ValueError):
+                self.plan(config)
+        config={"control":{},"services":[{"main":True,"plugin_dir":"/etc/AIS-catcher/plugins","replay":True}]}
+        result,changed=self.plan(config)
+        self.assertTrue(changed)
+        self.assertEqual(result["services"][0],config["services"][0])
+        self.assertEqual(result["services"][1]["plugin_dir"],"/etc/AIS-catcher/plugins")
+
+    def test_file_backup_and_rollback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"aiscatcher.json"; status=Path(temp)/"status.json"
+            original=b'{"control":{},"receiver":[{"serial":"secret"}]}'
+            path.write_bytes(original);path.chmod(0o640)
+            namespace=self.helper["configure_viewer"].__globals__
+            with patch.dict(namespace, {"port_free":lambda:True}):
+                result,change=self.helper["configure_viewer"](config=path,status_file=status,check_runtime=False)
+                self.assertEqual(result["port"],8120)
+                self.assertIsNotNone(change)
+                backups=list((Path(temp)/"ais-viewer-backups").glob("*.json"))
+                self.assertEqual(len(backups),1)
+                self.assertEqual(backups[0].read_bytes(),original)
+                self.assertEqual(backups[0].stat().st_mode & 0o777,0o600)
+                self.assertEqual(path.stat().st_mode & 0o777,0o640)
+                self.helper["rollback_viewer"](change,config=path,status_file=status)
+                self.assertEqual(path.read_bytes(),original)
+                self.assertEqual(json.loads(status.read_text())["port"],8119)
+            with patch.dict(namespace, {"port_free":lambda:False}):
+                result,change=self.helper["configure_viewer"](config=path,status_file=status,check_runtime=False)
+                self.assertEqual(result["state"],"blocked")
+                self.assertIsNone(change)
+                self.assertEqual(path.read_bytes(),original)
+
+
 if __name__ == "__main__":
     unittest.main()
