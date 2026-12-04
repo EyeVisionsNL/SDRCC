@@ -1,6 +1,8 @@
-// {"author":"EyeVisionsNL","version":6,"description":"SDRCC ATIS, emergency and anomaly replay bridge v3"}
+// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency and anomaly replay bridge v3.1"}
 /*
  * SDRCC-ATIS-MOBILE-BRIDGE
+ * Header version is the upstream plugin API contract (3..5), not the
+ * SDRCC release or bridge revision. Keep it at 5 for ES-module support.
  *
  * Dedicated and reversible AIS-Catcher plugin. It deliberately does not
  * modify the VTS Rijnmond overlay, ship selection or the map view.
@@ -375,6 +377,7 @@ if (typeof AISCatcher !== "undefined" &&
       notify("SDRCC replay: "+String(error.message||error)+(opened?" Native controls remain available.":""),true);
     }
   }
-  if(document.readyState==="complete")void openReplay();
-  else window.addEventListener("load",function(){void openReplay();},{once:true});
+  // The upstream plugin loader may run after the browser load event.
+  // openReplay already defers until the synchronous map initialization ends.
+  void openReplay();
 })();
