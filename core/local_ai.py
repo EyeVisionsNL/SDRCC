@@ -1278,7 +1278,7 @@ def api_memory():
     if not change_allowed():
         return jsonify(error="Invalid request origin or format."), 403
     body = request.get_json(silent=True)
-    if not isinstance(body, dict) or body.get("action") not in ("add", "delete", "import"):
+    if not isinstance(body, dict) or body.get("action") not in ("add", "delete", "import", "pin", "clear", "delete_older", "retention", "export"):
         return jsonify(error="Invalid memory action."), 400
     if not LOCK.acquire(blocking=False):
         return jsonify(error="Local AI is busy."), 409
@@ -1293,6 +1293,20 @@ def api_memory():
         if action == "delete":
             local_ai_memory.delete(ROOT, body.get("id"))
             return jsonify(ok=True)
+        if action == "pin":
+            local_ai_memory.set_pinned(ROOT,body.get("id"),body.get("pinned"))
+            return jsonify(ok=True)
+        if action == "clear":
+            return jsonify(ok=True,deleted=local_ai_memory.clear_all(ROOT,body.get("confirmation")))
+        if action == "delete_older":
+            return jsonify(ok=True,deleted=local_ai_memory.delete_older(ROOT,body.get("days")))
+        if action == "retention":
+            local_ai_memory.set_retention(ROOT,body.get("days"))
+            return jsonify(ok=True)
+        if action == "export":
+            response=jsonify(ok=True,export=local_ai_memory.export_entries(ROOT))
+            response.headers["Cache-Control"]="private, no-store"
+            return response
         return jsonify(ok=True, **local_ai_memory.import_events(ROOT))
     except ValueError as exc:
         return jsonify(error=str(exc)[:200]), 400

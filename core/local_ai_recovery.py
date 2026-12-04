@@ -233,9 +233,18 @@ def snapshot(root, now=None):
 
 
 def worker(root, permitted, mqtt_enabled):
+    last_memory_maintenance=None
     while True:
         try:
             if permitted():
+                monotonic=time.monotonic()
+                if last_memory_maintenance is None or monotonic-last_memory_maintenance>=3600:
+                    from core import local_ai_memory as memory
+                    try:
+                        memory.maintain(root)
+                    except (OSError, sqlite3.Error, ValueError) as exc:
+                        LOG.warning("Station Memory maintenance deferred: %s",exc)
+                    last_memory_maintenance=monotonic
                 collect(root, notify=mqtt_enabled())
         except Exception as exc:
             LOG.warning("Recovery history observation unavailable: %s", exc)

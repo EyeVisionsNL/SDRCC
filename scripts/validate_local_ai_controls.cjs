@@ -108,6 +108,10 @@ const root = path.join(__dirname, "..");
   assert(ui.includes("Maritime Behaviour Awareness · current observation window"));
   assert(ui.includes("Informational manoeuvre examples"));
   assert(ui.includes("Unexplained confirmed course changes"));
+  for(const id of ["memory-export","memory-clear","memory-cleanup","memory-retention-save","memory-protect","memory-management"])assert(section.includes('id="local-ai-'+id+'"'));
+  assert(ui.includes('confirmation==="CLEAR ALL"'));
+  assert(ui.includes('data-memory-pin'));
+  assert(ui.includes('data.export.entries.length'));
   const capabilitySource=ui.slice(ui.indexOf("  function applyDecoderVisibility("),ui.indexOf("  applyDecoderVisibility(page, adsbAvailable);"));
   const {applyDecoderVisibility,visibleAnomaly}=new Function(capabilitySource+"\nreturn {applyDecoderVisibility,visibleAnomaly};")();
   const makeCapabilityRoot=()=>{

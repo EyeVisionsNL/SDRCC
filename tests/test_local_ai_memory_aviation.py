@@ -229,3 +229,59 @@ class MemoryTests(unittest.TestCase):
             self.assertEqual(len(excerpt["entries"]),6)
             self.assertEqual(len(excerpt["entries"][0]["details"]),240)
             self.assertEqual(len(data["entries"][0]["details"]),500)
+
+
+    def test_management_migrates_legacy_notes_and_preserves_protection(self):
+        import sqlite3
+        from contextlib import closing
+        now=1770000000
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);path=root/memory.SOURCE;path.parent.mkdir(parents=True)
+            with closing(sqlite3.connect(path)) as db,db:
+                db.execute("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, details TEXT NOT NULL, outcome TEXT NOT NULL, source TEXT NOT NULL, event_key TEXT UNIQUE)")
+                db.executemany("INSERT INTO entries(created,kind,title,details,outcome,source,event_key) VALUES(?,?,?,?,?,?,?)",[
+                    (now-100*86400,"note","Legacy note","","","operator",None),
+                    (now-100*86400,"incident","Old alert","","","anomaly_monitor","old"),
+                    (now-5,"incident","New alert","","","anomaly_monitor","new")])
+            before=path.read_bytes()
+            self.assertEqual(memory.snapshot(root)["pinned_count"],1)
+            self.assertEqual(len(memory.export_entries(root)["entries"]),3)
+            self.assertEqual(path.read_bytes(),before)
+            self.assertEqual(memory.delete_older(root,90,now=now),1)
+            self.assertEqual(memory.snapshot(root)["total"],2)
+            memory.set_retention(root,30)
+            memory.add(root,{"entry_kind":"note","title":"Old unprotected","pinned":False},now=now-40*86400)
+            self.assertEqual(memory.maintain(root,now=now),1)
+            self.assertEqual(memory.snapshot(root)["retention_days"],30)
+            self.assertEqual(memory.snapshot(root)["pinned_count"],1)
+            protected=next(row for row in memory.snapshot(root)["entries"] if row["pinned"])
+            memory.set_pinned(root,protected["id"],False)
+            self.assertEqual(memory.maintain(root,now=now),1)
+            with self.assertRaises(ValueError):
+                memory.clear_all(root,"yes",now=now)
+            memory.set_pinned(root,memory.snapshot(root)["entries"][0]["id"],True)
+            self.assertEqual(memory.clear_all(root,"CLEAR ALL",now=now),1)
+            self.assertEqual(memory.snapshot(root)["total"],0)
+            self.assertEqual(memory.snapshot(root)["retention_days"],30)
+            with closing(memory.connect_write(root)) as db,db:
+                db.execute("BEGIN IMMEDIATE")
+                self.assertFalse(memory.insert(db,(now-1,"incident","Pending","","","anomaly_monitor","pending"),now=now))
+                self.assertFalse(memory.insert(db,(now-1,"incident","Pending recovery","","","recovery_history","pending2"),now=now))
+                self.assertTrue(memory.insert(db,(now+1,"incident","New","","","anomaly_monitor","future"),now=now+1))
+            self.assertEqual(memory.snapshot(root)["total"],1)
+            self.assertEqual(memory.export_entries(root)["entries"][0]["title"],"New")
+
+    def test_management_validation_and_empty_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            self.assertEqual(memory.maintain(root),0)
+            self.assertEqual(memory.export_entries(root)["entries"],[])
+            self.assertEqual(memory.delete_older(root,30),0)
+            self.assertEqual(list(root.iterdir()),[])
+            for value in (True,15,-1,"30"):
+                with self.assertRaises(ValueError):
+                    memory.set_retention(root,value)
+                with self.assertRaises(ValueError):
+                    memory.delete_older(root,value)
+            with self.assertRaises(ValueError):
+                memory.add(root,{"entry_kind":"note","title":"bad","pinned":"true"})
