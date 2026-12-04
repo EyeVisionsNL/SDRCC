@@ -616,6 +616,59 @@
       inspectStatus.textContent=err.message;
     } finally {epoch++;pending=false;render();schedule();}
   }
+  // Use only retained opening evidence; transition/reset timestamps are not
+  // replay timestamps. The one-hour window is an estimate; the native viewer
+  // validates its actual timeline and target track before starting.
+  function manoeuvreReplay(vessel, now=Date.now(), pageURL=location.href) {
+    if(!/^\d{9}$/.test(String(vessel?.mmsi||"")))return null;
+    const first=Date.parse(vessel.first_report_utc), confirmed=Date.parse(vessel.confirm_report_utc);
+    if(!Number.isFinite(first)||!Number.isFinite(confirmed)||first>confirmed||confirmed>now+30000)return null;
+    const base=new URL(pageURL);
+    if(!["http:","https:"].includes(base.protocol))return null;
+    const url=new URL("/",base);url.port="8119";url.username="";url.password="";
+    url.searchParams.set("tab","map");url.searchParams.set("zoom","14");
+    url.searchParams.set("sdrccReplayMmsi",String(vessel.mmsi));
+    url.searchParams.set("sdrccReplayFirst",String(Math.floor(first/1000)));
+    url.searchParams.set("sdrccReplayConfirm",String(Math.floor(confirmed/1000)));
+    const cell=vessel.manoeuvre_sample?.cell;
+    if(Array.isArray(cell)&&cell.length===2&&cell.every(Number.isInteger)&&Math.abs(cell[0])<18000&&Math.abs(cell[1])<36000){
+      url.searchParams.set("lat",String((cell[0]+.5)/200));
+      url.searchParams.set("lon",String((cell[1]+.5)/200));
+    }
+    return {url:url.href,expires:confirmed+3600000,expired:now>=confirmed+3600000};
+  }
+  function updateReplayLinks(now=Date.now()){
+    for(const button of inspectData.querySelectorAll("[data-ais-replay-expires]")){
+      const expired=now>=Number(button.dataset.aisReplayExpires);
+      const left=Math.max(1,Math.ceil((Number(button.dataset.aisReplayExpires)-now)/60000));
+      button.disabled=expired;
+      button.textContent=(expired?"Replay expired":"Replay manoeuvre · ~"+left+" min left")+button.dataset.aisReplaySuffix;
+      button.title=expired?"Outside the standard one-hour replay window.":"Opens AIS-Catcher in a new tab; actual retained history is checked by the SDRCC map companion plugin.";
+    }
+  }
+  function appendReplayActions(container,event){
+    if(!aisAvailable||!["ais_course","ais_loop","ais_consistency"].includes(event.rule))return;
+    const vessels=event.local_vessels||[];
+    for(const vessel of vessels){
+      const plan=manoeuvreReplay(vessel);
+      if(!plan)continue;
+      const button=document.createElement("button");
+      button.type="button";button.className="control-button ai-secondary";
+      button.dataset.localAiControl="";
+      button.dataset.aisReplayExpires=String(plan.expires);
+      button.dataset.aisReplaySuffix=vessels.length>1?" · "+(vessel.name||vessel.mmsi):"";
+      button.addEventListener("click",()=>{
+        const current=manoeuvreReplay(vessel);
+        if(!current||current.expired){updateReplayLinks();return;}
+        window.open(current.url,"_blank","noopener,noreferrer");
+      });
+      container.append(button);
+      // The card is not attached to inspectData yet.
+      button.disabled=plan.expired;
+      button.textContent=(plan.expired?"Replay expired":"Replay manoeuvre · ~"+Math.max(1,Math.ceil((plan.expires-Date.now())/60000))+" min left")+button.dataset.aisReplaySuffix;
+      button.title="Estimated standard one-hour window; requires the enabled SDRCC AIS map companion plugin.";
+    }
+  }
   function localVesselLines(event) {
     const rows = (event.local_vessels || []).map(v =>
       (v.name || "Name unavailable") + " · MMSI " + v.mmsi + " · " + v.measurement +
@@ -671,6 +724,7 @@
           actions.append(alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at,index));
         });
       }
+      appendReplayActions(actions,event);
       card.append(actions);section.append(card);
     }
     inspectData.append(section);
@@ -1106,6 +1160,10 @@
       if(entry.opened_utc && entry.opened_utc!==entry.time_utc)add("Opened: "+localHealthTime(entry.opened_utc),"ai-subtitle");
       if(entry.latest_detail && entry.latest_detail!==entry.observation)add("Latest transition: "+entry.latest_detail);
       for(const line of localVesselLines(entry))add("Local evidence: "+line);
+      if(aisAvailable&&["ais_course","ais_loop","ais_consistency"].includes(entry.rule)&&(entry.local_vessels||[]).length){
+        const actions=document.createElement("div");actions.className="ai-alert-actions";
+        appendReplayActions(actions,entry);if(actions.childElementCount)card.append(actions);
+      }
       if(entry.category==="recovery")add("Service: "+(entry.service||"Unavailable")+" · Attempts: "+display(entry.attempts)+" · Duration: "+numberUnit(entry.duration_seconds,"s"),"ai-subtitle");
       if(entry.analysis){
         const detail=document.createElement("details");detail.className="ai-feed-analysis";
@@ -1483,5 +1541,6 @@
   render();
   if (visible()) refresh();
   updateAnomalyBadge();
-  setInterval(()=>{if(!document.hidden)updateAnomalyBadge();},30000);
+  setInterval(()=>{if(!document.hidden){updateAnomalyBadge();updateReplayLinks();}},30000);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)updateReplayLinks();});
 })();

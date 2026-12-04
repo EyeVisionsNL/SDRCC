@@ -1,4 +1,4 @@
-// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS and emergency vessel highlighting bridge v2"}
+// {"author":"EyeVisionsNL","version":6,"description":"SDRCC ATIS, emergency and anomaly replay bridge v3"}
 /*
  * SDRCC-ATIS-MOBILE-BRIDGE
  *
@@ -265,3 +265,116 @@ if (typeof AISCatcher !== "undefined" &&
     console.info("[SDRCC Mobile] AIS ATIS highlight bridge ready");
   })();
 }
+
+
+/* SDRCC anomaly replay deep link. Runs only on an explicit replay URL.
+ * Uses AIS-Catcher's existing replay API, action registry and follow settings.
+ * No receiver control, external requests or separate replay renderer/storage.
+ */
+(function () {
+  "use strict";
+  function readReplayRequest(search) {
+    var params=new URLSearchParams(search);
+    var mmsi=params.get("sdrccReplayMmsi");
+    var first=params.get("sdrccReplayFirst"),confirm=params.get("sdrccReplayConfirm");
+    if (!/^\d{9}$/.test(mmsi||"") || !/^\d{9,11}$/.test(first||"") ||
+        !/^\d{9,11}$/.test(confirm||"")) return null;
+    first=Number(first);confirm=Number(confirm);
+    if (first>confirm || confirm-first>3600) return null;
+    return {mmsi:mmsi,first:first,confirm:confirm};
+  }
+
+  function replayPlan(request,info) {
+    var start=Number(info.oldest),end=Number(info.newest),now=Number(info.now);
+    var block=Number(info.block),pf=Number(info.point_format)||1;
+    if (![start,end,now,block].every(Number.isFinite)||start<=0||end<=start||
+        now<end||!Number.isInteger(block)||block<1||block>86400||
+        !Number.isInteger(pf)||pf<1||pf>2) throw Error("Replay history unavailable.");
+    if (request.confirm<start || request.confirm>end+30 || now-request.confirm>=3600)
+      throw Error("Replay expired or the observation is outside retained AIS history.");
+    var at=Math.max(start,Math.min(end,request.first-300));
+    return {at:at,ratio:Math.round((at-start)/(end-start)*1000),
+      block:Math.floor(Math.min(end,request.confirm)/block),pf:pf,clipped:at>request.first-300};
+  }
+
+  function replayHasVessel(tracks,request) {
+    var rows=tracks&&Object.prototype.hasOwnProperty.call(tracks,request.mmsi)?tracks[request.mmsi]:null;
+    return Array.isArray(rows)&&rows.some(function (point) {
+      return Array.isArray(point)&&point.length>=4&&
+        Number.isFinite(point[0])&&Math.abs(point[0])<=90&&
+        Number.isFinite(point[1])&&Math.abs(point[1])<=180&&
+        Number.isFinite(point[2])&&Number.isFinite(point[3])&&
+        point[2]<=request.confirm+150&&point[3]>=request.first-150;
+    });
+  }
+
+  // Capture before the upstream map normalizes its URL on first movement.
+  if (typeof location==="undefined" || typeof location.search!=="string" ||
+      !location.search.includes("sdrccReplayMmsi=") || typeof URLSearchParams!=="function") return;
+  var request=readReplayRequest(location.search);
+  if (!request||typeof AISCatcher==="undefined"||AISCatcher.PLUGIN_API_VERSION<5) return;
+  var actions=AISCatcher.ACTIONS||{};
+  function notify(message,error) {
+    if (typeof AISCatcher.showNotification==="function") AISCatcher.showNotification(message,error?"error":"success");
+    else console.warn("[SDRCC Replay] "+message);
+  }
+  function wait(ms) { return new Promise(function(resolve){setTimeout(resolve,ms);}); }
+  async function getJSON(path) {
+    var response=await fetch(path,{cache:"no-store",signal:AbortSignal.timeout(15000)});
+    if (!response.ok) throw Error("AIS replay API unavailable (HTTP "+response.status+").");
+    return response.json();
+  }
+  async function openReplay() {
+    var opened=false;
+    try {
+      // Upstream plugin loading precedes loadSettings()/map initialization.
+      await wait(800);
+      var bar=document.getElementById("replaybar"),scrub=document.getElementById("replayScrub"),
+          play=document.getElementById("replayPlay"),labels=document.getElementById("replayLabels");
+      if (!bar||!scrub||!play||!labels||typeof actions.toggleReplaycard!=="function"||
+          typeof actions.replaySeek!=="function"||typeof actions.replayToggle!=="function"||
+          typeof actions.replaySetSpeed!=="function"||typeof actions.replayToggleLabels!=="function"||
+          !AISCatcher.settings||AISCatcher.config?.features?.replay===false) {
+        throw Error("Native replay controls unavailable. Open Replay manually in AIS-Catcher.");
+      }
+      if (bar.classList.contains("visible")) throw Error("Replay already open; use its timeline manually.");
+      var focus=Number.isInteger(AISCatcher.settings.focusStation)?AISCatcher.settings.focusStation:-1;
+      var info=await getJSON("/api/replay_info.json?stations="+focus);
+      var plan=replayPlan(request,info);
+      // Verify a matching vessel record near the actual event in a native
+      // block. Do not select the current live fix as evidence of history.
+      var tracks=await getJSON("/api/replay.json?block="+plan.block+"&lookback=1800&pf="+plan.pf+"&stations="+focus);
+      if (!replayHasVessel(tracks,request)) throw Error("No retained replay track for MMSI "+request.mmsi+" near this observation.");
+      scrub.value=String(plan.ratio);
+      actions.toggleReplaycard();opened=true;
+      // Let the viewer finish its own asynchronous bounds/load operation.
+      var ready=false;
+      for(var i=0;i<100;i++){
+        await wait(200);
+        if(!bar.classList.contains("visible"))throw Error("Replay closed.");
+        if(!bar.classList.contains("loading")&&!play.disabled&&document.getElementById("replayElapsed")?.title){
+          ready=true;break;
+        }
+      }
+      if(!ready)throw Error("Replay did not become ready; use its controls manually.");
+      // Native follow prefers replay positions and leaves surrounding vessels
+      // visible. Do not open the live target card (it closes replay).
+      AISCatcher.settings.center_point=request.mmsi;
+      AISCatcher.settings.fix_center=true;
+      scrub.value=String(plan.ratio);
+      actions.replaySeek(null,{},scrub);
+      actions.replaySetSpeed(null,{speed:"30"});
+      if(labels.getAttribute("aria-pressed")!=="true")actions.replayToggleLabels();
+      await wait(400);
+      for(var j=0;j<100&&bar.classList.contains("loading");j++)await wait(200);
+      if(!bar.classList.contains("visible")||bar.classList.contains("loading")||play.disabled)
+        throw Error("Replay could not start automatically; use Play manually.");
+      if(!bar.classList.contains("playing"))await actions.replayToggle();
+      notify("SDRCC replay · following MMSI "+request.mmsi+(plan.clipped?" · start clipped to retained history":" · starting five minutes before the first report"),false);
+    } catch (error) {
+      notify("SDRCC replay: "+String(error.message||error)+(opened?" Native controls remain available.":""),true);
+    }
+  }
+  if(document.readyState==="complete")void openReplay();
+  else window.addEventListener("load",function(){void openReplay();},{once:true});
+})();
