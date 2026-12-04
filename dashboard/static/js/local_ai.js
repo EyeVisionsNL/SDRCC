@@ -312,12 +312,17 @@
   const memoryAdd = by("local-ai-memory-add"), memoryPrev = by("local-ai-memory-prev"), memoryNext = by("local-ai-memory-next");
   const memoryKind = by("local-ai-memory-kind"), memoryTitle = by("local-ai-memory-title"), memoryDetails = by("local-ai-memory-details"), memoryOutcome = by("local-ai-memory-outcome");
   const memoryResult = by("local-ai-memory-result");
-  let memoryPage = 1, memoryFilter = "", memoryMatched = 0;
+  const memoryExport=by("local-ai-memory-export"),memoryClear=by("local-ai-memory-clear"),
+    memoryAge=by("local-ai-memory-age"),memoryCleanup=by("local-ai-memory-cleanup"),
+    memoryRetention=by("local-ai-memory-retention"),memoryRetentionSave=by("local-ai-memory-retention-save"),
+    memoryProtect=by("local-ai-memory-protect"),memoryManagementStatus=by("local-ai-memory-management-status");
+  let memoryPage = 1, memoryFilter = "", memoryMatched = 0, memoryTotal=null;
   function renderMemoryControls(busy) {
-    for (const el of [memoryQuery,memorySearch,memoryImport,memoryAdd,memoryKind,memoryTitle,memoryDetails,memoryOutcome]) el.disabled = busy;
+    for (const el of [memoryQuery,memorySearch,memoryImport,memoryAdd,memoryKind,memoryTitle,memoryDetails,memoryOutcome,memoryExport,memoryClear,memoryAge,memoryCleanup,memoryRetention,memoryRetentionSave,memoryProtect]) el.disabled = busy;
     memoryPrev.disabled = busy || memoryPage <= 1;
     memoryNext.disabled = busy || memoryPage*10 >= memoryMatched;
-    for (const el of inspectData.querySelectorAll("[data-memory-delete]")) el.disabled = busy;
+    memoryClear.disabled=memoryCleanup.disabled=busy||!memoryTotal;
+    for (const el of inspectData.querySelectorAll("[data-memory-delete], [data-memory-pin]")) el.disabled = busy;
     by("local-ai-memory-page").textContent = "Page " + memoryPage + " / " + Math.max(1,Math.ceil(memoryMatched/10));
   }
   const rfTools=by("local-ai-rf-tools"), rfSelect=by("local-ai-rf-select"), rfFinalize=by("local-ai-rf-finalize"), rfDelete=by("local-ai-rf-delete"), rfRecord=by("local-ai-rf-record"), rfResult=by("local-ai-rf-result");
@@ -501,6 +506,9 @@
   }
   function renderMemory(data) {
     memoryMatched=data.matched ?? 0;
+    memoryTotal=data.total;
+    memoryRetention.value=String(data.retention_days||0);
+    memoryManagementStatus.textContent=(data.pinned_count??0)+" protected · "+(data.retention_days?data.retention_days+"-day automatic retention":"Automatic retention off")+". Age-based cleanup keeps protected entries; Clear all removes them too.";
     metric("Stored entries",data.total);
     metric("Incidents / log entries",data.total == null ? null : (data.counts.incident ?? 0));
     metric("Hardware changes",data.total == null ? null : (data.counts.hardware ?? 0));
@@ -515,8 +523,12 @@
       const title=document.createElement("strong"); title.textContent=entry.title;
       const del=document.createElement("button"); del.type="button"; del.className="control-button ai-danger"; del.textContent="Delete"; del.setAttribute("data-local-ai-control",""); del.dataset.memoryDelete=String(entry.id);
       del.addEventListener("click",()=>{if(confirm("Delete this station memory entry? Imported entries may reappear if the original log is imported again.")) memoryAction({action:"delete",id:entry.id});});
-      head.append(title,del);
-      const meta=document.createElement("div"); meta.className="ai-subtitle"; meta.textContent=entry.kind+" · "+entry.source+" · "+new Date(entry.created_utc).toLocaleString();
+      const actions=document.createElement("div"); actions.className="ai-memory-toolbar";
+      const pin=document.createElement("button");pin.type="button";pin.className="control-button ai-secondary";pin.textContent=entry.pinned?"Unprotect":"Protect";pin.setAttribute("data-local-ai-control","");pin.dataset.memoryPin=String(entry.id);
+      pin.setAttribute("aria-pressed",String(!!entry.pinned));
+      pin.addEventListener("click",()=>memoryAction({action:"pin",id:entry.id,pinned:!entry.pinned}));
+      actions.append(pin,del);head.append(title,actions);
+      const meta=document.createElement("div"); meta.className="ai-subtitle"; meta.textContent=entry.kind+" · "+entry.source+" · "+new Date(entry.created_utc).toLocaleString()+(entry.pinned?" · Protected":"");
       const body=document.createElement("div"); body.textContent=entry.details;
       const outcome=document.createElement("div"); outcome.className="ai-memory-outcome"; outcome.textContent=entry.outcome ? "Outcome: "+entry.outcome : "";
       card.append(head,meta,body,outcome); inspectData.append(card);
@@ -529,9 +541,23 @@
     let changed=false;
     try {
       const data=await api("memory",body);
-      changed=true;
-      if(body.action==="add"){
-        memoryTitle.value=memoryDetails.value=memoryOutcome.value="";
+      changed=body.action!=="export";
+      if(body.action==="export"){
+        const blob=new Blob([JSON.stringify(data.export,null,2)],{type:"application/json"});
+        const url=URL.createObjectURL(blob),link=document.createElement("a");
+        link.href=url;link.download="sdrcc-station-memory-"+new Date().toISOString().slice(0,10)+".json";
+        document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+        memoryResult.textContent="Exported "+data.export.entries.length+" entries.";
+      } else if(body.action==="clear"||body.action==="delete_older"){
+        memoryPage=1;memoryFilter=memoryQuery.value="";
+        inspectAnswer.textContent="";
+        memoryResult.textContent="Deleted "+data.deleted+" entries."+ (body.action==="clear"?" New events will still be recorded.":" Protected entries retained.");
+      } else if(body.action==="retention"){
+        memoryResult.textContent="Retention saved. Applies to new writes and hourly maintenance.";
+      } else if(body.action==="pin"){
+        memoryResult.textContent=body.pinned?"Entry protected.":"Entry unprotected.";
+      } else if(body.action==="add"){
+        memoryTitle.value=memoryDetails.value=memoryOutcome.value="";memoryProtect.checked=true;
         by("local-ai-memory-form").open=false;
         memoryFilter=memoryQuery.value=""; memoryPage=1;
         memoryResult.textContent="Note saved.";
@@ -1265,7 +1291,20 @@
   memoryPrev.addEventListener("click",()=>{if(memoryPage>1){memoryPage--;inspect();}});
   memoryNext.addEventListener("click",()=>{if(memoryPage*10<memoryMatched){memoryPage++;inspect();}});
   memoryImport.addEventListener("click",()=>{if(confirm("Import classified receiver errors and recovery messages from the visible recent logs? Raw log content is not saved.")) memoryAction({action:"import"});});
-  memoryAdd.addEventListener("click",()=>memoryAction({action:"add",entry_kind:memoryKind.value,title:memoryTitle.value,details:memoryDetails.value,outcome:memoryOutcome.value}));
+  memoryAdd.addEventListener("click",()=>memoryAction({action:"add",entry_kind:memoryKind.value,title:memoryTitle.value,details:memoryDetails.value,outcome:memoryOutcome.value,pinned:memoryProtect.checked}));
+  memoryExport.addEventListener("click",()=>memoryAction({action:"export"}));
+  memoryCleanup.addEventListener("click",()=>{
+    const days=Number(memoryAge.value);
+    if(confirm("Delete ALL unprotected Station Memory entries older than "+days+" days? Not limited to the current search."))memoryAction({action:"delete_older",days});
+  });
+  memoryRetentionSave.addEventListener("click",()=>{
+    const days=Number(memoryRetention.value);
+    if(!days||confirm("Automatically delete unprotected entries older than "+days+" days? Protected notes are retained."))memoryAction({action:"retention",days});
+  });
+  memoryClear.addEventListener("click",()=>{
+    const confirmation=prompt("Permanently remove every Station Memory entry, including protected notes? Export first if needed. Other databases and active alerts are unaffected. Type CLEAR ALL to confirm.");
+    if(confirmation==="CLEAR ALL")memoryAction({action:"clear",confirmation});
+  });
   async function api(path, body) {
     const res = await fetch("/api/local-ai/" + path, body === undefined
       ? {cache: "no-store"} : {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(body)});

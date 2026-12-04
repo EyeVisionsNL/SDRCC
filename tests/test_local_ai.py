@@ -636,6 +636,19 @@ class LocalAI(unittest.TestCase):
             self.assertEqual(self.client.post("/api/local-ai/memory",json={"action":"import"},headers={"Origin":"https://foreign.example"}).status_code,403)
         self.assertFalse(ai.LOCK.locked())
 
+    def test_memory_management_routes(self):
+        from core import local_ai_memory as memory
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True),patch.object(memory,"clear_all",return_value=3) as clear,patch.object(memory,"delete_older",return_value=2) as cleanup,patch.object(memory,"set_retention") as retention,patch.object(memory,"set_pinned") as pin,patch.object(memory,"export_entries",return_value={"entries":[]}) as export:
+            for body in ({"action":"clear","confirmation":"CLEAR ALL"},{"action":"delete_older","days":30},{"action":"retention","days":90},{"action":"pin","id":1,"pinned":True},{"action":"export"}):
+                self.assertEqual(self.client.post("/api/local-ai/memory",json=body,headers={"Origin":"https://foreign.example"}).status_code,403)
+                self.assertEqual(self.client.post("/api/local-ai/memory",json=body).status_code,200)
+            clear.assert_called_once_with(ai.ROOT,"CLEAR ALL")
+            cleanup.assert_called_once_with(ai.ROOT,30)
+            retention.assert_called_once_with(ai.ROOT,90)
+            pin.assert_called_once_with(ai.ROOT,1,True)
+            export.assert_called_once_with(ai.ROOT)
+        self.assertFalse(ai.LOCK.locked())
+
     def test_voice_alert_api_is_optional_and_fixed(self):
         from core import local_ai_anomaly, local_ai_voice
         from unittest.mock import Mock
