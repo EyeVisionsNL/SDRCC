@@ -15,6 +15,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_FILE = ROOT / "VERSION"
 STATUS_FILE = Path("/var/lib/sdrcc/update-status.json")
+AIS_VIEWER_STATUS_FILE = Path("/var/lib/sdrcc/ais-plugin-viewer.json")
 CHANNEL_FILE = ROOT / "data/state/update_channel.json"
 REMOTE_VERSION_TEMPLATE = "https://raw.githubusercontent.com/EyeVisionsNL/SDRCC/{channel}/VERSION"
 UPDATE_UNIT = "sdrcc-update.service"
@@ -184,6 +185,24 @@ def audio_setup_required() -> bool:
         return True
 
 
+def ais_viewer_status():
+    """Expose only a fixed-port, non-secret installer result."""
+    try:
+        raw = json.loads(AIS_VIEWER_STATUS_FILE.read_text(encoding="utf-8"))
+        state = raw.get("state")
+        if state in ("configured", "verified", "legacy", "blocked"):
+            return {"state":state, "port":8120 if state in ("configured", "verified") else 8119,
+                    "message":str(raw.get("message", ""))[:250]}
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"state":"pending", "port":8119, "message":"AIS plugin viewer setup pending."}
+
+
+def ais_viewer_setup_required():
+    from core.features import feature_enabled
+    return feature_enabled("ais") and ais_viewer_status()["state"] in ("pending", "blocked")
+
+
 def get_status() -> dict:
     local = installed_version()
     state = _read_channel_state()
@@ -222,6 +241,8 @@ def get_status() -> dict:
         "can_complete_audio_setup": (
             comparison == 0 and not channel_change_pending and setup_required
         ),
+        "ais_plugin_viewer": ais_viewer_status(),
+        "can_repair_ais_map": comparison == 0 and not channel_change_pending and ais_viewer_setup_required(),
         "source_channel": selected_channel,
         "installed_channel": installed_channel,
         "beta_program": selected_channel == "develop",

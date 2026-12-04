@@ -647,11 +647,18 @@ document.addEventListener("visibilitychange",()=>{
 });
 window.addEventListener("pageshow",()=>{mobileNextProbeAt=0;probeMobileConnection(true)});
 
+let aisViewerPort=8119;
+function defaultAisMapUrl(){return location.protocol+"//"+location.hostname+":"+aisViewerPort+"/"}
+function configuredAisMapUrl(){
+  const saved=localStorage.getItem("sdrcc-mobile-ais");
+  const legacy=location.protocol+"//"+location.hostname+":8119/";
+  return !saved||saved===legacy?defaultAisMapUrl():saved;
+}
 function setMap(id,key){
   const host=location.hostname;
   const defaultUrl=key==="sdrcc-mobile-ais"
-    ?location.protocol+"//"+host+":8119/":location.protocol+"//"+host+"/tar1090/";
-  const value=localStorage.getItem(key)||defaultUrl;
+    ?defaultAisMapUrl():location.protocol+"//"+host+"/tar1090/";
+  const value=key==="sdrcc-mobile-ais"?configuredAisMapUrl():localStorage.getItem(key)||defaultUrl;
   const frame=$(id),target=value||"about:blank";
   // Preserve map center, selected ships and zoom when settings are saved again.
   // Only an explicit map refresh or a changed URL should reload the iframe.
@@ -660,7 +667,7 @@ function setMap(id,key){
   return true;
 }
 // Initialize maps only after the installed-feature response has arrived.
-$("aisurl").value=localStorage.getItem("sdrcc-mobile-ais")||location.protocol+"//"+location.hostname+":8119/";$("adsburl").value=localStorage.getItem("sdrcc-mobile-adsb")||location.protocol+"//"+location.hostname+"/tar1090/";
+$("aisurl").value=configuredAisMapUrl();$("adsburl").value=localStorage.getItem("sdrcc-mobile-adsb")||location.protocol+"//"+location.hostname+"/tar1090/";
 $("save").onclick=()=>{for(const [id,key,frame] of [["aisurl","sdrcc-mobile-ais","aismap"],["adsburl","sdrcc-mobile-adsb","adsbmap"]]){const url=$(id).value.trim();if(url&&!/^https?:\/\//i.test(url)){alert("Enter a complete http(s) URL");return}localStorage.setItem(key,url);if(mobileCapabilitySnapshot?.components?.[frame==="aismap"?"ais":"adsb"]?.available!==false)setMap(frame,key)}alert("Map addresses saved")};
 $("mapreload").onclick=()=>{const f=$("aismap");if(f.src&&f.src!=="about:blank")f.src=f.src};
 /* Lazy 3D viewer: the existing AIS-Catcher frame and audio remain mounted.
@@ -719,7 +726,7 @@ let highlightReady=false,highlightLastSent="",highlightPending=null;
 function aisHighlightOrigin(){
   try{
     const url=new URL(highlightFrame.src,location.href);
-    if(url.protocol!==location.protocol || url.hostname!==location.hostname || url.port!=="8119")return null;
+    if(url.protocol!==location.protocol || url.hostname!==location.hostname || !["8119","8120"].includes(url.port))return null;
     return url.origin;
   }catch(_){return null}
 }
@@ -755,7 +762,7 @@ highlightFrame.addEventListener("load",()=>{
     window.setTimeout(()=>{
       if(!highlightReady)highlightStatus("AIS map reachable, but the SDRCC highlighting plugin is not active yet.");
     },6000);
-  }else highlightStatus("Automatic highlighting requires the local AIS-Catcher map on port 8119.");
+  }else highlightStatus("Automatic highlighting requires the local AIS-Catcher map on port 8119 or 8120.");
 });
 window.addEventListener("message",event=>{
   const origin=aisHighlightOrigin();
@@ -892,6 +899,9 @@ function applyMobileCapabilities(data){
     throw Error("Incomplete component overview");
   }
   mobileCapabilitySnapshot=data;
+  const previousPort=aisViewerPort;
+  aisViewerPort=Number(data.ais_viewer_port)===8120?8120:8119;
+  if(previousPort!==aisViewerPort)$("aisurl").value=configuredAisMapUrl();
   const available=name=>isMobileFeatureAvailable(name);
   for(const button of mobileTabButtons){
     button.hidden=button.dataset.tab!=="system"&&!available(button.dataset.tab);
@@ -905,6 +915,7 @@ function applyMobileCapabilities(data){
   $("mobile-adsb-setting").hidden=!available("adsb");
   $("mobile-map-settings").hidden=!available("ais")&&!available("adsb");
   syncMobileMap("aismap","sdrcc-mobile-ais",available("ais"));
+  if(previousPort!==aisViewerPort&&available("ais"))setMap("aismap","sdrcc-mobile-ais");
   syncMobileMap("adsbmap","sdrcc-mobile-adsb",available("adsb"));
   if(!available(selectedMobileTab))selectMobileTab(MOBILE_TABS.find(available)||"system");
   else selectMobileTab(selectedMobileTab);

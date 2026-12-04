@@ -2656,7 +2656,7 @@ def start_mission_autopilot():
 def index():
     from core.features import intelligence_features
     caps=intelligence_features()
-    return render_template("index.html", features=get_features(), ai_adsb_available=caps["adsb"], ai_ais_available=caps["ais"], asset_version=update_manager.installed_version())
+    return render_template("index.html", features=get_features(), ai_adsb_available=caps["adsb"], ai_ais_available=caps["ais"], asset_version=update_manager.installed_version(), ais_viewer_port=update_manager.ais_viewer_status()["port"])
 
 
 @app.route("/map-lab")
@@ -5068,7 +5068,7 @@ def api_update_install():
             "ok": False,
             "message": "Update check failed: " + str(status["check_error"]),
         }), 503
-    if not (status.get("update_available") or status.get("can_complete_audio_setup")):
+    if not (status.get("update_available") or status.get("can_complete_audio_setup") or status.get("can_repair_ais_map")):
         message = (
             f"Installed {status.get('installed_version')} is already current."
             if status.get("same_version")
@@ -5498,12 +5498,13 @@ def api_emergency_monitor_map_highlights():
     """Moving KNRM and waterpolitie overlay; no control over AIS-Catcher."""
     result = jsonify(emergency_monitor.map_highlights())
     result.headers["Cache-Control"] = "no-store"
-    # Only the AIS-Catcher map on the same station's port 8119 may fetch
+    # Only AIS-Catcher on this station's configured viewer ports may fetch
     # this read-only overlay from a stand-alone viewer. Never allow generic
     # third-party origins to read the monitor's configured identities.
     origin = request.headers.get("Origin", "")
-    expected = f"{request.scheme}://{request.host.rsplit(':', 1)[0]}:8119"
-    if origin == expected:
+    ports = {8119, update_manager.ais_viewer_status()["port"]}
+    expected = {f"{request.scheme}://{request.host.rsplit(':', 1)[0]}:{port}" for port in ports}
+    if origin in expected:
         result.headers["Access-Control-Allow-Origin"] = origin
         result.headers["Vary"] = "Origin"
     return result
