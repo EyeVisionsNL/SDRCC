@@ -413,7 +413,7 @@ def motion_observations(payload, now, *, navigation=False):
             heading=finite(raw.get("heading"))
             if heading is not None and not 0<=heading<360:
                 heading=None
-            observations[ident]=(stamp,speed,course,vessel["lat"],vessel["lon"],name if name!=ident else "",heading)
+            observations[ident]=(stamp,speed,course,vessel["lat"],vessel["lon"],name if name!=ident else "",heading,vessel["render_profile"])
         else:
             observations[ident]=(stamp,speed)
     return observations
@@ -533,6 +533,47 @@ def course_context(points,index):
 
 
 LOCAL_VESSEL_LIMIT=3
+MANOEUVRE_FEEDBACK_RULES=("ais_course","ais_loop")
+MANOEUVRE_GRID=200  # 0.005-degree cells; no exact location or track persisted.
+
+
+def manoeuvre_sample(point,turn,speed):
+    profile=point[7] if len(point)>7 and point[7] in MOTION_PROFILES else "unknown"
+    return {"cell":[math.floor(point[3]*MANOEUVRE_GRID),math.floor(point[4]*MANOEUVRE_GRID)],
+            "profile":profile,"turn_deg":round(turn),"max_sog_tenths":round(speed*10)}
+
+
+def valid_manoeuvre_sample(sample):
+    if not isinstance(sample,dict) or set(sample)!={"cell","profile","turn_deg","max_sog_tenths"}:
+        return False
+    cell=sample["cell"]
+    return (isinstance(cell,list) and len(cell)==2 and all(type(v) is int for v in cell)
+            and -90*MANOEUVRE_GRID<=cell[0]<=90*MANOEUVRE_GRID
+            and -180*MANOEUVRE_GRID<=cell[1]<=180*MANOEUVRE_GRID
+            and isinstance(sample["profile"],str) and sample["profile"] in MOTION_PROFILES|{"unknown"}
+            and type(sample["turn_deg"]) is int and -2880<=sample["turn_deg"]<=2880
+            and type(sample["max_sog_tenths"]) is int and 0<=sample["max_sog_tenths"]<=1023)
+
+
+def store_manoeuvre_feedback(root,event,index,stamp):
+    """Durable, idempotent operator note; no identity or exact track in notebook."""
+    vessel=event["local_vessels"][index]
+    sample=vessel.get("manoeuvre_sample")
+    details="Operator classified the retained opening example as a normal manoeuvre. "
+    if valid_manoeuvre_sample(sample):
+        # Stable, machine-readable cell and motion summary for later learning.
+        details+="Sample v1: "+json.dumps(sample,separators=(",",":"),sort_keys=True)+". "
+    else:
+        details+="Location context unavailable (older alert). "
+    details+=vessel["measurement"]
+    key="manoeuvre:"+event["id"]+":"+str(index)
+    with closing(memory.connect_write(root)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM entries WHERE event_key=?",(key,)).fetchone():
+            return
+        memory.insert(db,(stamp,"note","Normal manoeuvre: "+event["title"],details[:500],
+                          "Operator feedback only; not a verified safe manoeuvre or a learned exclusion.","operator",key),
+                      now=stamp,pinned=True)
 
 
 def local_vessel_evidence(ident,first,last,detail):
@@ -599,6 +640,7 @@ def navigation_checks(previous, observations, now):
                     if context is None:
                         course_hit=True
                         course_example=local_vessel_evidence(ident,a,c,measurement+"; no corroborated manoeuvre context")
+                        course_example["manoeuvre_sample"]=manoeuvre_sample(b,course_delta(a[2],b[2]),max(a[1],b[1],c[1]))
                     else:
                         contextual_kind=context
                         contextual_example=local_vessel_evidence(ident,a,c,measurement)
@@ -640,8 +682,10 @@ def navigation_checks(previous, observations, now):
                     all(abs(v)<=120 for v in turns) and path>=.5 and displacement<=.35*path):
                 loop_hit=True
                 if len(examples["ais_loop"])<LOCAL_VESSEL_LIMIT:
-                    examples["ais_loop"].append(local_vessel_evidence(ident,segment[0],segment[-1],
-                        f"{len(segment)} reports; signed COG turn {total:.1f} deg; sampled path {path:.2f} km; displacement {displacement:.2f} km"))
+                    example=local_vessel_evidence(ident,segment[0],segment[-1],
+                        f"{len(segment)} reports; signed COG turn {total:.1f} deg; sampled path {path:.2f} km; displacement {displacement:.2f} km")
+                    example["manoeuvre_sample"]=manoeuvre_sample(segment[-1],total,max(p[1] for p in segment))
+                    examples["ais_loop"].append(example)
                 break
         eligible["ais_loop"]+=int(loop_possible)
         hits["ais_loop"]+=int(loop_hit)
@@ -820,7 +864,7 @@ def load(root):
         raise ValueError("Invalid anomaly state")
     for event in [*state["active"].values(),*state["history"],*state["outbox"]]:
         if (not isinstance(event,dict) or event.get("rule") not in RULES
-                or event.get("transition") not in ("opened","cleared","acknowledged","reset")
+                or event.get("transition") not in ("opened","cleared","acknowledged","reset","normal_manoeuvre")
                 or not all(isinstance(event.get(k),str) for k in ("id","title","timestamp","detail"))):
             raise ValueError("Invalid stored anomaly event")
         datetime.fromisoformat(event["timestamp"])
@@ -839,6 +883,12 @@ def load(root):
                         or not all(isinstance(item.get(k),str) and len(item[k])<=40
                                    for k in ("first_report_utc","confirm_report_utc"))):
                     raise ValueError("Invalid local vessel evidence row")
+                if "manoeuvre_sample" in item and (event["rule"] not in MANOEUVRE_FEEDBACK_RULES or not valid_manoeuvre_sample(item["manoeuvre_sample"])):
+                    raise ValueError("Invalid stored manoeuvre sample")
+                if "normal_manoeuvre_at" in item:
+                    if event["rule"] not in MANOEUVRE_FEEDBACK_RULES or not isinstance(item["normal_manoeuvre_at"],str) or len(item["normal_manoeuvre_at"])>40:
+                        raise ValueError("Invalid manoeuvre feedback timestamp")
+                    datetime.fromisoformat(item["normal_manoeuvre_at"])
     if any(e["rule"]!=k or e["transition"]!="opened" for k,e in state["active"].items()):
         raise ValueError("Invalid open anomaly episode")
     state.setdefault("auto_analysis",False)
@@ -1089,6 +1139,33 @@ class Monitor:
             return False
         finally:
             self.lock.release()
+
+    def normal_manoeuvre(self,rule,event_id,index,*,now=None):
+        """Review one retained opening sample, without suppressing new alerts."""
+        if rule not in MANOEUVRE_FEEDBACK_RULES or not isinstance(event_id,str) or type(index) is not int or index<0:
+            raise ValueError("Invalid manoeuvre feedback.")
+        now=time.time() if now is None else now
+        with self.lock:
+            candidate=deepcopy(self.get_state())
+            previous=candidate["active"].get(rule)
+            if not previous or previous["id"]!=event_id:
+                raise ValueError("Alert has changed; refresh before retrying.")
+            vessels=previous.get("local_vessels",[])
+            if index>=len(vessels):
+                raise ValueError("No retained vessel evidence for this selection.")
+            if vessels[index].get("normal_manoeuvre_at"):
+                return self.snapshot()
+            stamp=reception.utc(int(now))
+            # Persist first. A full/busy notebook fails visibly, and a retry
+            # after an anomaly state write failure cannot duplicate the note.
+            store_manoeuvre_feedback(self.root,previous,index,now)
+            vessels[index]["normal_manoeuvre_at"]=stamp
+            event=dict(previous,transition="normal_manoeuvre",timestamp=stamp,
+                       detail="Operator marked a retained opening vessel example as a normal manoeuvre. Monitoring continues; no automatic exclusion.")
+            candidate["history"]=([event]+candidate["history"])[:HISTORY]
+            save(self.root,candidate)
+            self.state=candidate
+            return self.snapshot()
 
     def alert_action(self,action,rule,event_id,*,now=None):
         if action not in ("acknowledge","reset") or rule not in RULES or not isinstance(event_id,str):
@@ -1396,7 +1473,7 @@ def feed_snapshot(root, category="all", *, now=None):
              "observation":opening["detail"] if opening else job["observation"] if job else latest["detail"],
              "opening_retained":bool(opening or job),
              "latest_detail":latest["detail"] if latest else None,
-             "local_vessels":source.get("local_vessels",[]),
+             "local_vessels":(current or latest or source).get("local_vessels",source.get("local_vessels",[])),
              "local_vessels_omitted":source.get("local_vessels_omitted",0),
              "analysis":({"status":job["status"],"answer":job["answer"]} if job else None)}
         entries.append(row)

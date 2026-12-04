@@ -718,6 +718,15 @@ class LocalAI(unittest.TestCase):
             monitor.alert_action.return_value=evidence
             self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":"reset","rule":"ram","id":"episode"}).status_code,200)
             monitor.alert_action.assert_called_once_with("reset","ram","episode")
+            monitor.normal_manoeuvre.return_value=evidence
+            body={"action":"normal_manoeuvre","rule":"ais_course","id":"episode","index":0}
+            with patch.object(ai.features,"intelligence_features",return_value={"ais":True}):
+                self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=body,headers={"Origin":"https://foreign.example"}).status_code,403)
+                self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=dict(body,index=True)).status_code,400)
+                self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=body).status_code,200)
+                monitor.normal_manoeuvre.assert_called_once_with("ais_course","episode",0)
+            with patch.object(ai.features,"intelligence_features",return_value={"ais":False}):
+                self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=body).status_code,503)
             self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":"reset","rule":"ram","id":"episode"},headers={"Origin":"https://foreign.example"}).status_code,403)
 
     def test_intelligence_feed_api(self):

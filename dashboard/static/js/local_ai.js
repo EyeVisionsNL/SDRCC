@@ -591,21 +591,22 @@
     notice.textContent=message;
     notice.hidden=!message;
   }
-  function alertButton(label, action, event, disabled=false) {
+  function alertButton(label, action, event, disabled=false, index=null) {
     const button=document.createElement("button");
     button.type="button";button.className="control-button ai-secondary";
     button.dataset.localAiControl="";button.dataset.anomalyAction=action;
     button.textContent=label;button.disabled=disabled;
-    button.addEventListener("click",()=>performAlertAction(action,event));
+    button.addEventListener("click",()=>performAlertAction(action,event,index));
     return button;
   }
-  async function performAlertAction(action,event) {
+  async function performAlertAction(action,event,index=null) {
     if(pending || view!=="anomaly_detection" || snapshot?.busy) return;
     if(action==="reset" && !confirm("Reset this alert without deleting its history? If the condition persists, the monitor will open a new alert.")) return;
+    if(action==="normal_manoeuvre" && !confirm("Mark this retained vessel example as a normal manoeuvre? A protected feedback note is saved locally. Monitoring continues and other alerts remain unaffected."))return;
     epoch++;pending=true;render();
     try {
-      const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id});
-      anomalyActionMessage=action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
+      const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id,...(action==="normal_manoeuvre"?{index}:{})});
+      anomalyActionMessage=action==="normal_manoeuvre"?"Normal manoeuvre saved in Station Memory. Monitoring continues.":action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
       renderObservation(data.evidence);
       await updateAnomalyBadge();
     } catch(err) {
@@ -618,7 +619,7 @@
   function localVesselLines(event) {
     const rows = (event.local_vessels || []).map(v =>
       (v.name || "Name unavailable") + " · MMSI " + v.mmsi + " · " + v.measurement +
-      " · Reports (local, estimated): " + localHealthTime(v.first_report_utc) + " → " + localHealthTime(v.confirm_report_utc));
+      " · Reports (local, estimated): " + localHealthTime(v.first_report_utc) + " → " + localHealthTime(v.confirm_report_utc)+(v.normal_manoeuvre_at?" · Operator: normal manoeuvre":""));
     if (event.local_vessels_omitted) rows.push(event.local_vessels_omitted + " additional matching vessel(s) not retained.");
     if (!rows.length && ["ais_course","ais_loop","ais_consistency"].includes(event.rule)) rows.push("Vessel evidence not retained for this alert.");
     return rows;
@@ -663,6 +664,13 @@
       line("Recommended: "+(recovering?"Allow automatic confirmation; investigate only if the warning recurs.":check.advice||"Review the observation."));
       const actions=document.createElement("div");actions.className="ai-alert-actions";
       actions.append(alertButton(event.acknowledged_at?"Acknowledged":"Acknowledge","acknowledge",event,!!event.acknowledged_at),alertButton("Reset alert","reset",event));
+      if(aisAvailable&&["ais_course","ais_loop"].includes(event.rule)){
+        const vessels=event.local_vessels||[];
+        vessels.forEach((v,index)=>{
+          const label=(v.normal_manoeuvre_at?"Normal manoeuvre saved":"Normal manoeuvre")+(vessels.length>1?" · "+(v.name||v.mmsi):"");
+          actions.append(alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at,index));
+        });
+      }
       card.append(actions);section.append(card);
     }
     inspectData.append(section);
