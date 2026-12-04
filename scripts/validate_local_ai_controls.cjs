@@ -111,6 +111,7 @@ const root = path.join(__dirname, "..");
   assert(ui.includes('action==="normal_manoeuvre"'));
   assert(ui.includes('alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at,index)'));
   assert(ui.includes('Operator: normal manoeuvre'));
+  {
   const replaySource=ui.slice(ui.indexOf("  function manoeuvreReplay("),ui.indexOf("  function updateReplayLinks("));
   const manoeuvreReplay=new Function(replaySource+"\nreturn manoeuvreReplay;")();
   const first=1796394000000,confirm=first+120000;
@@ -142,6 +143,8 @@ const root = path.join(__dirname, "..");
   assert.equal(replayHasVessel({[request.mmsi]:[[51.9,4.3,first/1000,confirm/1000,40]]},request),true);
   assert(plugin.includes("actions.replaySeek(null,{},scrub)")&&plugin.includes("AISCatcher.settings.center_point=request.mmsi"));
   assert(Buffer.byteLength(plugin)<25000);
+  new Function(plugin);
+  }
   for(const id of ["memory-export","memory-clear","memory-cleanup","memory-retention-save","memory-protect","memory-management"])assert(section.includes('id="local-ai-'+id+'"'));
   assert(ui.includes('confirmation==="CLEAR ALL"'));
   assert(ui.includes('data-memory-pin'));
