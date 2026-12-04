@@ -308,6 +308,13 @@ def setup(non_interactive=False):
             raise RuntimeError('AIS configuration changed before final verification; rerun --ais-setup.')
         value['engine'] = 'on'
         save_config(value)
+        # Configure the additional map while the wizard still owns stopped receivers.
+        viewer = run('/usr/bin/python3', str(ROOT/'scripts/install/install_ais_mobile_plugin.py'),
+                     '--configure-viewer', check=False)
+        if viewer.stdout:
+            print(viewer.stdout.strip())
+        if viewer.returncode:
+            print('WARNING: Additional plugin viewer deferred; standard AIS viewer preserved.')
         print('PASS: AIS configured. Receiver services stopped, autostart disabled.')
         return True
     finally:

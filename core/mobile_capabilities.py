@@ -12,6 +12,7 @@ import subprocess
 from typing import Any
 
 from core import config as config_core
+from core import update_manager
 from core.features import get_features
 
 
@@ -123,4 +124,5 @@ def get_snapshot() -> dict[str, Any]:
                   else "AIS en Marine Voice ontbreken of zijn niet ingericht",
     }
     return {"ok": True, "source": "installed_features_and_receiver_assignments",
-            "read_only": True, "components": components}
+            "read_only": True, "components": components,
+            "ais_viewer_port": update_manager.ais_viewer_status()["port"]}

@@ -619,13 +619,13 @@
   // Use only retained opening evidence; transition/reset timestamps are not
   // replay timestamps. The one-hour window is an estimate; the native viewer
   // validates its actual timeline and target track before starting.
-  function manoeuvreReplay(vessel, now=Date.now(), pageURL=location.href) {
+  function manoeuvreReplay(vessel, now=Date.now(), pageURL=location.href, port=8119) {
     if(!/^\d{9}$/.test(String(vessel?.mmsi||"")))return null;
     const first=Date.parse(vessel.first_report_utc), confirmed=Date.parse(vessel.confirm_report_utc);
     if(!Number.isFinite(first)||!Number.isFinite(confirmed)||first>confirmed||confirmed>now+30000)return null;
     const base=new URL(pageURL);
     if(!["http:","https:"].includes(base.protocol))return null;
-    const url=new URL("/",base);url.port="8119";url.username="";url.password="";
+    const url=new URL("/",base);url.port=Number(port)===8120?"8120":"8119";url.username="";url.password="";
     url.searchParams.set("tab","map");url.searchParams.set("zoom","14");
     url.searchParams.set("sdrccReplayMmsi",String(vessel.mmsi));
     url.searchParams.set("sdrccReplayFirst",String(Math.floor(first/1000)));
@@ -650,7 +650,8 @@
     if(!aisAvailable||!["ais_course","ais_loop","ais_consistency"].includes(event.rule))return;
     const vessels=event.local_vessels||[];
     for(const vessel of vessels){
-      const plan=manoeuvreReplay(vessel);
+      const port=Number(document.body?.dataset?.aisViewerPort)||8119;
+      const plan=manoeuvreReplay(vessel,Date.now(),location.href,port);
       if(!plan)continue;
       const button=document.createElement("button");
       button.type="button";button.className="control-button ai-secondary";
@@ -658,7 +659,7 @@
       button.dataset.aisReplayExpires=String(plan.expires);
       button.dataset.aisReplaySuffix=vessels.length>1?" · "+(vessel.name||vessel.mmsi):"";
       button.addEventListener("click",()=>{
-        const current=manoeuvreReplay(vessel);
+        const current=manoeuvreReplay(vessel,Date.now(),location.href,port);
         if(!current||current.expired){updateReplayLinks();return;}
         window.open(current.url,"_blank","noopener,noreferrer");
       });

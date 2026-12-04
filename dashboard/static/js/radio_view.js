@@ -26,9 +26,10 @@
     function buildViewerUrls() {
         const hostname = window.location.hostname;
         const protocol = window.location.protocol === "https:" ? "https:" : "http:";
+        const aisPort=document.body?.dataset?.aisViewerPort==="8120"?"8120":"8119";
         return {
             adsb: `${protocol}//${hostname}/tar1090/`,
-            ais: `${protocol}//${hostname}:8119/`,
+            ais: `${protocol}//${hostname}:${aisPort}/`,
         };
     }
 

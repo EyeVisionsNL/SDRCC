@@ -41,7 +41,7 @@
     <link rel="stylesheet" href="/static/css/local_ai.css?v={{ asset_version }}">
     <link rel="stylesheet" href="/static/css/emergency_monitor.css?v=0.67.25">
 </head>
-<body>
+<body data-ais-viewer-port="{{ ais_viewer_port|default(8119) }}">
 {% set mobile_intelligence = request.args.get('mobile_intelligence') == '1' %}
 {% if mobile_intelligence %}
 <main class="mobile-intelligence-embed">

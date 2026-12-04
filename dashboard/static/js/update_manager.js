@@ -33,6 +33,8 @@
             same_version: Boolean(data.same_version),
             check_error: data.check_error || "",
             can_complete_audio_setup: Boolean(data.can_complete_audio_setup),
+            can_repair_ais_map: Boolean(data.can_repair_ais_map),
+            ais_plugin_viewer: data.ais_plugin_viewer || {},
             beta_program: Boolean(data.beta_program),
             source_channel: data.source_channel || "main",
             installed_channel: data.installed_channel || "main",
@@ -66,12 +68,16 @@
         checkButton.disabled = false;
         betaToggle.disabled = false;
 
-        installButton.textContent = data.can_complete_audio_setup
+        installButton.textContent = data.can_repair_ais_map ? "Repair AIS map" : data.can_complete_audio_setup
             ? "Complete audio setup"
             : (data.channel_change_pending
                 ? (data.beta_program ? "Install beta" : "Switch to stable")
                 : "Install update");
-        if (data.can_complete_audio_setup) {
+        if (data.can_repair_ais_map) {
+            badge.textContent = "AIS MAP SETUP NEEDED";
+            installButton.disabled = false;
+            setResult(data.ais_plugin_viewer?.message || "Configure the AIS-Catcher plugin viewer.", "warn");
+        } else if (data.can_complete_audio_setup) {
             badge.textContent = "AUDIO SETUP NEEDED";
             installButton.disabled = false;
             setResult("SDRCC is current; complete audio processing and ISS SSTV decoder setup.", "warn");
@@ -118,18 +124,18 @@
         if (worker.state === "failed" && (data.update_available || !data.same_version)) {
             badge.textContent = "UPDATE FAILED";
             setResult(`Last update failed: ${worker.message || "unknown error"}`, "bad");
-        } else if (worker.state === "success" && !data.same_version && !data.can_complete_audio_setup) {
+        } else if (worker.state === "success" && !data.same_version && !data.can_complete_audio_setup && !data.can_repair_ais_map) {
             setResult(worker.message || `SDRCC ${data.installed_version} installed successfully.`, "ok");
         }
 
         // Final safety invariant: installation is only clickable when there is
         // actually an update (or the separate audio completion action).
-        const installAllowed = Boolean(data.update_available || data.can_complete_audio_setup);
+        const installAllowed = Boolean(data.update_available || data.can_complete_audio_setup || data.can_repair_ais_map);
         installButton.disabled = !installAllowed;
         installButton.toggleAttribute("disabled", !installAllowed);
         installButton.setAttribute("aria-disabled", String(!installAllowed));
         installButton.classList.toggle("update-unavailable", !installAllowed);
-        if (data.same_version && !data.channel_change_pending && !data.can_complete_audio_setup) {
+        if (data.same_version && !data.channel_change_pending && !data.can_complete_audio_setup && !data.can_repair_ais_map) {
             installButton.textContent = "No update available";
         }
     }
@@ -143,7 +149,7 @@
         const age = Date.now() - Date.parse(worker.updated_at || "");
         // Continue a recent explicitly requested update made by an older worker.
         // A repair pass records current==target, preventing automatic retry loops.
-        if (data.can_complete_audio_setup && worker.state === "success"
+        if (data.can_complete_audio_setup && !data.can_repair_ais_map && worker.state === "success"
                 && worker.target_version === data.installed_version
                 && worker.current_version && worker.current_version !== worker.target_version
                 && !worker.audio_setup_attempted && age >= 0 && age < 15 * 60 * 1000
@@ -239,7 +245,7 @@
         const target = latest.textContent;
         const source = installed.textContent;
         if (!confirm(
-            (installButton.textContent === "Complete audio setup" ? "Complete audio library installation?\n\n" : `Install SDRCC update ${source} → ${target}?\n\n`)
+            (installButton.textContent === "Repair AIS map" ? "Configure additional AIS-Catcher plugin viewer on port 8120?\n\n" : installButton.textContent === "Complete audio setup" ? "Complete audio library installation?\n\n" : `Install SDRCC update ${source} → ${target}?\n\n`)
             + (installButton.textContent === "Complete audio setup"
                 ? ""
                 : "SDRCC will stop normal AIS/ADS-B receiver services automatically and restore their previous state afterwards. Active missions must be stopped first. SDRCC will restart automatically.")
