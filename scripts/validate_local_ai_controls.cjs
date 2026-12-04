@@ -127,6 +127,10 @@ const root = path.join(__dirname, "..");
   assert.equal(manoeuvreReplay({...vessel,first_report_utc:"bad"},confirm,"http://station.local:8080/"),null);
   assert(ui.includes("appendReplayActions(actions,event)")&&ui.includes("appendReplayActions(actions,entry)"));
   const plugin=fs.readFileSync(path.join(root,"dashboard/static/mobile/atis-highlight.pjs"),"utf8");
+  // Source/Web/PluginStore.cpp accepts only plugin API headers 3..5.
+  // The bridge uses API 5; its own revision belongs in the description.
+  const header=JSON.parse(plugin.split("\n")[0].slice(2));
+  assert.equal(header.version,5,"AIS-Catcher rejects plugin headers outside its supported API versions");
   const helpers=plugin.slice(plugin.indexOf("  function readReplayRequest("),plugin.indexOf("  // Capture before the upstream"));
   const {readReplayRequest,replayPlan,replayHasVessel}=new Function(helpers+"\nreturn {readReplayRequest,replayPlan,replayHasVessel};")();
   const request=readReplayRequest(target.search);
