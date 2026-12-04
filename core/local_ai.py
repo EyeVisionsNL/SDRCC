@@ -1192,7 +1192,7 @@ def api_anomaly_action():
     if not change_allowed():
         return jsonify(error="Invalid request origin or format."),403
     body=request.get_json(silent=True)
-    if not isinstance(body,dict) or body.get("action") not in ("acknowledge","reset","recheck"):
+    if not isinstance(body,dict) or body.get("action") not in ("acknowledge","reset","recheck","normal_manoeuvre"):
         return jsonify(error="Invalid alert action."),400
     if not enabled() or not installed():
         return jsonify(error="Install and enable Local AI first."),503
@@ -1207,10 +1207,16 @@ def api_anomaly_action():
         event_id=body.get("id")
         if not isinstance(rule,str) or not isinstance(event_id,str):
             return jsonify(error="Invalid alert identity."),400
+        if body["action"]=="normal_manoeuvre":
+            if not features.intelligence_features()["ais"]:
+                return jsonify(error="AIS is unavailable in this installation."),503
+            if type(body.get("index")) is not int or body["index"]<0:
+                return jsonify(error="Invalid vessel selection."),400
+            return jsonify(evidence=monitor.normal_manoeuvre(rule,event_id,body["index"]))
         return jsonify(evidence=monitor.alert_action(body["action"],rule,event_id))
     except ValueError as exc:
         return jsonify(error=str(exc)[:200]),409
-    except (OSError,RuntimeError) as exc:
+    except (OSError,RuntimeError,sqlite3.Error) as exc:
         return jsonify(error=str(exc)[:200]),503
 
 

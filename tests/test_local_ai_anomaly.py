@@ -411,6 +411,72 @@ class AnomalyTests(unittest.TestCase):
                 self.assertEqual(anomaly.Monitor(root).snapshot()["history"][0]["local_vessels"][0],evidence)
                 self.assertNotIn(ident,str(anomaly.load(root)["outbox"]))
 
+    def test_normal_manoeuvre_feedback_is_per_vessel_durable_and_not_a_reset(self):
+        from contextlib import closing
+        import sqlite3
+        ident,other="123456781","123456782"
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);monitor=anomaly.Monitor(root)
+            reports=[{"_navigation_observations":{ident:(stamp,8,course,51.9,4.3+i*.001,"TEST CARGO",None,"cargo"),
+                       other:(stamp,8,course,51.91,4.4+i*.001,"OTHER",None,"tanker")}}
+                     for i,(stamp,course) in enumerate(((100,0),(160,100),(220,105)))]
+            with patch.object(anomaly,"collect",side_effect=reports):
+                for now in (100,160,220):
+                    monitor.tick(lambda:True,now=now)
+            event=monitor.snapshot()["active"][0]
+            self.assertEqual(len(event["local_vessels"]),2)
+            self.assertEqual(event["local_vessels"][0]["manoeuvre_sample"]["profile"],"cargo")
+            history_before=monitor.navigation_history.copy()
+            with self.assertRaises(ValueError):
+                monitor.normal_manoeuvre("ais_consistency",event["id"],0,now=221)
+            with self.assertRaises(ValueError):
+                monitor.normal_manoeuvre("ais_course",event["id"],True,now=221)
+            with self.assertRaises(ValueError):
+                monitor.normal_manoeuvre("ais_course","stale",0,now=221)
+            with self.assertRaises(ValueError):
+                monitor.normal_manoeuvre("ais_course",event["id"],2,now=221)
+            data=monitor.normal_manoeuvre("ais_course",event["id"],0,now=222)
+            self.assertEqual(data["active"][0]["id"],event["id"])
+            self.assertEqual(data["history"][0]["transition"],"normal_manoeuvre")
+            self.assertTrue(data["active"][0]["local_vessels"][0]["normal_manoeuvre_at"])
+            self.assertNotIn("normal_manoeuvre_at",data["active"][0]["local_vessels"][1])
+            self.assertEqual(history_before,monitor.navigation_history)
+            self.assertNotIn(ident,str(anomaly.model_evidence(data)))
+            again=anomaly.Monitor(root)
+            again.normal_manoeuvre("ais_course",event["id"],0,now=223)
+            notebook=memory.snapshot(root)
+            self.assertEqual(notebook["total"],2)
+            note=notebook["entries"][0]
+            self.assertTrue(note["pinned"])
+            self.assertIn("Sample v1:",note["details"])
+            self.assertNotIn(ident,str(note))
+            self.assertNotIn("TEST CARGO",str(note))
+            self.assertEqual(again.snapshot()["active"][0]["id"],event["id"])
+            again.normal_manoeuvre("ais_course",event["id"],1,now=224)
+            self.assertEqual(memory.snapshot(root)["total"],3)
+            self.assertEqual(len(again.snapshot()["active"]),1)
+
+    def test_normal_manoeuvre_legacy_alert_and_failed_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);monitor=anomaly.Monitor(root)
+            evidence={"mmsi":"123456781","name":None,"first_report_utc":anomaly.reception.utc(100),
+                      "confirm_report_utc":anomaly.reception.utc(160),"measurement":"COG example"}
+            bad={"ais_course":anomaly.result("bad","Course change",local_vessels=[evidence],local_vessels_omitted=0)}
+            with patch.object(anomaly,"collect",return_value=bad),patch.object(anomaly,"navigation_checks",return_value=(bad,{})):
+                monitor.tick(lambda:True,now=160)
+            event=monitor.snapshot()["active"][0]
+            with patch.object(anomaly.memory,"insert",side_effect=ValueError("full")):
+                with self.assertRaises(ValueError):
+                    monitor.normal_manoeuvre("ais_course",event["id"],0,now=161)
+            self.assertNotIn("normal_manoeuvre_at",monitor.snapshot()["active"][0]["local_vessels"][0])
+            with patch.object(anomaly,"save",side_effect=OSError("disk")):
+                with self.assertRaises(OSError):
+                    monitor.normal_manoeuvre("ais_course",event["id"],0,now=162)
+            monitor.normal_manoeuvre("ais_course",event["id"],0,now=163)
+            notes=[r for r in memory.snapshot(root)["entries"] if r["kind"]=="note"]
+            self.assertEqual(len(notes),1)
+            self.assertIn("Location context unavailable",notes[0]["details"])
+
     def test_native_ais_input_and_independent_recovery(self):
         from core import receiver_monitor as rx
         now=1770000000
