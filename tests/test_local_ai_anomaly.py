@@ -12,6 +12,31 @@ from core import local_ai_anomaly as anomaly, local_ai_memory as memory
 
 
 class AnomalyTests(unittest.TestCase):
+    def test_check_presentation_never_hides_unknown_as_normal(self):
+        normal={"state":"ok","detail":"received"}
+        checks={"ais_service":normal,"adsb_service":{"state":"unknown","detail":"Service: inactive; idle may be intentional"}}
+        cases=[
+            ("ais_loop",{"state":"unknown","detail":"Waiting for sufficient distinct fresh reports and required AIS fields"},"collecting"),
+            ("ais_density",{"state":"unknown","current":None,"window_samples":15,"active_samples":4,"valid_samples":4},"collecting"),
+            ("ais_density",{"state":"unknown","current":None,"window_samples":15,"active_samples":15,"valid_samples":3},"unavailable"),
+            ("ais_rate",{"state":"unknown","current":10,"baseline_mode":"insufficient"},"learning"),
+            ("ais_rate",{"state":"unknown","detail":"Baseline below 1 message/sec"},"insufficient"),
+            ("ais_input",{"state":"unknown","detail":"Native AIS diagnostics unavailable"},"unavailable"),
+            ("adsb_samples",{"state":"unknown","detail":"ADS-B not verified active; observation paused"},"standby"),
+            ("temperature",{"state":"unknown","detail":"Measurement unavailable"},"unavailable"),
+            ("ram",{"state":"bad","detail":"1 GiB"},"threshold"),
+            ("ram",normal,"normal"),
+        ]
+        for key,row,expected in cases:
+            with self.subTest(key=key,row=row):
+                before=dict(row)
+                self.assertEqual(anomaly.check_presentation(key,row,checks),expected)
+                self.assertEqual(row,before)
+        self.assertEqual(anomaly.check_presentation("ram",normal,checks,"paused"),"standby")
+        self.assertEqual(anomaly.check_presentation("ram",normal,checks,"unavailable"),"unavailable")
+        broken={"ais_service":{"state":"bad","detail":"Recovery budget exhausted"}}
+        self.assertEqual(anomaly.check_presentation("ais_loop",cases[0][1],broken),"unavailable")
+
     def test_compact_evidence_distinguishes_alerts_and_checks(self):
         data = {"status": "monitoring", "active": [],
                 "checks": {"ais_rate": {"state": "ok", "detail": "+16.3%", "severity": "warning"},
@@ -172,7 +197,10 @@ class AnomalyTests(unittest.TestCase):
             db.execute("UPDATE samples SET ais_fresh=60 WHERE ts>? AND ts<=?",(now-900,now))
             self.assertEqual(anomaly.density_check(db,now)["state"],"ok")
             db.execute("UPDATE samples SET ais_on=0 WHERE ts=?",(now-60,))
-            self.assertEqual(anomaly.density_check(db,now)["state"],"unknown")
+            row=anomaly.density_check(db,now)
+            self.assertEqual(row["state"],"unknown")
+            self.assertEqual((row["window_samples"],row["active_samples"],row["valid_samples"]),(15,14,14))
+            self.assertIn("15 samples, 14 active, 14 valid",row["detail"])
 
     def test_adsb_density_comparison_and_coverage(self):
         now=1770000000

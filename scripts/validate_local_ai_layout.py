@@ -27,6 +27,14 @@ try {
     const ai = by("tab-intelligence"), answer = by("local-ai-answer");
     const source = by("local-ai-evidence"), settings = document.querySelector(".ai-settings");
     const chat = document.querySelector(".ai-chat");
+    const overview=by("local-ai-overview"),settingsView=by("local-ai-settings-view");
+    assert(!overview.hidden && by("local-ai-ask-view").hidden && settingsView.hidden,"Overview must be default");
+    assert(document.documentElement.scrollWidth <= innerWidth+2,"Overview horizontal overflow");
+    const mainNav=[...ai.querySelectorAll(".ai-subnav [data-ai-view]")];
+    assert(mainNav.map(b=>b.dataset.aiView).join(",")==="overview,ask,intelligence_feed,station_memory,settings","Five primary views required");
+    assert(by("local-ai-overview-hero").getBoundingClientRect().height>0,"Overview summary missing");
+    assert(!ai.querySelector(".ai-more-analyses").open,"Extra analyses must be collapsed");
+    overview.hidden=true;by("local-ai-ask-view").hidden=false;
     for (const b of ai.querySelectorAll("button,textarea,select")) b.disabled = false;
     by("local-ai-status").textContent = "Model and engine installed. · 15.4 GiB RAM · 9.1 GiB available · x86_64";
     by("local-ai-badge").textContent = "ENABLED";
@@ -43,12 +51,8 @@ try {
     assert(rect(answer).top < innerHeight * .78, "Answer begins below usable viewport: " + rect(answer).top + " / " + innerHeight);
     assert(rect(answer).top < rect(source).top, "Source data precedes answer");
     assert(answer.scrollHeight <= answer.clientHeight + 2, "Typical answer needs internal scrolling");
-    if (innerWidth > 850) {
-        assert(rect(settings).left > rect(chat).left, "Desktop settings not beside chat");
-        assert(rect(answer).bottom <= innerHeight, "Typical desktop answer below fold: " + rect(answer).bottom + " / " + innerHeight);
-    } else {
-        assert(rect(settings).top >= rect(chat).bottom, "Narrow layout settings must follow chat");
-    }
+    assert(settingsView.hidden && rect(settings).height===0,"Model settings must not occupy Ask AI");
+    if(innerWidth>850) assert(rect(answer).bottom<=innerHeight,"Typical desktop answer below fold");
     assert(document.documentElement.scrollWidth <= innerWidth + 2, "Horizontal overflow");
     const maritimeField=by("local-ai-chat-maritime-field");
     assert(maritimeField.hidden, "AIS chat radius must start hidden");
@@ -61,10 +65,8 @@ try {
     assert(source.open, "Evidence cannot be expanded");
     const observer = by("local-ai-inspect-view");
     assert(observer.hidden && getComputedStyle(observer).display === "none", "Observer must not enlarge Ask AI");
-    const navButtons=[...ai.querySelectorAll("[data-ai-view]")];
-    assert(navButtons.length === 12, "Missing Intelligence subviews");
-    const navOrder=navButtons.map(b=>b.dataset.aiView);
-    assert(navOrder.join(",") === "ask,intelligence_feed,station_health,anomaly_detection,station_memory,daily_briefing,maritime,aviation,reception_performance,rf_optimization,mission_analyst,mission_advisor", "Intelligence navigation order");
+    const navButtons=mainNav;
+    assert([...by("local-ai-detail-select").options].length===11,"Existing analysis views must remain reachable");
     assert(parseFloat(getComputedStyle(navButtons[0]).borderTopWidth) >= 2, "Intelligence tab border too thin");
     const activeFill=getComputedStyle(navButtons[0]).backgroundImage;
     navButtons[0].setAttribute("aria-pressed","false");
@@ -72,6 +74,9 @@ try {
     navButtons[0].setAttribute("aria-pressed","true");
     by("local-ai-ask-view").hidden = true;
     observer.hidden = false;
+    const assessment=by("local-ai-assessment-panel");
+    assert(!assessment.open,"Empty AI assessment must be collapsed");
+    assessment.open=true;
     assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Observer answer starts too low");
     assert(document.documentElement.scrollWidth <= innerWidth + 2, "Observer horizontal overflow");
     assert(by("local-ai-feed-category-field").hidden, "Feed filter must start hidden");
@@ -89,15 +94,17 @@ try {
     assert(!by("local-ai-memory-form").open, "Note editor must be collapsed");
     assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Memory answer starts too low");
     assert(document.documentElement.scrollWidth <= innerWidth + 2, "Memory horizontal overflow");
-    assert(by("local-ai-anomaly-settings").hidden, "Monitor settings leak into other views");
+    assert(settingsView.hidden && rect(by("local-ai-anomaly-settings")).height===0,"Monitor settings leak into other views");
     assert(ai.querySelector('[data-ai-view="anomaly_detection"]'), "Missing anomaly view");
     by("local-ai-memory-tools").hidden = true;
-    by("local-ai-anomaly-settings").hidden = false;
+    observer.hidden=true;settingsView.hidden=false;
+    assert(rect(by("local-ai-anomaly-settings")).height>0 && rect(by("local-ai-voice-settings")).height>0,"Monitoring and voice settings unreachable");
+    assert(document.documentElement.scrollWidth <= innerWidth + 2, "Settings horizontal overflow");
+    settingsView.hidden=true;observer.hidden=false;
     assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Anomaly assessment starts too low");
-    assert(document.documentElement.scrollWidth <= innerWidth + 2, "Anomaly horizontal overflow");
     assert(by("local-ai-briefing-date-field").hidden, "Briefing selector leaks into other views");
     assert(ai.querySelector('[data-ai-view="daily_briefing"]'), "Missing briefing view");
-    by("local-ai-anomaly-settings").hidden = true;
+    assert(settingsView.hidden,"Settings must remain hidden in analyses");
     by("local-ai-briefing-date-field").hidden = false;
     assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Briefing assessment starts too low");
     assert(document.documentElement.scrollWidth <= innerWidth + 2, "Briefing horizontal overflow");
