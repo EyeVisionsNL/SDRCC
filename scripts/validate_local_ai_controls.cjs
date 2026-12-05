@@ -41,7 +41,7 @@ const root = path.join(__dirname, "..");
   assert(ui.includes('else if (kind !== "station_health" && kind !== "anomaly_detection")'), "Health refresh must preserve assessment");
   assert(ui.includes('inspectData.scrollTop = automatic ? scroll : 0;'), "Automatic refresh must preserve observation scroll");
   assert(ui.includes('Time (local)') && ui.includes('dataset.recoveryOutcome'), "Recovery outcome styling missing");
-  assert(ui.includes('Active Technical Alerts') && ui.includes('api("anomaly-action"'), "Actionable technical alerts missing");
+  assert(ui.includes('heading.textContent="Active alerts"') && ui.includes('api("anomaly-action"') && ui.includes('activeAlerts(data,target,true)'), "Actionable technical alerts missing");
   assert(ui.includes('anomalyCount.addEventListener("click"'), "Alert badge navigation missing");
   const voiceSource=ui.slice(ui.indexOf("  function selectVoiceEvents("),ui.indexOf("  function stopVoice("));
   const selectVoiceEvents=new Function(voiceSource+"\nreturn selectVoiceEvents;")();

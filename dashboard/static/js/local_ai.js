@@ -798,8 +798,10 @@
   function activeAlerts(data,target=inspectData,compact=false) {
     const section=document.createElement("section");section.className="ai-active-alerts";
     const heading=document.createElement("h4");heading.textContent="Active alerts";section.append(heading);
-    const message=document.createElement("p");message.className="ai-anomaly-action-message";message.setAttribute("role","status");message.textContent=anomalyActionMessage;section.append(message);
-    if(!compact)section.append(alertButton("Recheck now","recheck",null,!data.enabled));
+    if(!compact){
+      const message=document.createElement("p");message.className="ai-anomaly-action-message";message.setAttribute("role","status");message.textContent=anomalyActionMessage;section.append(message);
+      section.append(alertButton("Recheck now","recheck",null,!data.enabled));
+    }
     if (!data.active.length) {
       const item=document.createElement("p");item.textContent=data.status==="monitoring"?"No open technical alerts in monitored checks.":"No open alerts recorded; monitoring is not active.";section.append(item);
     }

@@ -176,7 +176,9 @@ const testVessel={name:"TEST CARGO",mmsi:"123456789",measurement:"COG changed 12
     first_report_utc:new Date(Date.now()-120000).toISOString(),confirm_report_utc:new Date(Date.now()-60000).toISOString()};
 const openEpisode={id:"open-test",rule:"ais_course",title:"AIS abrupt reported course change",timestamp:new Date().toISOString(),detail:"Confirmed course change",transition:"opened",local_vessels:[testVessel]};
 const oldEpisode={...openEpisode,id:"closed-test",timestamp:new Date(Date.now()-180000).toISOString(),transition:"cleared"};
-const requests=[];
+const requests=[],openedReplay=[];
+let replayHistoryAvailable=true;
+window.open=()=>({opener:window,closed:false,close(){this.closed=true;},location:{replace(url){openedReplay.push(url);}}});
 window.confirm=()=>true;
 window.fetch=async (url,options={})=>{
     const route=String(url).split("/api/local-ai/")[1],body=options.body?JSON.parse(options.body):null;
@@ -194,7 +196,7 @@ window.fetch=async (url,options={})=>{
       if(body.action==="reset")current.active=current.active.filter(e=>e!==event);
       response={evidence:current};
     }
-    else if(route==="replay-status"){const now=Math.floor(Date.now()/1000);response={port:8119,now,oldest:now-600,newest:now};}
+    else if(route==="replay-status"){const now=Math.floor(Date.now()/1000);response={port:8119,now,oldest:now-(replayHistoryAvailable?600:10),newest:now};}
     else if(route==="inspect"&&body.kind==="intelligence_feed"){
       const entry=e=>({id:e.id,category:"maritime",source:"Anomaly Detection",rule:e.rule,title:e.title,time_utc:e.timestamp,opened_utc:e.timestamp,state:e.id==="open-test"?"reset":"cleared",observation:e.detail,opening_retained:true,local_vessels:e.local_vessels});
       response={evidence:{kind:"intelligence_feed",status:"ok",entries:[entry(openEpisode),entry(oldEpisode)],matched:2,retained_total:2,open_alert_count:0,analysis_count:0,monitor_status:"monitoring",recovery_status:"observed",scope:"Test history"}};
@@ -246,6 +248,18 @@ CONTROLLER_TEST = """
     assert(!card().querySelector("details").open,"Overview diagnostics must be collapsed");
     document.querySelector('[data-ai-overview-status="maritime"]').closest("button").click();
     assert(!by("local-ai-overview").hidden&&document.activeElement===card(),"Open alert click did not focus exact episode");
+    const replay=()=>card().querySelector("[data-ais-replay-confirmed]");
+    await until(()=>replay()&&!replay().disabled,"Replay unavailable on Overview");
+    const countBefore=requests.filter(([route])=>route==="replay-status").length;
+    replay().click();
+    await until(()=>openedReplay.length===1,"Replay did not open");
+    assert(new URL(openedReplay[0]).searchParams.get("sdrccReplayMmsi")==="123456789","Replay opened wrong vessel");
+    assert(requests.filter(([route])=>route==="replay-status").length>countBefore,"Click-time replay check missing");
+    await until(()=>!replay().disabled,"Replay remained locked");
+    replayHistoryAvailable=false;
+    replay().click();
+    await until(()=>by("local-ai-overview-action-status").textContent.includes("no longer available"),"Replay failure not visible on Overview");
+    assert(openedReplay.length===1&&replay().disabled,"Expired history must not open another replay");
     // All operations use the existing action API with the original episode ID.
     card().querySelector('[data-anomaly-action="normal_manoeuvre"]').click();
     await until(()=>card()?.textContent.includes("Normal manoeuvre saved"),"Normal manoeuvre feedback missing");
@@ -275,7 +289,20 @@ with tempfile.TemporaryDirectory() as temp:
     fixture=Path(temp)/"intelligence-controller.html"
     script=(ROOT/"dashboard/static/js/local_ai.js").read_text()
     fixture.write_text('<!doctype html><html><head><meta charset="UTF-8"></head><body><main><section class="tab-page active" id="tab-intelligence">'+SECTION+'</main><script>'+CONTROLLER_MOCK+'</script><script>'+script+'</script><script>'+CONTROLLER_TEST+'</script></body></html>',encoding="utf-8")
-    run=subprocess.run([CHROME,"--headless","--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--no-first-run","--virtual-time-budget=3000","--dump-dom",fixture.as_uri()],capture_output=True,text=True,timeout=30)
+    # Serve this mock-only fixture on loopback so the actual replay URL builder
+    # sees HTTP rather than file://. Fetch and popup navigation are mocked.
+    from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+    from functools import partial
+    from threading import Thread
+    with ThreadingHTTPServer(("127.0.0.1",0),partial(SimpleHTTPRequestHandler,directory=temp)) as server:
+        worker=Thread(target=server.serve_forever,daemon=True)
+        worker.start()
+        try:
+            url=f"http://127.0.0.1:{server.server_port}/{fixture.name}"
+            run=subprocess.run([CHROME,"--headless","--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--no-first-run","--virtual-time-budget=5000","--dump-dom",url],capture_output=True,text=True,timeout=30)
+        finally:
+            server.shutdown()
+            worker.join(timeout=3)
     result=re.search(r'<body[^>]*>',run.stdout)
     assert run.returncode==0 and result and 'data-controller-result="PASS"' in result.group(0),result.group(0) if result else run.stderr[-1500:]
     print("PASS: Intelligence real navigation, overview and monitoring settings controller")
