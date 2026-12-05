@@ -81,6 +81,40 @@
     question.value="";answer.textContent="";showEvidence(null);
   }
   // Small Markdown subset; model output is never interpreted as HTML or URLs.
+  function checkLabel(check){
+    const labels={normal:"Normal",collecting:"Collecting data",learning:"Learning baseline",standby:"Standby",unavailable:"Data unavailable",insufficient:"Insufficient baseline",threshold:"Threshold exceeded",watch:"Watching"};
+    return labels[check?.presentation]||(check?.state==="ok"?"Normal":check?.state==="bad"?"Threshold exceeded":check?.state==="hold"?"Watching":"Data unavailable");
+  }
+  function overviewSummary(data,now=Date.now()){
+    const active=data?.active||[], rows=Object.values(data?.checks||{}),stamp=Date.parse(data?.observed_utc);
+    const fresh=data?.status==="monitoring"&&Number.isFinite(stamp)&&now-stamp<=180000&&now-stamp>=-30000&&!data.error;
+    const counts={normal:0,collecting:0,learning:0,standby:0,unavailable:0,insufficient:0,threshold:0,watch:0};
+    for(const row of rows){
+      const key=Object.hasOwn(counts,row.presentation)?row.presentation:row.state==="ok"?"normal":row.state==="bad"?"threshold":row.state==="hold"?"watch":"unavailable";
+      counts[key]++;
+    }
+    const waiting=counts.collecting+counts.learning+counts.insufficient;
+    if(active.length)return {state:"attention",title:active.length+" open alert"+(active.length===1?"":"s"),summary:"Review the retained alert"+(active.length===1?"":"s")+" in Activity."+(fresh?"":" Current monitoring is not verified."),counts,fresh};
+    if(!fresh)return {state:"unavailable",title:data?.status==="paused"?"Monitoring paused":"Monitoring not verified",summary:"No open alerts recorded. Current checks are unavailable, paused or stale.",counts,fresh};
+    if(counts.threshold||counts.unavailable)return {state:"attention",title:"Review observations",summary:counts.threshold+" threshold breach"+(counts.threshold===1?"":"es")+" awaiting or requiring review · "+counts.unavailable+" data unavailable. No open alerts.",counts,fresh};
+    if(!rows.length||counts.normal===0)return {state:"unavailable",title:"Collecting observations",summary:"No completed normal checks yet. No open alerts recorded.",counts,fresh};
+    if(waiting||counts.standby||counts.watch)return {state:"monitoring",title:"Monitoring · no open alerts",summary:waiting+" collecting / learning / insufficient baseline · "+counts.standby+" standby · "+counts.watch+" watching. Details remain available.",counts,fresh};
+    return {state:"normal",title:"Monitored checks normal",summary:"No open alerts. All available scheduled checks are normal.",counts,fresh};
+  }
+  function groupOverview(data,keys,fresh){
+    const rows=keys.filter(k=>data?.checks?.[k]).map(k=>data.checks[k]);
+    if((data?.active||[]).some(a=>keys.includes(a.rule)))return ["Open alert","attention"];
+    if(!fresh||!rows.length)return ["Not verified","unavailable"];
+    const states=rows.map(c=>checkLabel(c));
+    if(states.includes("Threshold exceeded"))return ["Review","attention"];
+    if(states.includes("Data unavailable"))return ["Data unavailable","attention"];
+    if(states.includes("Watching"))return ["Watching","monitoring"];
+    if(states.includes("Collecting data"))return ["Collecting data","monitoring"];
+    if(states.includes("Learning baseline"))return ["Learning baseline","monitoring"];
+    if(states.includes("Insufficient baseline"))return ["Insufficient baseline","monitoring"];
+    if(states.includes("Standby"))return [states.every(s=>s==="Standby")?"Standby":"Partial standby","unavailable"];
+    return ["Normal","normal"];
+  }
   function renderAIAnswer(target, value, meta = {}) {
     target.textContent = "";
     const inline = (node, text) => {
@@ -108,7 +142,8 @@
       const summary = add("div", evidence.status === "unavailable"
         ? "Verified snapshot unavailable"
         : "Verified snapshot · " + (evidence.active || []).length + " open alerts · " +
-          checks.filter(c => c.state === "unknown").length + " unknown checks · " +
+          checks.filter(c => c.state === "unknown" && checkLabel(c)==="Data unavailable").length + " data unavailable · " +
+          checks.filter(c => c.state === "unknown" && checkLabel(c)!=="Data unavailable").length + " waiting / standby checks · " +
           checks.filter(c => c.state === "hold").length + " between thresholds · " +
           checks.filter(c => c.state === "bad").length + " threshold breaches · " + evidence.status);
       summary.className = "ai-verified-summary";
@@ -291,7 +326,7 @@
   const inspectQuestion = by("local-ai-inspect-question"), inspectAnswer = by("local-ai-inspect-answer");
   const inspectMetrics = by("local-ai-inspect-metrics"), inspectData = by("local-ai-inspect-data");
   const radius = by("local-ai-radius"), missionPeriod = by("local-ai-mission-period"), briefingDate = by("local-ai-briefing-date"), advisorHours = by("local-ai-advisor-hours");
-  const viewNames = {intelligence_feed:"Intelligence Feed",station_health:"Station Health",maritime:"Maritime Intelligence",reception_performance:"Reception Performance",mission_analyst:"Mission Analyst",aviation:"Aviation Intelligence",station_memory:"Station Memory",anomaly_detection:"Anomaly Detection",daily_briefing:"Daily Briefing",mission_advisor:"Mission Advisor",rf_optimization:"RF Optimization"};
+  const viewNames = {intelligence_feed:"Activity",station_health:"Station Health",maritime:"Maritime Intelligence",reception_performance:"Reception Performance",mission_analyst:"Mission Analyst",aviation:"Aviation Intelligence",station_memory:"Station Memory",anomaly_detection:"Anomaly Detection",daily_briefing:"Daily Briefing",mission_advisor:"Mission Advisor",rf_optimization:"RF Optimization"};
   const defaultQuestions = {
     intelligence_feed:"Summarize recent retained incidents, open alerts and receiver recovery outcomes. Explain limitations and safe checks.",
     station_health:"Assess station health, explain any findings and recommend safe checks.",
@@ -306,7 +341,16 @@
     rf_optimization:"Evaluate the selected RF experiment, its sample coverage and before/after observations. Distinguish measured changes from causal proof. Suggest safe follow-up measurements."
   };
   const tabs = Array.from(page.querySelectorAll("[data-ai-view]")).filter(t=>!t.hidden);
-  let view = "ask", inspecting = false;
+  const primaryTabs = Array.from(page.querySelectorAll(".ai-subnav [data-ai-view]"));
+  const detailSelect=by("local-ai-detail-select"), overview=by("local-ai-overview"),settingsView=by("local-ai-settings-view");
+  const assessmentPanel=by("local-ai-assessment-panel"),monitorSettingsStatus=by("local-ai-monitor-settings-status");
+  let view = "overview", inspecting = false;
+  let overviewData=null, overviewReading=false, lastOverviewRead=0, overviewError="", monitorPrefsReady=false;
+  const isOverviewView=()=>view==="overview"||view==="settings";
+  function primaryView(next){
+    if(["overview","ask","intelligence_feed","station_memory","settings"].includes(next))return next;
+    return next==="anomaly_detection"?"intelligence_feed":"overview";
+  }
   const memoryTools = by("local-ai-memory-tools"), memoryQuery = by("local-ai-memory-query");
   const memorySearch = by("local-ai-memory-search"), memoryImport = by("local-ai-memory-import");
   const memoryAdd = by("local-ai-memory-add"), memoryPrev = by("local-ai-memory-prev"), memoryNext = by("local-ai-memory-next");
@@ -795,20 +839,32 @@
     }
     inspectData.append(section);
   }
+  function applyMonitorPreferences(data){
+    if(!data||data.status==="unavailable"){monitorPrefsReady=false;return;}
+    if(!anomalyDirty){anomalyEnabled.checked=data.enabled;anomalyMqtt.checked=data.mqtt;anomalyAuto.checked=!!data.auto_analysis;anomalyRecovery.checked=!!data.auto_recovery;anomalyAISRecovery.checked=!!data.auto_ais_recovery;}
+    monitorPrefsReady=true;
+  }
+  let anomalyTechnicalOpen=false;
   function renderAnomaly(data) {
     data=visibleAnomaly(data,adsbAvailable,aisAvailable);
     updateAssessmentNotice(data);
-    if(!anomalyDirty){anomalyEnabled.checked=data.enabled;anomalyMqtt.checked=data.mqtt;anomalyAuto.checked=!!data.auto_analysis;anomalyRecovery.checked=!!data.auto_recovery;anomalyAISRecovery.checked=!!data.auto_ais_recovery;}
+    applyMonitorPreferences(data);
+    overviewData=data;overviewError="";
+    const summary=overviewSummary(data);
     metric("Monitoring",data.status,data.status==="monitoring"?"ok":"unknown");
     metric("Open alerts",data.active.length,data.active.length?"attention":"ok");
     metric("Pending checks",Object.values(data.checks).filter(c=>c.state==="bad"&&c.consecutive<(c.confirm_required||3)).length);
-    metric("Unknown checks",Object.values(data.checks).filter(c=>c.state==="unknown").length);
-    metric("Memory queue",data.memory_pending);
-    metric("MQTT",data.mqtt?"Enabled":"Off");
+    metric("Data unavailable",summary.counts.unavailable,summary.counts.unavailable?"attention":"ok");
+    metric("Collecting / learning",summary.counts.collecting+summary.counts.learning+summary.counts.insufficient);
+    metric("Standby",summary.counts.standby);
     if(data.reason||data.error) note(data.reason||data.error);
     if(data.memory_error||data.memory_overflow) note("Memory: "+(data.memory_error||"Queue capacity exceeded; some transitions were not stored."));
     if(data.mqtt) note(data.mqtt_result||"No MQTT event sent.");
     if(data.status!=="monitoring") note("Monitoring paused or not yet sampled. Open alerts are retained; no recovery inferred.");
+    activeAlerts(data);
+    const contextRows=Object.entries(data.checks).filter(([,c])=>c.state!=="ok").map(([key,c])=>[c.title||key,checkLabel(c),c.detail||"Not observed"]);
+    if(contextRows.length)detailTable("Checks requiring context",["Check","Status","Reason"],contextRows);
+    const technicalStart=inspectData.children.length;
     const rateRows = receptionServices.map(([key,label])=>{
       const check=data.checks?.[key+"_rate"]||{};
       const service=data.checks?.[key+"_service"];
@@ -837,10 +893,10 @@
       ["Metric","Station local time","Comparison basis","Valid days","Median","Observed min–max"],patternRows);
     note("Same weekday over 8 weeks, otherwise matching weekday/weekend type over 28 days. At least 3 valid active windows. DST gaps/repeated times excluded. Min–max is descriptive; detection thresholds are unchanged. No new storage or AI training.");
     if(aisAvailable){
-    detailTable("AIS decoder input · native diagnostics",["Check","Status","Observation"],["ais_input"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
+    detailTable("AIS decoder input · native diagnostics",["Check","Status","Observation"],["ais_input"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,checkLabel(c),c.detail||"Not observed"];}));
     note("AIS raw input counters must be available and unchanged across three distinct intervals. Missing diagnostics or quiet traffic never trigger an automatic restart.");
     detailTable("Maritime observations · advisory alerts",["Check","Status","Observation"],
-      ["ais_density","ais_motion","ais_course","ais_loop","ais_consistency"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
+      ["ais_density","ais_motion","ais_course","ais_loop","ais_consistency"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,checkLabel(c),c.detail||"Not observed"];}));
     const course=data.checks?.ais_course||{};
     const contexts=course.manoeuvre_counts;
     if(contexts && data.status==="monitoring"){
@@ -858,13 +914,10 @@
     }
     if(adsbAvailable){
       detailTable("Aviation & decoder observations · advisory alerts",["Check","Status","Observation"],
-        ["adsb_density","adsb_samples","adsb_drops","adsb_fields"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,c.state||"unknown",c.detail||"Not observed"];}));
+        ["adsb_density","adsb_samples","adsb_drops","adsb_fields"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,checkLabel(c),c.detail||"Not observed"];}));
       note("Raw sample flow is independent of aircraft count. Missing or repeated statistics windows do not confirm a warning or recovery.");
     }
-    activeAlerts(data);
-    metric("Auto AI",data.auto_analysis?"Enabled":"Off");
-    if(adsbAvailable)metric("Auto ADS-B restart",data.auto_recovery?"Enabled":"Off");
-    if(aisAvailable)metric("Auto AIS restart",!data.auto_ais_recovery?"Off":data.checks?.ais_input?.state==="unknown"?"Enabled · awaiting diagnostics":"Enabled");
+    note("Monitoring, automatic AI, MQTT, recovery and voice preferences are in Settings.");
     if(aisAvailable&&data.ais_recovery_last_utc)note("Last automatic AIS restart claimed (local): "+localHealthTime(data.ais_recovery_last_utc)+" · See Receiver Recovery history for outcome.");
     if(adsbAvailable&&data.recovery_last_utc)note("Last automatic sample-flow restart claimed (local): "+localHealthTime(data.recovery_last_utc)+" · See Receiver Recovery history for outcome.");
     if(data.incident_overflow)note("Automatic AI queue reached capacity; some alerts were not analyzed.");
@@ -872,9 +925,14 @@
       (data.incident_jobs||[]).map(job=>[localHealthTime(job.opened_utc),job.title,job.status,job.answer||"—"]));
     note("Historical opening evidence only. Automatic assessments do not verify a cause or perform repairs.");
     const active=new Set(data.active.map(a=>a.rule));
-    detailTable("Current observations",["Check","Status","Streak","Observation"],Object.entries(data.checks).map(([key,c])=>[c.title,active.has(key)?"OPEN · "+c.state:c.state,c.consecutive,c.detail]));
+    detailTable("Current observations",["Check","Status","Streak","Observation"],Object.entries(data.checks).map(([key,c])=>[c.title,active.has(key)?"OPEN · "+checkLabel(c):checkLabel(c),c.consecutive,c.detail]));
     detailTable("Recent transitions",["Time (local)","Event","Check","Observation"],data.history.map(e=>[localHealthTime(e.timestamp),e.transition,e.title,[e.detail,...localVesselLines(e)].join(" · ")]),1);
     note(data.scope||"");
+    const technical=document.createElement("details");technical.className="ai-technical-details";technical.open=anomalyTechnicalOpen;
+    const heading=document.createElement("summary");heading.textContent="Technical details · reception, vessel observations and history";technical.append(heading);
+    for(const child of Array.from(inspectData.children).slice(technicalStart))technical.append(child);
+    technical.addEventListener("toggle",()=>{if(technical.isConnected)anomalyTechnicalOpen=technical.open;});
+    inspectData.append(technical);
   }
   // Use the existing 30-second badge poll, not a second monitoring loop.
   const voiceSettings=by("local-ai-voice-settings"), voiceToggle=by("local-ai-voice-toggle"),
@@ -1048,13 +1106,14 @@
   anomalyRecovery.addEventListener("change",()=>{anomalyDirty=true;});
   anomalyAISRecovery.addEventListener("change",()=>{anomalyDirty=true;});
   anomalySave.addEventListener("click",async()=>{
-    if(pending||view!=="anomaly_detection"||!snapshot?.enabled||!snapshot?.installed)return;
+    if(pending||view!=="settings"||!monitorPrefsReady||!snapshot?.enabled||!snapshot?.installed)return;
     epoch++;pending=true;render();
     try{
       const data=await api("anomaly-settings",{enabled:anomalyEnabled.checked,mqtt:anomalyMqtt.checked,auto_analysis:anomalyAuto.checked,...(adsbAvailable?{auto_recovery:anomalyRecovery.checked}:{}),...(aisAvailable?{auto_ais_recovery:anomalyAISRecovery.checked}:{})});
-      anomalyDirty=false;assessmentSnapshot=null;inspectAnswer.textContent="";renderObservation(data.evidence);
+      anomalyDirty=false;overviewData=data.evidence;overviewError="";applyMonitorPreferences(data.evidence);
+      monitorSettingsStatus.textContent="Monitoring settings saved.";
       await updateAnomalyBadge();
-    }catch(err){inspectStatus.textContent=err.message;}
+    }catch(err){monitorSettingsStatus.textContent=err.message;}
     finally{epoch++;pending=false;render();schedule();}
   });
   function renderBriefing(data) {
@@ -1331,7 +1390,7 @@
   let lastHealthRead = 0, lastFeedRead = 0;
   const feedCategory=by("local-ai-feed-category");
   async function inspect(analyze = false, automatic = false) {
-    if (view === "ask" || pending || !snapshot?.enabled || !snapshot?.installed || snapshot.busy) return;
+    if (view === "ask" || isOverviewView() || pending || !snapshot?.enabled || !snapshot?.installed || snapshot.busy) return;
     const kind = view;
     if (kind === "station_health") lastHealthRead = Date.now();
     if (kind === "anomaly_detection") lastAnomalyRead = Date.now();
@@ -1342,6 +1401,7 @@
     const scroll = inspectData.scrollTop;
     inspectStatus.textContent = analyze ? "Collecting observations and analyzing..." : "Collecting observations...";
     if (analyze) {
+      assessmentPanel.open=true;
       assessmentSnapshot=null;
       inspectAnswer.dataset.state = "pending";
       inspectAnswer.textContent = "Analyzing with local AI…";
@@ -1384,9 +1444,13 @@
   }
   function switchView(next) {
     if (pending || next === view || !tabs.some(tab=>tab.dataset.aiView===next)) return;
+    if(!["overview","settings"].includes(next)&&(!snapshot?.enabled||!snapshot?.installed||snapshot.busy))return;
     view = next;
+    overview.hidden=next!=="overview";settingsView.hidden=next!=="settings";
     by("local-ai-ask-view").hidden = next !== "ask";
-    inspectView.hidden = next === "ask";
+    inspectView.hidden = next === "ask" || isOverviewView();
+    if(!inspectView.hidden)detailSelect.value=next;
+    assessmentPanel.open=false;
     by("local-ai-feed-category-field").hidden=next!=="intelligence_feed";
     by("local-ai-radius-field").hidden = next !== "maritime" && next !== "aviation";
     const radius200=by("local-ai-radius-200"); radius200.hidden=radius200.disabled=next!=="aviation";
@@ -1394,19 +1458,21 @@
     memoryTools.hidden=next!=="station_memory";
     rfTools.hidden=next!=="rf_optimization";
     rfCurrent=null;
-    anomalySettings.hidden=voiceSettings.hidden=next!=="anomaly_detection";
+    // Monitoring and voice controls live in the separate Settings workspace.
     by("local-ai-briefing-date-field").hidden=next!=="daily_briefing";
     by("local-ai-advisor-hours-field").hidden=next!=="mission_advisor";
     anomalyDirty=false;
     by("local-ai-mission-period-field").hidden = next !== "mission_analyst";
     by("local-ai-inspect-title").textContent = viewNames[next] || "Station Health";
-    tabs.forEach(t => t.setAttribute("aria-pressed", String(t.dataset.aiView === next)));
+    primaryTabs.forEach(t => t.setAttribute("aria-pressed", String(t.dataset.aiView === primaryView(next))));
     assessmentSnapshot=null;
     inspectQuestion.value = ""; inspectAnswer.textContent = ""; inspectAnswer.removeAttribute("data-state"); renderObservation(null);
     inspectStatus.textContent = "Read-only observations.";
-    if (next !== "ask") inspect();
+    if(isOverviewView()){lastOverviewRead=0;if(next==="settings")monitorPrefsReady=false;render();void readOverview();}
+    else if(next!=="ask")inspect();
   }
   tabs.forEach(t => t.addEventListener("click", () => switchView(t.dataset.aiView)));
+  detailSelect.addEventListener("change",()=>switchView(detailSelect.value));
   inspectRefresh.addEventListener("click", () => inspect());
   feedCategory.addEventListener("change",()=>inspect());
   inspectAnalyze.addEventListener("click", () => inspect(true));
@@ -1471,14 +1537,17 @@
     feedCategory.disabled=busy || !s?.enabled || !s?.installed;
     renderMemoryControls(busy || !s?.enabled || !s?.installed);
     renderRFControls(busy || !s?.enabled || !s?.installed);
-    anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalyRecovery.disabled=anomalyAISRecovery.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed;
+    anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalyRecovery.disabled=anomalyAISRecovery.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed || !monitorPrefsReady;
     renderVoiceControls(s);
     if(s&&(!s.enabled||!s.installed)&&(voiceEnabled||voicePlaying))stopVoice("Off · Local AI unavailable.");
     for(const button of inspectData.querySelectorAll("[data-anomaly-action]")) {
       if(!button.dataset.originalDisabled)button.dataset.originalDisabled=String(button.disabled);
       button.disabled=busy || !s?.enabled || !s?.installed || button.dataset.originalDisabled==="true";
     }
-    tabs.forEach(t => { t.disabled = pending; });
+    tabs.forEach(t => { t.disabled = pending || (t.dataset.aiView!=="overview"&&t.dataset.aiView!=="settings"&&(!s||!s.enabled||!s.installed||s.busy)); });
+    detailSelect.disabled=busy||!s?.enabled||!s?.installed;
+    if(view==="overview")renderOverview();
+    if(view==="settings"&&(!s?.enabled||!s?.installed))monitorSettingsStatus.textContent="Enable Local AI to edit monitoring preferences.";
     if(!adsbAvailable)anomalyRecovery.disabled=true;
     if(!aisAvailable)anomalyAISRecovery.disabled=true;
     if (inspecting && chatting && s?.progress) inspectStatus.textContent = s.progress;
@@ -1520,6 +1589,57 @@
       s.error || ""].filter(Boolean).join(" · ");
     installError.textContent = actionError || s.error || "";
   }
+  function renderOverview(){
+    const available=snapshot?.enabled&&snapshot?.installed;
+    const data=available&&!overviewError?overviewData:null;
+    const summary=overviewSummary(data);
+    const hero=by("local-ai-overview-hero");
+    hero.dataset.state=summary.state;
+    by("local-ai-overview-state").textContent=!snapshot?"Checking station":!available?"Local AI "+(snapshot.installed?"disabled":"not installed"):overviewError?"Observations unavailable":overviewReading&&!data?"Checking station":summary.title;
+    by("local-ai-overview-summary").textContent=!snapshot?"Reading station status.":!available?"Open Settings to install or enable Local AI.":overviewError||summary.summary;
+    by("local-ai-overview-time").textContent=data?.observed_utc?"Observed "+localHealthTime(data.observed_utc)+" (local)":"No current observation";
+    const groups={
+      station:["ais_service","adsb_service","ais_input","adsb_samples","usb_identity","ram","disk","temperature","load"],
+      maritime:["ais_motion","ais_course","ais_loop","ais_consistency","ais_density"],
+      aviation:["adsb_fields","adsb_density"],
+      reception:["analytics","ais_rate","adsb_rate","adsb_drops"]
+    };
+    for(const el of overview.querySelectorAll("[data-ai-overview-status]")){
+      const [label,state]=groupOverview(data,groups[el.dataset.aiOverviewStatus]||[],summary.fresh);
+      el.textContent=label;el.dataset.state=state;
+    }
+    const activity=by("local-ai-overview-activity");
+    activity.replaceChildren();
+    for(const event of (data?.history||[]).slice(0,3)){
+      const row=document.createElement("div"),title=document.createElement("strong"),sub=document.createElement("span");
+      title.textContent=event.title||event.rule;
+      sub.textContent=String(event.transition||"observation").replaceAll("_"," ")+" · "+localHealthTime(event.timestamp);
+      row.append(title,sub);activity.append(row);
+    }
+    if(!activity.childElementCount)activity.textContent=data?"No recent retained transitions.":"Waiting for observations.";
+    by("local-ai-overview-voice").textContent="Voice alerts · "+(voiceEnabled?document.hidden?"paused while browser hidden":"enabled in this tab":"off in this tab");
+  }
+  async function readOverview(){
+    if(!isOverviewView()||!visible()||document.hidden||overviewReading||pending||!snapshot?.enabled||!snapshot?.installed||snapshot.busy)return;
+    overviewReading=true;lastOverviewRead=Date.now();
+    const requestedView=view,requestEpoch=epoch;
+    try{
+      const data=await api("inspect",{kind:"anomaly_detection"});
+      if(requestEpoch!==epoch||requestedView!==view)return;
+      overviewData=visibleAnomaly(data.evidence,adsbAvailable,aisAvailable);
+      overviewError="";
+      applyMonitorPreferences(overviewData);
+      if(view==="settings")monitorSettingsStatus.textContent=monitorPrefsReady?"Saved monitoring preferences.":"Monitoring preferences unavailable.";
+    }catch(error){
+      if(requestEpoch===epoch&&requestedView===view){
+        overviewError=String(error.message||error);overviewData=null;monitorPrefsReady=false;
+        if(view==="settings")monitorSettingsStatus.textContent=overviewError;
+      }
+    }finally{
+      overviewReading=false;
+      if(isOverviewView()){if(requestedView!==view)lastOverviewRead=0;render();}
+    }
+  }
   function schedule() {
     clearTimeout(timer);
     if (visible() && (!pending || chatting)) timer = setTimeout(refresh, chatting ? 800 : snapshot?.busy || !snapshot ? 2000 : 5000);
@@ -1534,6 +1654,7 @@
     } catch (err) {
       if (requestEpoch === epoch) { status.textContent = err.message; }
     } finally { refreshing = false; schedule(); }
+    if(isOverviewView()&&Date.now()-lastOverviewRead>=60000)void readOverview();
     if (visible() && (view === "station_health" || view === "anomaly_detection" || view === "intelligence_feed") && !pending && !snapshot?.busy &&
         snapshot?.enabled && snapshot?.installed && Date.now() - (view==="station_health"?lastHealthRead:view==="intelligence_feed"?lastFeedRead:lastAnomalyRead) >= 60000) {
       void inspect(false, true);
@@ -1543,7 +1664,7 @@
     if (pending) return;
     epoch++; pending = true; render();
     actionError = "";
-    try { snapshot = await api("action", {action}); dirty = false; }
+    try { snapshot = await api("action", {action}); dirty = false;lastOverviewRead=0;monitorPrefsReady=false;overviewData=null; }
     catch (err) { actionError = err.message; }
     finally { pending = false; render(); schedule(); }
   }
@@ -1601,7 +1722,7 @@
     finally { pending = false; render(); schedule(); }
   });
   window.addEventListener("sdrcc:tab-changed", event => {
-    if (event.detail?.tab === "intelligence") { refresh(); void refreshReplayAvailability(); }
+    if (event.detail?.tab === "intelligence") { lastOverviewRead=0; refresh(); void refreshReplayAvailability(); }
     else clearTimeout(timer);
   });
   render();

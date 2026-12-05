@@ -27,6 +27,14 @@ try {
     const ai = by("tab-intelligence"), answer = by("local-ai-answer");
     const source = by("local-ai-evidence"), settings = document.querySelector(".ai-settings");
     const chat = document.querySelector(".ai-chat");
+    const overview=by("local-ai-overview"),settingsView=by("local-ai-settings-view");
+    assert(!overview.hidden && by("local-ai-ask-view").hidden && settingsView.hidden,"Overview must be default");
+    assert(document.documentElement.scrollWidth <= innerWidth+2,"Overview horizontal overflow");
+    const mainNav=[...ai.querySelectorAll(".ai-subnav [data-ai-view]")];
+    assert(mainNav.map(b=>b.dataset.aiView).join(",")==="overview,ask,intelligence_feed,station_memory,settings","Five primary views required");
+    assert(by("local-ai-overview-hero").getBoundingClientRect().height>0,"Overview summary missing");
+    assert(!ai.querySelector(".ai-more-analyses").open,"Extra analyses must be collapsed");
+    overview.hidden=true;by("local-ai-ask-view").hidden=false;
     for (const b of ai.querySelectorAll("button,textarea,select")) b.disabled = false;
     by("local-ai-status").textContent = "Model and engine installed. · 15.4 GiB RAM · 9.1 GiB available · x86_64";
     by("local-ai-badge").textContent = "ENABLED";
@@ -43,12 +51,8 @@ try {
     assert(rect(answer).top < innerHeight * .78, "Answer begins below usable viewport: " + rect(answer).top + " / " + innerHeight);
     assert(rect(answer).top < rect(source).top, "Source data precedes answer");
     assert(answer.scrollHeight <= answer.clientHeight + 2, "Typical answer needs internal scrolling");
-    if (innerWidth > 850) {
-        assert(rect(settings).left > rect(chat).left, "Desktop settings not beside chat");
-        assert(rect(answer).bottom <= innerHeight, "Typical desktop answer below fold: " + rect(answer).bottom + " / " + innerHeight);
-    } else {
-        assert(rect(settings).top >= rect(chat).bottom, "Narrow layout settings must follow chat");
-    }
+    assert(settingsView.hidden && rect(settings).height===0,"Model settings must not occupy Ask AI");
+    if(innerWidth>850) assert(rect(answer).bottom<=innerHeight,"Typical desktop answer below fold");
     assert(document.documentElement.scrollWidth <= innerWidth + 2, "Horizontal overflow");
     const maritimeField=by("local-ai-chat-maritime-field");
     assert(maritimeField.hidden, "AIS chat radius must start hidden");
@@ -61,10 +65,8 @@ try {
     assert(source.open, "Evidence cannot be expanded");
     const observer = by("local-ai-inspect-view");
     assert(observer.hidden && getComputedStyle(observer).display === "none", "Observer must not enlarge Ask AI");
-    const navButtons=[...ai.querySelectorAll("[data-ai-view]")];
-    assert(navButtons.length === 12, "Missing Intelligence subviews");
-    const navOrder=navButtons.map(b=>b.dataset.aiView);
-    assert(navOrder.join(",") === "ask,intelligence_feed,station_health,anomaly_detection,station_memory,daily_briefing,maritime,aviation,reception_performance,rf_optimization,mission_analyst,mission_advisor", "Intelligence navigation order");
+    const navButtons=mainNav;
+    assert([...by("local-ai-detail-select").options].length===11,"Existing analysis views must remain reachable");
     assert(parseFloat(getComputedStyle(navButtons[0]).borderTopWidth) >= 2, "Intelligence tab border too thin");
     const activeFill=getComputedStyle(navButtons[0]).backgroundImage;
     navButtons[0].setAttribute("aria-pressed","false");
@@ -72,6 +74,9 @@ try {
     navButtons[0].setAttribute("aria-pressed","true");
     by("local-ai-ask-view").hidden = true;
     observer.hidden = false;
+    const assessment=by("local-ai-assessment-panel");
+    assert(!assessment.open,"Empty AI assessment must be collapsed");
+    assessment.open=true;
     assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Observer answer starts too low");
     assert(document.documentElement.scrollWidth <= innerWidth + 2, "Observer horizontal overflow");
     assert(by("local-ai-feed-category-field").hidden, "Feed filter must start hidden");
@@ -89,15 +94,17 @@ try {
     assert(!by("local-ai-memory-form").open, "Note editor must be collapsed");
     assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Memory answer starts too low");
     assert(document.documentElement.scrollWidth <= innerWidth + 2, "Memory horizontal overflow");
-    assert(by("local-ai-anomaly-settings").hidden, "Monitor settings leak into other views");
+    assert(settingsView.hidden && rect(by("local-ai-anomaly-settings")).height===0,"Monitor settings leak into other views");
     assert(ai.querySelector('[data-ai-view="anomaly_detection"]'), "Missing anomaly view");
     by("local-ai-memory-tools").hidden = true;
-    by("local-ai-anomaly-settings").hidden = false;
+    observer.hidden=true;settingsView.hidden=false;
+    assert(rect(by("local-ai-anomaly-settings")).height>0 && rect(by("local-ai-voice-settings")).height>0,"Monitoring and voice settings unreachable");
+    assert(document.documentElement.scrollWidth <= innerWidth + 2, "Settings horizontal overflow");
+    settingsView.hidden=true;observer.hidden=false;
     assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Anomaly assessment starts too low");
-    assert(document.documentElement.scrollWidth <= innerWidth + 2, "Anomaly horizontal overflow");
     assert(by("local-ai-briefing-date-field").hidden, "Briefing selector leaks into other views");
     assert(ai.querySelector('[data-ai-view="daily_briefing"]'), "Missing briefing view");
-    by("local-ai-anomaly-settings").hidden = true;
+    assert(settingsView.hidden,"Settings must remain hidden in analyses");
     by("local-ai-briefing-date-field").hidden = false;
     assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Briefing assessment starts too low");
     assert(document.documentElement.scrollWidth <= innerWidth + 2, "Briefing horizontal overflow");
@@ -128,3 +135,77 @@ with tempfile.TemporaryDirectory() as temp:
         result = re.search(r'<body[^>]*>', run.stdout)
         assert run.returncode == 0 and result and 'data-result="PASS"' in result.group(0), (width, height, result.group(0) if result else run.stderr[-1500:])
         print(f"PASS: {width}x{height} Intelligence layout")
+
+
+# Run the real navigation/controller with only local, deterministic mock API
+# responses. This exercises the event handlers rather than only CSS geometry.
+CONTROLLER_MOCK = """
+const by=id=>document.getElementById(id);
+window.addEventListener("error",event=>{document.body.dataset.controllerError=event.message;});
+const assert=(ok,message)=>{if(!ok)throw Error(message);};
+const enabledStatus={enabled:true,installed:true,busy:false,installing:false,has_assets:true,
+    max_threads:4,ram_gib:15,available_gib:9,architecture:"x86_64",runtime_state:"standby",
+    settings:{threads:2,max_tokens:384,address_space_gib:7},voice:{ready:[]}};
+const current={kind:"anomaly_detection",status:"monitoring",observed_utc:new Date().toISOString(),
+    enabled:true,mqtt:false,auto_analysis:true,auto_recovery:false,auto_ais_recovery:true,
+    active:[],history:[],checks:{
+      ram:{title:"Available RAM",state:"ok",presentation:"normal",detail:"9 GiB",consecutive:3},
+      ais_loop:{title:"AIS possible circular movement",state:"unknown",presentation:"collecting",detail:"Waiting for sufficient distinct fresh reports",consecutive:0},
+      ais_density:{title:"AIS received traffic density",state:"unknown",presentation:"unavailable",detail:"Missing valid data",consecutive:0}
+    }};
+const requests=[];
+window.fetch=async (url,options={})=>{
+    const route=String(url).split("/api/local-ai/")[1],body=options.body?JSON.parse(options.body):null;
+    requests.push([route,body]);
+    let response;
+    if(route==="status")response=enabledStatus;
+    else if(route==="anomaly-status")response={enabled:true,active_count:0,status:"monitoring"};
+    else if(route==="inspect"&&body.kind==="anomaly_detection")response={evidence:current};
+    else if(route==="anomaly-settings"){Object.assign(current,body);response={evidence:current};}
+    else throw Error("Unexpected API: "+route);
+    return {ok:true,json:async()=>response};
+};
+"""
+CONTROLLER_TEST = """
+(async()=>{
+  const wait=()=>new Promise(resolve=>setTimeout(resolve,30));
+  const until=async (predicate,label)=>{for(let i=0;i<30;i++){if(predicate())return;await wait();}throw Error(label);};
+  const go=name=>document.querySelector('.ai-subnav [data-ai-view="'+name+'"]').click();
+  try{
+    await until(()=>by("local-ai-overview-state").textContent==="Review observations","Overview not loaded");
+    assert(by("local-ai-overview-summary").textContent.includes("1 data unavailable"),"Unavailable check not visible");
+    assert(requests.filter(([route,body])=>route==="inspect"&&body.question).length===0,"Overview invoked inference");
+    assert(by("local-ai-settings-view").hidden,"Settings initially visible");
+    go("settings");
+    await until(()=>!by("local-ai-anomaly-save").disabled,"Saved monitoring settings not ready");
+    assert(by("local-ai-anomaly-enabled").checked&&by("local-ai-anomaly-auto").checked,"Monitor preferences not loaded");
+    assert(!by("local-ai-anomaly-mqtt").checked,"Unexpected MQTT state");
+    by("local-ai-anomaly-mqtt").click();
+    by("local-ai-anomaly-save").click();
+    await until(()=>by("local-ai-monitor-settings-status").textContent==="Monitoring settings saved.","Save did not complete");
+    assert(requests.some(([route,body])=>route==="anomaly-settings"&&body.mqtt===true&&body.auto_analysis===true),"Settings request lost preferences");
+    await until(()=>!document.querySelector('.ai-subnav [data-ai-view="ask"]').disabled,"Navigation locked");
+    go("ask");
+    assert(!by("local-ai-ask-view").hidden&&by("local-ai-settings-view").hidden,"Ask navigation failed");
+    go("overview");
+    document.querySelector('#local-ai-overview [data-ai-view="anomaly_detection"]').click();
+    await until(()=>by("local-ai-inspect-data").textContent.includes("Checks requiring context"),"Anomaly details not loaded");
+    assert(!by("local-ai-inspect-view").hidden&&by("local-ai-overview").hidden,"Details navigation failed");
+    assert(by("local-ai-detail-select").value==="anomaly_detection","Detail selector out of sync");
+    assert(document.querySelector('.ai-subnav [data-ai-view="intelligence_feed"]').getAttribute("aria-pressed")==="true","Activity grouping not selected");
+    assert(by("local-ai-inspect-data").textContent.includes("Collecting data")&&by("local-ai-inspect-data").textContent.includes("Data unavailable"),"Context labels missing");
+    assert(!by("local-ai-inspect-data").querySelector(".ai-technical-details").open,"Technical detail not collapsed");
+    assert(!by("local-ai-assessment-panel").open,"Assessment not collapsed");
+    assert(!document.body.dataset.controllerError,document.body.dataset.controllerError);
+    document.body.dataset.controllerResult="PASS";
+  }catch(error){document.body.dataset.controllerResult="FAIL";document.body.dataset.controllerError=error.message;}
+})();
+"""
+with tempfile.TemporaryDirectory() as temp:
+    fixture=Path(temp)/"intelligence-controller.html"
+    script=(ROOT/"dashboard/static/js/local_ai.js").read_text()
+    fixture.write_text('<!doctype html><html><head><meta charset="UTF-8"></head><body><main><section class="tab-page active" id="tab-intelligence">'+SECTION+'</main><script>'+CONTROLLER_MOCK+'</script><script>'+script+'</script><script>'+CONTROLLER_TEST+'</script></body></html>',encoding="utf-8")
+    run=subprocess.run([CHROME,"--headless","--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--no-first-run","--virtual-time-budget=3000","--dump-dom",fixture.as_uri()],capture_output=True,text=True,timeout=30)
+    result=re.search(r'<body[^>]*>',run.stdout)
+    assert run.returncode==0 and result and 'data-controller-result="PASS"' in result.group(0),result.group(0) if result else run.stderr[-1500:]
+    print("PASS: Intelligence real navigation, overview and monitoring settings controller")

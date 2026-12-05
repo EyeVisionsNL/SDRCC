@@ -281,10 +281,15 @@ def validate() -> None:
         for path, embedded in (("/", False), ("/?mobile_intelligence=1", True)):
             with app.test_request_context(path):
                 rendered = render_template_string(template, features={}, asset_version="test")
+            nav = rendered.split('<nav class="ai-subnav"', 1)[1].split('</nav>', 1)[0]
+            primary = re.findall(r'data-ai-view="([^"]+)"', nav)
+            detail = rendered.split('id="local-ai-detail-select">',1)[1].split('</select>',1)[0]
+            analyses = re.findall(r'<option\b[^>]*value="([^"]+)"',detail)
             require(rendered.count('id="tab-intelligence"') == 1 and
-                    rendered.count('data-ai-view=') == 12 and
-                    rendered.count('data-ai-view="intelligence_feed"') == 1,
-                    "Both layouts must expose every Intelligence view exactly once")
+                    primary == ["overview","ask","intelligence_feed","station_memory","settings"] and
+                    len(analyses)==11 and len(set(analyses))==11 and
+                    all(rendered.count('id="'+key+'"')==1 for key in ("local-ai-overview","local-ai-settings-view","local-ai-inspect-view","local-ai-ask-view")),
+                    "Both layouts must expose five primary views and all eleven detail analyses")
             require(('class="mobile-intelligence-embed"' in rendered) == embedded,
                     "Mobile layout flag not respected")
             require(('/static/dashboard.js' in rendered) != embedded,

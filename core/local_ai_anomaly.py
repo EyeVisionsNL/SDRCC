@@ -57,6 +57,53 @@ def result(state, detail, **metrics):
     return {"state":state,"detail":detail,**metrics}
 
 
+def check_presentation(rule, row, checks, monitor_status="monitoring"):
+    """Explain a check without changing its state, confirmation or alert rules.
+
+    Conservative fallback for missing diagnostics. Never turn unknown into ok.
+    """
+    if monitor_status == "unavailable":
+        return "unavailable"
+    if monitor_status != "monitoring":
+        return "standby"
+    state=row.get("state","unknown")
+    if state in ("ok","bad","hold"):
+        return {"ok":"normal","bad":"threshold","hold":"watch"}[state]
+    detail=str(row.get("detail","")).lower()
+    service=rule.split("_",1)[0] if rule.startswith(("ais_","adsb_")) else None
+    if service:
+        service_row=checks.get(service+"_service",{})
+        service_detail=str(service_row.get("detail","")).lower()
+        if service_row.get("state")=="unknown" and service_detail.startswith("service: inactive;"):
+            return "standby"
+        if rule!=service+"_service" and service_row.get("state") not in (None,"ok"):
+            return "unavailable"
+    if rule in ("ais_rate","adsb_rate","ais_density","adsb_density"):
+        if detail.startswith("baseline below"):
+            return "insufficient"
+        count,active,valid=(row.get(k) for k in ("window_samples","active_samples","valid_samples"))
+        if row.get("current") is None and all(type(v) is int for v in (count,active,valid)):
+            if count<10 or (10<=count<=20 and active!=count):
+                return "collecting"
+            return "unavailable"
+        if row.get("current") is not None and row.get("baseline_mode")=="insufficient":
+            return "learning"
+    if detail=="not observed" or detail.startswith((
+        "waiting for a second native ais input counter",
+        "waiting for distinct native ais counters",
+        "ais input counters reset; waiting for a new baseline",
+        "waiting for distinct fresh speed reports",
+        "waiting for sufficient distinct fresh reports",
+        "waiting for a distinct fresh readsb statistics interval",
+        "waiting for a distinct fresh aircraft snapshot",
+        "insufficient comparable reports",
+        "no eligible fresh commercial ais speed observations",
+        "no eligible fresh commercial ais navigation reports",
+    )):
+        return "collecting"
+    return "unavailable"
+
+
 def confirmation_count(key):
     # Navigation checks already require distinct same-vessel reports.
     return 1 if key in ("ais_motion","ais_course","ais_loop","ais_consistency") else RATE_CONFIRM if key in ("ais_rate","adsb_rate","ais_density","adsb_density") else CONFIRM
@@ -98,7 +145,8 @@ def model_evidence(data):
     groups = {key: [] for key in ("ok", "unknown", "hold", "bad")}
     for rule, row in checks.items():
         state = row.get("state", "unknown")
-        item = {"check": row.get("title", RULES.get(rule, rule)), "observation": row.get("detail")}
+        item = {"check": row.get("title", RULES.get(rule, rule)), "observation": row.get("detail"),
+                "presentation": check_presentation(rule,row,checks,data.get("status","unavailable"))}
         if state == "bad":
             item["consecutive"] = row.get("consecutive")
             item["confirm_required"] = row.get("confirm_required")
@@ -175,8 +223,8 @@ def latest_rate(db, service, now):
                 reason="Latest active reception sample")
 
 
-def density_window(db, end, service="ais"):
-    """Mean simultaneous received targets, active minute samples only."""
+def density_window_stats(db, end, service="ais"):
+    """Mean and coverage of simultaneous received targets, active minutes only."""
     fields={"ais":("ais_on","ais_fresh"),"adsb":("adsb_on","adsb_targets")}
     if service not in fields:
         raise ValueError("Unknown traffic density service")
@@ -186,7 +234,12 @@ def density_window(db, end, service="ais"):
         f"COUNT(CASE WHEN {on}=1 AND typeof({col}) IN ('integer','real') AND {col} BETWEEN 0 AND 1000000 THEN 1 END), "
         f"AVG(CASE WHEN {on}=1 AND typeof({col}) IN ('integer','real') AND {col} BETWEEN 0 AND 1000000 THEN {col} END) "
         "FROM samples WHERE ts>? AND ts<=?", (end-900,end)).fetchone()
-    return avg if 10<=count<=20 and active==count and valid>=10 and valid>=count*.8 else None
+    return {"count":count,"active":active or 0,"valid":valid,
+            "mean":avg if 10<=count<=20 and active==count and valid>=10 and valid>=count*.8 else None}
+
+
+def density_window(db, end, service="ais"):
+    return density_window_stats(db,end,service)["mean"]
 
 
 PATTERN_MIN_DAYS=3
@@ -282,11 +335,16 @@ def pattern_label(meta):
 
 
 def density_check(db, now, service="ais", *, windows=None):
-    current=density_window(db,now,service)
+    window=density_window_stats(db,now,service)
+    current=window["mean"]
     baseline,meta=pattern_baseline(now,lambda end:density_window(db,end,service),windows)
+    meta.update(window_samples=window["count"],active_samples=window["active"],valid_samples=window["valid"])
     label="AIS" if service=="ais" else "ADS-B"
     if current is None or baseline is None:
-        return result("unknown",f"Comparable active {label} target windows: {pattern_label(meta)}; current {'available' if current is not None else 'unavailable'}",current=current,baseline=baseline,**meta)
+        detail=f"Comparable active {label} target windows: {pattern_label(meta)}; current {'available' if current is not None else 'unavailable'}"
+        if current is None:
+            detail+=f"; current 15-min window: {window['count']} samples, {window['active']} active, {window['valid']} valid (need 10-20 samples, continuously active, >=10 and >=80% valid)"
+        return result("unknown",detail,current=current,baseline=baseline,**meta)
     if baseline<10:
         return result("unknown",f"Baseline below 10 simultaneous {label} targets; {pattern_label(meta)}",current=current,baseline=baseline,**meta)
     ratio=current/baseline
@@ -1223,7 +1281,14 @@ class Monitor:
             except (OSError,ValueError) as exc:
                 return {"kind":"anomaly_detection","status":"unavailable","reason":str(exc)[:160],
                         "enabled":False,"mqtt":False,"active":[],"history":[],"checks":{}}
-            return {"kind":"anomaly_detection","status":"monitoring" if self.running and state["enabled"] else "paused",
+            monitor_status="monitoring" if self.running and state["enabled"] else "paused"
+            checks={key:dict(self.checks.get(key,result("unknown","Not observed")),title=title,
+                             consecutive=self.streak.get(key,("",0))[1],
+                             confirm_required=confirmation_count(key),clear_required=CLEAR,
+                             severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()}
+            for key,row in checks.items():
+                row["presentation"]=check_presentation(key,row,checks,monitor_status)
+            return {"kind":"anomaly_detection","status":monitor_status,
                     "enabled":state["enabled"],"mqtt":state["mqtt"],"observed_utc":self.last,
                     "auto_analysis":state.get("auto_analysis",False),
                     "auto_recovery":state.get("auto_recovery",False),
@@ -1235,10 +1300,7 @@ class Monitor:
                         status="running" if job["id"]==self.incident_running and job["status"]=="interrupted" else job["status"])
                         for job in state.get("incident_jobs",[])],
                     "active":list(state["active"].values()),"history":state["history"][:history_limit],
-                    "checks":{key:dict(self.checks.get(key,result("unknown","Not observed")),title=title,
-                                       consecutive=self.streak.get(key,("",0))[1],
-                                       confirm_required=confirmation_count(key),clear_required=CLEAR,
-                                       severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()},
+                    "checks":checks,
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
                     "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. At <=6 kn, corroborated recent nearby stationary reports or opposing stable reported heading plus aligned ground displacement are informational, not proof of normal harbour manoeuvres. Unexplained changes still warn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. AIS raw input checks require distinct native byte and message counters from the same runtime; three unchanged intervals after previous input confirm an observation, missing diagnostics never trigger restart. Optional confirmed AIS and ADS-B flow restarts use existing Receiver Manager authority, one attempt per episode and independent 15-minute cooldowns; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair; optional guarded decoder restarts only."}

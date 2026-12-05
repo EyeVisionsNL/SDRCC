@@ -1707,11 +1707,7 @@
                     <span class="ai-subtitle">Qwen3-4B · Local CPU · No cloud</span>
                 </div>
                 <span class="ai-badge" id="local-ai-badge">OPTIONAL</span>
-                <div class="ai-actions">
-                    <button type="button" class="control-button" data-local-ai-control id="local-ai-install" hidden disabled>Install AI (~2.5 GB)</button>
-                    <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-toggle" disabled>Enable Local AI</button>
-                    <button type="button" class="control-button ai-danger" data-local-ai-control id="local-ai-remove" disabled>Remove Local AI</button>
-                </div>
+
             </div>
             <p id="local-ai-status" role="status" aria-live="polite">Open to check status.</p>
             <div id="local-ai-transfer" hidden>
@@ -1722,20 +1718,43 @@
             <p id="local-ai-install-error" role="status" aria-live="polite"></p>
         </section>
         <nav class="ai-subnav" aria-label="Intelligence views">
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="ask" aria-pressed="true">Ask AI</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="intelligence_feed" aria-pressed="false">Intelligence Feed</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="station_health" aria-pressed="false">Station Health</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="anomaly_detection" aria-pressed="false">Anomaly Detection</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="overview" aria-pressed="true">Overview</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="ask" aria-pressed="false">Ask AI</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="intelligence_feed" aria-pressed="false">Activity</button>
             <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="station_memory" aria-pressed="false">Station Memory</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="daily_briefing" aria-pressed="false">Daily Briefing</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="maritime" data-ai-requires="ais" aria-pressed="false">Maritime Intelligence</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="aviation" aria-pressed="false" data-ai-requires-adsb>Aviation Intelligence</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="reception_performance" data-ai-requires="rf_reception" aria-pressed="false">Reception Performance</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="rf_optimization" data-ai-requires="rf_reception" aria-pressed="false">RF Optimization</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="mission_analyst" data-ai-requires="satellite" aria-pressed="false">Mission Analyst</button>
-            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="mission_advisor" data-ai-requires="satellite" aria-pressed="false">Mission Advisor</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="settings" aria-pressed="false">Settings</button>
         </nav>
-        <div class="ai-workspace" id="local-ai-ask-view">
+        <section class="ai-card ai-overview" id="local-ai-overview" aria-labelledby="local-ai-overview-title">
+            <div class="ai-heading"><h3 id="local-ai-overview-title">Intelligence overview</h3><span class="ai-subtitle" id="local-ai-overview-time">Waiting for observations</span></div>
+            <div class="ai-overview-hero" id="local-ai-overview-hero" data-state="unavailable">
+                <strong id="local-ai-overview-state">Checking station</strong>
+                <span id="local-ai-overview-summary" role="status">Reading the latest scheduled observations.</span>
+                <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="anomaly_detection">View checks &amp; alerts</button>
+            </div>
+            <div class="ai-overview-columns">
+                <section class="ai-overview-group" aria-label="Station intelligence">
+                    <h4>Station intelligence</h4>
+                    <button type="button" class="ai-overview-row" data-local-ai-control data-ai-view="station_health"><span>Station Health</span><strong data-ai-overview-status="station">Checking</strong><span aria-hidden="true">›</span></button>
+                    <button type="button" class="ai-overview-row" data-local-ai-control data-ai-view="maritime" data-ai-requires="ais"><span>Maritime Intelligence</span><strong data-ai-overview-status="maritime">Checking</strong><span aria-hidden="true">›</span></button>
+                    <button type="button" class="ai-overview-row" data-local-ai-control data-ai-view="aviation" data-ai-requires-adsb><span>Aviation Intelligence</span><strong data-ai-overview-status="aviation">Checking</strong><span aria-hidden="true">›</span></button>
+                    <button type="button" class="ai-overview-row" data-local-ai-control data-ai-view="reception_performance" data-ai-requires="rf_reception"><span>Reception Performance</span><strong data-ai-overview-status="reception">Checking</strong><span aria-hidden="true">›</span></button>
+                    <button type="button" class="ai-overview-row" data-local-ai-control data-ai-view="mission_analyst" data-ai-requires="satellite"><span>Mission Intelligence</span><strong>View analysis</strong><span aria-hidden="true">›</span></button>
+                </section>
+                <section class="ai-overview-group" aria-label="Recent activity">
+                    <div class="ai-overview-group-head"><h4>Recent activity</h4><button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="intelligence_feed">All activity</button></div>
+                    <div id="local-ai-overview-activity" class="ai-overview-activity">Waiting for retained observations.</div>
+                    <p class="ai-subtitle" id="local-ai-overview-voice">Voice alerts · off in this tab</p>
+                </section>
+            </div>
+            <details class="ai-more-analyses"><summary>More analyses</summary>
+                <div class="ai-overview-links">
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="daily_briefing">Daily Briefing</button>
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="rf_optimization" data-ai-requires="rf_reception">RF Optimization</button>
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="mission_advisor" data-ai-requires="satellite">Mission Advisor</button>
+                </div>
+            </details>
+        </section>
+        <div class="ai-workspace" id="local-ai-ask-view" hidden>
             <section class="ai-card ai-chat" aria-labelledby="local-ai-chat-title">
                 <div class="ai-heading">
                     <h3 id="local-ai-chat-title">Ask SDRCC</h3>
@@ -1809,6 +1828,17 @@
                     <div id="local-ai-evidence-text" aria-live="polite"></div>
                 </details>
             </section>
+
+        </div>
+        <div class="ai-settings-page" id="local-ai-settings-view" hidden>
+            <section class="ai-card"><div class="ai-heading"><h3>Local AI management</h3></div>
+                <div class="ai-actions">
+                    <button type="button" class="control-button" data-local-ai-control id="local-ai-install" hidden disabled>Install AI (~2.5 GB)</button>
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-toggle" disabled>Enable Local AI</button>
+                    <button type="button" class="control-button ai-danger" data-local-ai-control id="local-ai-remove" disabled>Remove Local AI</button>
+                </div>
+                <p class="ai-note">The local model is optional. Reception always has priority.</p>
+            </section>
             <section class="ai-card ai-settings" aria-labelledby="local-ai-settings-title">
                 <div class="ai-heading">
                     <h3 id="local-ai-settings-title">AI Settings</h3>
@@ -1845,11 +1875,49 @@
                 </div>
                 <p class="ai-note">Optional AI · Thinking off · Reception always has priority. No live data or receiver controls.</p>
             </section>
+            <section class="ai-card"><div class="ai-heading"><h3>Monitoring &amp; recovery</h3></div>
+            <div class="ai-anomaly-settings" id="local-ai-anomaly-settings">
+                <label><input type="checkbox" id="local-ai-anomaly-enabled"> Monitor every minute</label>
+                <label><input type="checkbox" id="local-ai-anomaly-mqtt" title="MQTT technical / maritime alerts"> MQTT alerts</label>
+                <label><input type="checkbox" id="local-ai-anomaly-auto" title="Automatic AI incident analysis"> Auto AI analysis</label>
+                <label data-ai-requires-adsb><input type="checkbox" id="local-ai-anomaly-recovery" title="Automatic ADS-B sample-flow restart"> Auto ADS-B restart</label>
+                <label data-ai-requires="ais"><input type="checkbox" id="local-ai-anomaly-ais-recovery" title="Automatic AIS restart only when native raw-input flow is confirmed stalled"> Auto AIS restart</label>
+                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-anomaly-save">Save</button>
+                <span class="ai-subtitle" title="MQTT uses the existing Emergency Monitor broker on a separate topic. Auto AI: new alerts only, max one per 15 min. Receiver ownership and update guards apply to automatic restarts.">Auto restart: confirmed raw input stall only, once per incident, 15 min cooldown per decoder.</span>
+            </div>
+
+                <p class="ai-subtitle" id="local-ai-monitor-settings-status" role="status">Reading saved monitoring preferences.</p>
+            </section>
+            <section class="ai-card"><div class="ai-heading"><h3>Voice alerts</h3></div>
+            <div class="ai-anomaly-settings" id="local-ai-voice-settings">
+                <span>Voice Alerts</span>
+                <label>Speech engine <select id="local-ai-voice-engine"><option value="basic">Basic TTS</option><option value="piper">Piper Neural TTS</option></select></label>
+                <label>Language <select id="local-ai-voice-language"><option value="en">English</option><option value="nl">Nederlands</option></select></label>
+                <label id="local-ai-voice-choice-field" hidden>Voice <select id="local-ai-voice-choice"></select></label>
+                <label>Volume <input type="range" id="local-ai-voice-volume" min="0" max="100" step="5" value="80"><span id="local-ai-voice-volume-value">80%</span></label>
+                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-prepare" hidden>Prepare voice</button>
+                <span class="ai-subtitle" id="local-ai-voice-prepare-status" role="status"></span>
+                <a class="ai-subtitle" id="local-ai-voice-credit" href="https://github.com/OHF-Voice/piper1-gpl" target="_blank" rel="noopener noreferrer" hidden>Piper · voice model credit</a>
+                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-toggle">Enable voice alerts</button>
+                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-test">Test voice</button>
+                <span class="ai-subtitle" id="local-ai-voice-status" role="status">Off · this browser tab only. Local speech for confirmed technical alerts and automatic recovery events.</span>
+            </div>
+
+            </section>
         </div>
         <section class="ai-card ai-observer" id="local-ai-inspect-view" hidden aria-labelledby="local-ai-inspect-title">
             <div class="ai-heading">
                 <h3 id="local-ai-inspect-title">Station Health</h3>
                 <div class="ai-observer-actions">
+                    <label class="ai-field" id="local-ai-detail-field"><span>Analysis</span><select id="local-ai-detail-select">
+                        <option value="intelligence_feed">Activity</option><option value="anomaly_detection">Anomaly Detection</option>
+                        <option value="station_health">Station Health</option><option value="maritime" data-ai-requires="ais">Maritime Intelligence</option>
+                        <option value="aviation" data-ai-requires-adsb>Aviation Intelligence</option>
+                        <option value="reception_performance" data-ai-requires="rf_reception">Reception Performance</option>
+                        <option value="rf_optimization" data-ai-requires="rf_reception">RF Optimization</option>
+                        <option value="mission_analyst" data-ai-requires="satellite">Mission Analyst</option><option value="mission_advisor" data-ai-requires="satellite">Mission Advisor</option>
+                        <option value="daily_briefing">Daily Briefing</option><option value="station_memory">Station Memory</option>
+                    </select></label>
                     <label class="ai-field" id="local-ai-feed-category-field" hidden><span>Category</span>
                         <select id="local-ai-feed-category"><option value="all" selected>All incidents</option><option value="open">Open alerts</option><option value="maritime" data-ai-requires="ais">Maritime</option><option value="aviation" data-ai-requires-adsb>Aviation</option><option value="station">Station Health</option><option value="recovery">Receiver Recovery</option></select>
                     </label>
@@ -1868,28 +1936,6 @@
                     <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-inspect-refresh">Refresh</button>
                     <button type="button" class="control-button ai-primary" data-local-ai-control id="local-ai-inspect-analyze">Analyze with AI</button>
                 </div>
-            </div>
-            <div class="ai-anomaly-settings" id="local-ai-anomaly-settings" hidden>
-                <label><input type="checkbox" id="local-ai-anomaly-enabled"> Monitor every minute</label>
-                <label><input type="checkbox" id="local-ai-anomaly-mqtt" title="MQTT technical / maritime alerts"> MQTT alerts</label>
-                <label><input type="checkbox" id="local-ai-anomaly-auto" title="Automatic AI incident analysis"> Auto AI analysis</label>
-                <label data-ai-requires-adsb><input type="checkbox" id="local-ai-anomaly-recovery" title="Automatic ADS-B sample-flow restart"> Auto ADS-B restart</label>
-                <label data-ai-requires="ais"><input type="checkbox" id="local-ai-anomaly-ais-recovery" title="Automatic AIS restart only when native raw-input flow is confirmed stalled"> Auto AIS restart</label>
-                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-anomaly-save">Save</button>
-                <span class="ai-subtitle" title="MQTT uses the existing Emergency Monitor broker on a separate topic. Auto AI: new alerts only, max one per 15 min. Receiver ownership and update guards apply to automatic restarts.">Auto restart: confirmed raw input stall only, once per incident, 15 min cooldown per decoder.</span>
-            </div>
-            <div class="ai-anomaly-settings" id="local-ai-voice-settings" hidden>
-                <span>Voice Alerts</span>
-                <label>Speech engine <select id="local-ai-voice-engine"><option value="basic">Basic TTS</option><option value="piper">Piper Neural TTS</option></select></label>
-                <label>Language <select id="local-ai-voice-language"><option value="en">English</option><option value="nl">Nederlands</option></select></label>
-                <label id="local-ai-voice-choice-field" hidden>Voice <select id="local-ai-voice-choice"></select></label>
-                <label>Volume <input type="range" id="local-ai-voice-volume" min="0" max="100" step="5" value="80"><span id="local-ai-voice-volume-value">80%</span></label>
-                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-prepare" hidden>Prepare voice</button>
-                <span class="ai-subtitle" id="local-ai-voice-prepare-status" role="status"></span>
-                <a class="ai-subtitle" id="local-ai-voice-credit" href="https://github.com/OHF-Voice/piper1-gpl" target="_blank" rel="noopener noreferrer" hidden>Piper · voice model credit</a>
-                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-toggle">Enable voice alerts</button>
-                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-test">Test voice</button>
-                <span class="ai-subtitle" id="local-ai-voice-status" role="status">Off · this browser tab only. Local speech for confirmed technical alerts and automatic recovery events.</span>
             </div>
             <p class="ai-subtitle" id="local-ai-inspect-status" role="status" aria-live="polite">Read-only observations.</p>
             <div class="ai-observer-grid" id="local-ai-inspect-metrics"></div>
@@ -1956,15 +2002,15 @@
                     </div>
                     <div class="ai-observer-data" id="local-ai-inspect-data" tabindex="0"></div>
                 </div>
-                <div class="ai-answer-panel">
-                    <div class="ai-answer-heading"><h4>AI Assessment</h4></div>
+                <details class="ai-answer-panel ai-assessment-panel" id="local-ai-assessment-panel">
+                    <summary>AI Assessment · optional</summary>
                     <label class="ai-field" for="local-ai-inspect-question"><span>Optional question (your own language)</span>
                         <textarea rows="2" maxlength="1000" id="local-ai-inspect-question" placeholder="Ask about these observations..."></textarea>
                     </label>
                     <div class="ai-observer-data" id="local-ai-inspect-answer" role="status" aria-live="polite" tabindex="0"></div>
-                </div>
+                </details>
             </div>
-            <p class="ai-note">AI is advisory only · Station Memory stores operator notes and enabled anomaly transitions · No receiver control or automatic repairs.</p>
+            <p class="ai-note">AI assessments are advisory. Automatic receiver recovery uses separate confirmed technical rules and the existing receiver manager.</p>
         </section>
     </div>
 </section>
