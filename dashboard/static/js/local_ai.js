@@ -616,13 +616,13 @@
       inspectStatus.textContent=err.message;
     } finally {epoch++;pending=false;render();schedule();}
   }
-  // Use only retained opening evidence; transition/reset timestamps are not
-  // replay timestamps. The one-hour window is an estimate; the native viewer
-  // validates its actual timeline and target track before starting.
+  // Use only retained opening evidence. Availability is based on the
+  // native viewer's current timeline, not a reset/transition timestamp.
+  // The one-hour policy is an upper bound, not a guarantee of retention.
   function manoeuvreReplay(vessel, now=Date.now(), pageURL=location.href, port=8119) {
     if(!/^\d{9}$/.test(String(vessel?.mmsi||"")))return null;
     const first=Date.parse(vessel.first_report_utc), confirmed=Date.parse(vessel.confirm_report_utc);
-    if(!Number.isFinite(first)||!Number.isFinite(confirmed)||first>confirmed||confirmed>now+30000)return null;
+    if(!Number.isFinite(first)||!Number.isFinite(confirmed)||first>confirmed)return null;
     const base=new URL(pageURL);
     if(!["http:","https:"].includes(base.protocol))return null;
     const url=new URL("/",base);const selectedPort=Number(port);
@@ -636,16 +636,64 @@
       url.searchParams.set("lat",String((cell[0]+.5)/200));
       url.searchParams.set("lon",String((cell[1]+.5)/200));
     }
-    return {url:url.href,expires:confirmed+3600000,expired:now>=confirmed+3600000};
+    return {url:url.href,confirmed:Math.floor(confirmed/1000)*1000,expires:Math.floor(confirmed/1000)*1000+3600000,expired:now>=Math.floor(confirmed/1000)*1000+3600000};
+  }
+  function replayAvailability(confirmed,port,observation,now=Date.now()){
+    if(!observation)return {state:"checking"};
+    if(!Number.isFinite(observation.received)||now-observation.received>35000||now<observation.received)return {state:"checking"};
+    const data=observation.data;
+    if(!data||data.port!==port||![data.now,data.oldest,data.newest].every(Number.isInteger)||
+       data.now<=0||data.oldest<0||data.oldest>data.newest||data.newest>data.now||
+       (data.oldest===0&&data.newest!==0))return {state:"api_unavailable"};
+    // Use the AIS server clock, advanced only by elapsed time since the
+    // last fresh response. A short timeline after restart is not a new
+    // one-hour window for previously recorded observations.
+    const stationNow=data.now*1000+(now-observation.received);
+    const remaining=confirmed+3600000-stationNow;
+    if(remaining<=0)return {state:"expired"};
+    if(data.oldest<=0||data.newest<=data.oldest||confirmed<data.oldest*1000||
+       confirmed>data.newest*1000+30000)return {state:"history_unavailable"};
+    return {state:"available",minutes:Math.max(1,Math.ceil(remaining/60000))};
+  }
+  let replayObservation=null,replayPoll=null;
+  function paintReplayButton(button,now=Date.now()){
+    const current=replayAvailability(Number(button.dataset.aisReplayConfirmed),
+        Number(button.dataset.aisReplayPort),replayObservation,now);
+    const labels={
+      checking:["Checking replay history…","Waiting for native AIS-Catcher timeline."],
+      api_unavailable:["Replay API unavailable","The configured AIS viewer could not supply a valid timeline. Will retry."],
+      expired:["Replay expired","Outside the SDRCC one-hour replay limit."],
+      history_unavailable:["History unavailable","This observation is outside currently retained AIS history. History can be shorter after restart."],
+      available:["Replay manoeuvre · ≤"+current.minutes+" min","Current timeline covers this observation. Remaining time is the one-hour upper bound; vessel history may be evicted sooner. Native viewer verifies the target track."]
+    };
+    const [label,title]=labels[current.state];
+    button.disabled=button.dataset.aisReplayChecking==="1"||current.state!=="available";
+    button.textContent=(button.dataset.aisReplayChecking==="1"?"Checking replay history…":label)+button.dataset.aisReplaySuffix;
+    button.title=title;
   }
   function updateReplayLinks(now=Date.now()){
-    for(const button of inspectData.querySelectorAll("[data-ais-replay-expires]")){
-      const expired=now>=Number(button.dataset.aisReplayExpires);
-      const left=Math.max(1,Math.ceil((Number(button.dataset.aisReplayExpires)-now)/60000));
-      button.disabled=expired;
-      button.textContent=(expired?"Replay expired":"Replay manoeuvre · ~"+left+" min left")+button.dataset.aisReplaySuffix;
-      button.title=expired?"Outside the standard one-hour replay window.":"Opens AIS-Catcher in a new tab; actual retained history is checked by the SDRCC map companion plugin.";
+    for(const button of inspectData.querySelectorAll("[data-ais-replay-confirmed]"))paintReplayButton(button,now);
+  }
+  async function refreshReplayAvailability(force=false){
+    if(!aisAvailable)return null;
+    if(replayPoll)return replayPoll;
+    if(!force){
+      if(document.hidden||!visible()||!inspectData.querySelector("[data-ais-replay-confirmed]"))return replayObservation;
+      if(replayObservation&&Date.now()-replayObservation.received>=0&&Date.now()-replayObservation.received<28000){
+        updateReplayLinks();return replayObservation;
+      }
     }
+    replayPoll=(async()=>{
+      try{
+        const data=await api("replay-status");
+        replayObservation={data,received:Date.now()};
+      }catch(_){
+        // Fail closed; do not keep a formerly successful estimate on error.
+        replayObservation={data:null,received:Date.now()};
+      }finally{replayPoll=null;updateReplayLinks();}
+      return replayObservation;
+    })();
+    return replayPoll;
   }
   function appendReplayActions(container,event){
     if(!aisAvailable||!["ais_course","ais_loop","ais_consistency"].includes(event.rule))return;
@@ -657,18 +705,34 @@
       const button=document.createElement("button");
       button.type="button";button.className="control-button ai-secondary";
       button.dataset.localAiControl="";
-      button.dataset.aisReplayExpires=String(plan.expires);
+      button.dataset.aisReplayConfirmed=String(plan.confirmed);
+      button.dataset.aisReplayPort=String(new URL(plan.url).port);
       button.dataset.aisReplaySuffix=vessels.length>1?" · "+(vessel.name||vessel.mmsi):"";
-      button.addEventListener("click",()=>{
-        const current=manoeuvreReplay(vessel,Date.now(),location.href,port);
-        if(!current||current.expired){updateReplayLinks();return;}
-        window.open(current.url,"_blank","noopener,noreferrer");
+      button.addEventListener("click",async()=>{
+        if(button.dataset.aisReplayChecking==="1")return;
+        // Reserve a blank tab during the actual user gesture (popup blockers),
+        // sever its opener, and navigate only after a fresh server check.
+        const tab=window.open("about:blank","_blank");
+        if(!tab){inspectStatus.textContent="Replay popup blocked. Allow popups for this dashboard and retry.";return;}
+        try{tab.opener=null;}catch(_){tab.close();return;}
+        button.dataset.aisReplayChecking="1";paintReplayButton(button);
+        try{
+          const observation=await refreshReplayAvailability(true);
+          const current=replayAvailability(plan.confirmed,Number(button.dataset.aisReplayPort),observation);
+          if(current.state!=="available"){
+            tab.close();
+            inspectStatus.textContent=current.state==="expired"?"Replay expired.":current.state==="history_unavailable"?"Replay history is no longer available.":"Replay availability could not be verified.";
+            return;
+          }
+          if(!tab.closed)tab.location.replace(plan.url);
+        }catch(_){
+          tab.close();inspectStatus.textContent="Replay could not be opened.";
+        }finally{
+          delete button.dataset.aisReplayChecking;paintReplayButton(button);updateReplayLinks();
+        }
       });
       container.append(button);
-      // The card is not attached to inspectData yet.
-      button.disabled=plan.expired;
-      button.textContent=(plan.expired?"Replay expired":"Replay manoeuvre · ~"+Math.max(1,Math.ceil((plan.expires-Date.now())/60000))+" min left")+button.dataset.aisReplaySuffix;
-      button.title="Estimated standard one-hour window; requires the enabled SDRCC AIS map companion plugin.";
+      paintReplayButton(button);
     }
   }
   function localVesselLines(event) {
@@ -1185,11 +1249,11 @@
     if (!data) return;
     const lines = [];
     inspectStatus.textContent = "Observed " + (["station_health","anomaly_detection"].includes(data.kind) ? localHealthTime(data.observed_utc) + " (local)" : data.observed_utc) + " · " + (data.status || "Read-only snapshot");
-    if (data.kind === "intelligence_feed") { renderFeed(data); return; }
+    if (data.kind === "intelligence_feed") { renderFeed(data); void refreshReplayAvailability(); return; }
     if (data.kind === "rf_optimization") { renderRF(data); return; }
     if (data.kind === "mission_advisor") { renderAdvisor(data); return; }
     if (data.kind === "daily_briefing") { renderBriefing(data); return; }
-    if (data.kind === "anomaly_detection") { renderAnomaly(data); return; }
+    if (data.kind === "anomaly_detection") { renderAnomaly(data); void refreshReplayAvailability(); return; }
     if (data.kind === "aviation") { renderAviation(data); return; }
     if (data.kind === "station_memory") { renderMemory(data); return; }
     if (data.kind === "reception_performance") { renderPerformance(data); return; }
@@ -1537,12 +1601,12 @@
     finally { pending = false; render(); schedule(); }
   });
   window.addEventListener("sdrcc:tab-changed", event => {
-    if (event.detail?.tab === "intelligence") refresh();
+    if (event.detail?.tab === "intelligence") { refresh(); void refreshReplayAvailability(); }
     else clearTimeout(timer);
   });
   render();
   if (visible()) refresh();
   updateAnomalyBadge();
-  setInterval(()=>{if(!document.hidden){updateAnomalyBadge();updateReplayLinks();}},30000);
-  document.addEventListener("visibilitychange",()=>{if(!document.hidden)updateReplayLinks();});
+  setInterval(()=>{if(!document.hidden){updateAnomalyBadge();updateReplayLinks();void refreshReplayAvailability();}},30000);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden){updateReplayLinks();if(visible()&&inspectData.querySelector("[data-ais-replay-confirmed]"))void refreshReplayAvailability(true);}});
 })();

@@ -1,4 +1,4 @@
-// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency and anomaly replay bridge v3.2"}
+// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency and anomaly replay bridge v3.3"}
 /*
  * SDRCC-ATIS-MOBILE-BRIDGE
  * Header version is the upstream plugin API contract (3..5), not the
@@ -289,11 +289,12 @@ if (typeof AISCatcher !== "undefined" &&
   function replayPlan(request,info) {
     var start=Number(info.oldest),end=Number(info.newest),now=Number(info.now);
     var block=Number(info.block),pf=Number(info.point_format)||1;
-    if (![start,end,now,block].every(Number.isFinite)||start<=0||end<=start||
+    if (![start,end,now,block].every(Number.isFinite)||now<=0||start<0||end<start||
         now<end||!Number.isInteger(block)||block<1||block>86400||
-        !Number.isInteger(pf)||pf<1||pf>2) throw Error("Replay history unavailable.");
-    if (request.confirm<start || request.confirm>end+30 || now-request.confirm>=3600)
-      throw Error("Replay expired or the observation is outside retained AIS history.");
+        !Number.isInteger(pf)||pf<1||pf>2) throw Error("Replay API returned invalid timeline.");
+    if (now-request.confirm>=3600)throw Error("Replay expired (SDRCC one-hour limit).");
+    if (start<=0||end<=start||request.confirm<start||request.confirm>end+30)
+      throw Error("History unavailable: observation outside retained AIS history.");
     var at=Math.max(start,Math.min(end,request.first-300));
     return {at:at,ratio:Math.round((at-start)/(end-start)*1000),
       block:Math.floor(Math.min(end,request.confirm)/block),pf:pf,clipped:at>request.first-300};

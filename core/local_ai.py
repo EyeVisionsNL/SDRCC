@@ -1099,6 +1099,48 @@ def api_inspect():
         LOCK.release()
 
 
+def replay_timeline(port):
+    """Bounded, read-only native replay metadata; no redirects or proxy."""
+    if type(port) is not int or port not in (8119, *range(8120, 8130)):
+        raise ValueError("Invalid AIS viewer port")
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        conn.request("GET", "/api/replay_info.json?stations=-1",
+                     headers={"Accept": "application/json", "Cache-Control": "no-cache"})
+        response = conn.getresponse()
+        raw = response.read(4097)
+        if response.status != 200 or len(raw) > 4096:
+            raise ValueError("Replay metadata unavailable")
+        info = json.loads(raw)
+        if not isinstance(info, dict):
+            raise ValueError("Invalid replay metadata")
+        now, oldest, newest = (info.get(key) for key in ("now", "oldest", "newest"))
+        if any(type(value) is not int for value in (now, oldest, newest)):
+            raise ValueError("Invalid replay timeline")
+        if now <= 0 or not 0 <= oldest <= newest <= now or (oldest == 0 and newest != 0):
+            raise ValueError("Invalid replay timeline")
+        return {"now": now, "oldest": oldest, "newest": newest, "port": port}
+    finally:
+        conn.close()
+
+
+@bp.get("/api/local-ai/replay-status")
+def api_replay_status():
+    from core import update_manager
+    origin = request.headers.get("Origin")
+    if origin and origin != request.host_url.rstrip("/"):
+        return jsonify(error="Invalid request origin."), 403
+    if not enabled() or not installed() or not features.decoder_available("ais") or (ROOT/"data/state/update_service_state.json").exists():
+        return jsonify(error="AIS replay unavailable."), 503
+    try:
+        info = replay_timeline(update_manager.ais_viewer_status()["port"])
+    except (OSError, ValueError, UnicodeError, http.client.HTTPException):
+        return jsonify(error="AIS replay metadata unavailable."), 503
+    response = jsonify(info)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @bp.get("/api/local-ai/anomaly-status")
 def api_anomaly_status():
     from core import local_ai_anomaly

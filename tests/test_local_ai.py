@@ -38,6 +38,56 @@ class LocalAI(unittest.TestCase):
         app.register_blueprint(ai.bp)
         self.client = app.test_client()
 
+    def test_replay_metadata_uses_configured_viewer_without_proxy(self):
+        from core import update_manager
+        from unittest.mock import MagicMock
+        port_status={"state":"verified","port":8121,"message":"test"}
+        native={"now":1796466406,"oldest":1796464927,"newest":1796466406,"block":600}
+        conn=MagicMock()
+        response=conn.getresponse.return_value
+        response.status=200
+        response.read.return_value=json.dumps(native).encode()
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True), \
+             patch.object(update_manager,"ais_viewer_status",return_value=port_status), \
+             patch.object(ai.http.client,"HTTPConnection",return_value=conn) as connect:
+            result=self.client.get("/api/local-ai/replay-status?port=1234&url=https://example.com")
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(result.get_json(),{"now":native["now"],"oldest":native["oldest"],"newest":native["newest"],"port":8121})
+            self.assertEqual(result.headers["Cache-Control"],"no-store")
+            connect.assert_called_once_with("127.0.0.1",8121,timeout=2)
+            conn.request.assert_called_once_with("GET","/api/replay_info.json?stations=-1",headers={"Accept":"application/json","Cache-Control":"no-cache"})
+            conn.close.assert_called_once()
+            for payload in ({"now":1,"oldest":0,"newest":0},{"now":10,"oldest":7,"newest":7}):
+                response.read.return_value=json.dumps(payload).encode()
+                self.assertEqual(self.client.get("/api/local-ai/replay-status").status_code,200)
+            for payload in ({"now":10,"oldest":9,"newest":8},{"now":10,"oldest":0,"newest":8},
+                            {"now":True,"oldest":0,"newest":0},{"now":10,"oldest":"5","newest":8},[]):
+                response.read.return_value=json.dumps(payload).encode()
+                self.assertEqual(self.client.get("/api/local-ai/replay-status").status_code,503)
+            response.read.return_value=b"x"*4097
+            self.assertEqual(self.client.get("/api/local-ai/replay-status").status_code,503)
+            response.read.return_value=json.dumps(native).encode()
+            response.status=302
+            self.assertEqual(self.client.get("/api/local-ai/replay-status").status_code,503)
+            response.status=200
+            conn.request.side_effect=ConnectionRefusedError()
+            self.assertEqual(self.client.get("/api/local-ai/replay-status").status_code,503)
+        with self.assertRaises(ValueError):
+            ai.replay_timeline(81230)
+
+    def test_replay_metadata_guards(self):
+        with patch.object(ai,"enabled",return_value=True),patch.object(ai,"installed",return_value=True), \
+             patch.object(ai,"replay_timeline") as timeline:
+            self.assertEqual(self.client.get("/api/local-ai/replay-status",headers={"Origin":"https://other.invalid"}).status_code,403)
+            with patch.object(features,"decoder_available",return_value=False):
+                self.assertEqual(self.client.get("/api/local-ai/replay-status").status_code,503)
+            state=ai.ROOT/"data/state/update_service_state.json"
+            state.parent.mkdir(parents=True)
+            state.write_text("{}")
+            self.assertEqual(self.client.get("/api/local-ai/replay-status").status_code,503)
+            timeline.assert_not_called()
+        self.assertEqual(self.client.get("/api/local-ai/replay-status").status_code,503)
+
     def test_legacy_defaults_without_files_or_download(self):
         with patch.object(ai, "download") as download:
             state = self.client.get("/api/local-ai/status").get_json()
