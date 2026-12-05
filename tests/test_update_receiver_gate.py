@@ -265,5 +265,55 @@ class AISPluginViewerTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(),original)
 
 
+class RWSRelayOriginTests(unittest.TestCase):
+    def setUp(self):
+        import runpy
+        self.helper = runpy.run_path(str(ROOT/"scripts/install/repair_rws_relay.py"))
+
+    def test_only_selected_port_and_legacy_allowed(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+        import os
+        class StatusFile(BytesIO):
+            def fileno(self):
+                return 5
+        ns={"os":os,"json":json,"PORT":8120}
+        exec(self.helper["ORIGIN_FUNCTION"],ns)
+        for payload,owner,mode,expected in (
+            ({"state":"verified","port":8121},0,0o100644,{8119,8121}),
+            ({"state":"configured","port":8129},0,0o100644,{8119,8129}),
+            ({"state":"blocked","port":8121},0,0o100644,{8119}),
+            ({"state":"verified","port":8120},0,0o100644,{8119}),
+            ({"state":"verified","port":9999},0,0o100644,{8119}),
+            ({"state":"verified","port":8121},1000,0o100644,{8119}),
+            ({"state":"verified","port":8121},0,0o100666,{8119}),
+        ):
+            with patch("builtins.open",return_value=StatusFile(json.dumps(payload).encode())), \
+                 patch("os.fstat",return_value=SimpleNamespace(st_uid=owner,st_mode=mode)):
+                self.assertEqual(ns["allowed_viewer_ports"](),expected)
+        with patch("builtins.open",side_effect=FileNotFoundError):
+            self.assertEqual(ns["allowed_viewer_ports"](),{8119})
+
+    def test_unknown_relay_not_patched(self):
+        with self.assertRaisesRegex(ValueError,"Unrecognized"):
+            self.helper["patch_source"](b"foreign relay")
+
+    def test_local_preflight_selected_port(self):
+        from types import SimpleNamespace
+        from io import BytesIO
+        calls=[]
+        class Response(BytesIO):
+            status=204
+            headers={"Access-Control-Allow-Origin":"http://127.0.0.1:8121"}
+        def fetch(request,timeout):
+            calls.append(request)
+            return Response()
+        with patch("urllib.request.build_opener",return_value=SimpleNamespace(open=fetch)):
+            self.assertTrue(self.helper["verify"](8121))
+        self.assertEqual(calls[0].get_method(),"OPTIONS")
+        self.assertEqual(calls[0].get_header("Origin"),"http://127.0.0.1:8121")
+        self.assertTrue(calls[0].full_url.startswith("http://127.0.0.1:8120/"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -207,6 +207,18 @@ def ais_viewer_setup_required():
     return feature_enabled("ais") and ais_viewer_status()["state"] in ("pending", "blocked")
 
 
+def rws_repair_required():
+    from core.features import feature_enabled
+    if not feature_enabled("ais") or ais_viewer_status()["port"] == 8119:
+        return False
+    target = Path("/opt/ais-catcher-rws-relay/rws_proxy.py")
+    try:
+        with target.open("rb") as handle:
+            return b"SDRCC-RWS-VIEWER-ORIGIN-v1" not in handle.read(65536)
+    except OSError:
+        return False
+
+
 def get_status() -> dict:
     local = installed_version()
     state = _read_channel_state()
@@ -247,6 +259,7 @@ def get_status() -> dict:
         ),
         "ais_plugin_viewer": ais_viewer_status(),
         "can_repair_ais_map": comparison == 0 and not channel_change_pending and ais_viewer_setup_required(),
+        "can_repair_rws_data": comparison == 0 and not channel_change_pending and rws_repair_required(),
         "source_channel": selected_channel,
         "installed_channel": installed_channel,
         "beta_program": selected_channel == "develop",
