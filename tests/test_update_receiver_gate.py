@@ -187,13 +187,66 @@ class AISPluginViewerTests(unittest.TestCase):
         self.assertEqual(result["services"][0],config["services"][0])
         self.assertEqual(result["services"][1]["plugin_dir"],"/etc/AIS-catcher/plugins")
 
+    def test_dynamic_port_selection_and_reuse(self):
+        select=self.helper["select_viewer_port"]
+        namespace=select.__globals__
+        config={"control":{},"services":[{"port":8121,"active":False}],
+                "server":{"port":"8122"}}
+        with patch.dict(namespace, {"port_free":lambda port: port!=8120}):
+            port=select(config)
+            self.assertEqual(port,8123)
+            updated,changed=self.plan(config,port=port)
+            self.assertTrue(changed)
+            self.assertEqual(updated["services"][:-1],config["services"])
+            self.assertEqual(updated["server"],config["server"])
+            self.assertEqual(updated["services"][-1]["port"],8123)
+        with patch.dict(namespace, {"port_free":lambda port:True}):
+            self.assertEqual(select(updated),8123)
+            self.assertEqual(self.plan(updated,port=8123),(updated,False))
+            with self.assertRaises(ValueError):
+                self.plan(updated,port=8120)
+        with patch.dict(namespace, {"port_free":lambda port:port!=8123}):
+            with self.assertRaisesRegex(ValueError,"Existing SDRCC viewer port 8123"):
+                select(updated)
+        with patch.dict(namespace, {"port_free":lambda port:False}):
+            with self.assertRaisesRegex(ValueError,"No free"):
+                select(config)
+
+    def test_selected_port_persistence_and_verification(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+        from core import update_manager
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"aiscatcher.json"; status=Path(temp)/"status.json"
+            path.write_text('{"control":{}}')
+            namespace=self.helper["configure_viewer"].__globals__
+            with patch.dict(namespace, {"port_free":lambda port:port!=8120}):
+                result,change=self.helper["configure_viewer"](config=path,status_file=status,check_runtime=False)
+            self.assertEqual(result["port"],8121)
+            self.assertIsNotNone(change)
+            self.assertEqual(json.loads(path.read_text())["services"][0]["port"],8121)
+            calls=[]
+            def fetch(url,timeout):
+                calls.append(url)
+                return BytesIO(b"SDRCC-ATIS-MOBILE-BRIDGE sdrccReplayMmsi" if url.endswith("plugins.js") else b'{"oldest":123}')
+            with patch("urllib.request.build_opener",return_value=SimpleNamespace(open=fetch)):
+                verified=self.helper["verify_viewer"](status_file=status)
+            self.assertEqual(verified["state"],"verified")
+            self.assertEqual(verified["port"],8121)
+            self.assertTrue(all(url.startswith("http://127.0.0.1:8121/") for url in calls))
+            with patch.object(update_manager,"AIS_VIEWER_STATUS_FILE",status):
+                self.assertEqual(update_manager.ais_viewer_status()["port"],8121)
+                status.write_text('{"state":"verified","port":9999}')
+                self.assertEqual(update_manager.ais_viewer_status()["state"],"blocked")
+                self.assertEqual(update_manager.ais_viewer_status()["port"],8119)
+
     def test_file_backup_and_rollback(self):
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/"aiscatcher.json"; status=Path(temp)/"status.json"
             original=b'{"control":{},"receiver":[{"serial":"secret"}]}'
             path.write_bytes(original);path.chmod(0o640)
             namespace=self.helper["configure_viewer"].__globals__
-            with patch.dict(namespace, {"port_free":lambda:True}):
+            with patch.dict(namespace, {"port_free":lambda port:True}):
                 result,change=self.helper["configure_viewer"](config=path,status_file=status,check_runtime=False)
                 self.assertEqual(result["port"],8120)
                 self.assertIsNotNone(change)
@@ -205,7 +258,7 @@ class AISPluginViewerTests(unittest.TestCase):
                 self.helper["rollback_viewer"](change,config=path,status_file=status)
                 self.assertEqual(path.read_bytes(),original)
                 self.assertEqual(json.loads(status.read_text())["port"],8119)
-            with patch.dict(namespace, {"port_free":lambda:False}):
+            with patch.dict(namespace, {"port_free":lambda port:False}):
                 result,change=self.helper["configure_viewer"](config=path,status_file=status,check_runtime=False)
                 self.assertEqual(result["state"],"blocked")
                 self.assertIsNone(change)

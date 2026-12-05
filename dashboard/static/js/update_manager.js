@@ -245,7 +245,7 @@
         const target = latest.textContent;
         const source = installed.textContent;
         if (!confirm(
-            (installButton.textContent === "Repair AIS map" ? "Configure additional AIS-Catcher plugin viewer on port 8120?\n\n" : installButton.textContent === "Complete audio setup" ? "Complete audio library installation?\n\n" : `Install SDRCC update ${source} → ${target}?\n\n`)
+            (installButton.textContent === "Repair AIS map" ? "Configure additional AIS-Catcher plugin viewer on a free port (8120-8129)?\n\n" : installButton.textContent === "Complete audio setup" ? "Complete audio library installation?\n\n" : `Install SDRCC update ${source} → ${target}?\n\n`)
             + (installButton.textContent === "Complete audio setup"
                 ? ""
                 : "SDRCC will stop normal AIS/ADS-B receiver services automatically and restore their previous state afterwards. Active missions must be stopped first. SDRCC will restart automatically.")

@@ -458,7 +458,10 @@ def ais_viewer_setup_required(project, install_user):
         return False
     try:
         state = json.loads(Path("/var/lib/sdrcc/ais-plugin-viewer.json").read_text())
-        return state.get("state") not in ("configured", "verified", "legacy")
+        if state.get("state") == "legacy":
+            return False
+        port = state.get("port")
+        return state.get("state") not in ("configured", "verified") or type(port) is not int or not 8120 <= port <= 8129
     except (OSError, ValueError, AttributeError):
         return True
 
