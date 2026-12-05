@@ -172,7 +172,12 @@ const current={kind:"anomaly_detection",status:"monitoring",observed_utc:new Dat
       ais_loop:{title:"AIS possible circular movement",state:"unknown",presentation:"collecting",detail:"Waiting for sufficient distinct fresh reports",consecutive:0},
       ais_density:{title:"AIS received traffic density",state:"unknown",presentation:"unavailable",detail:"Missing valid data",consecutive:0}
     }};
+const testVessel={name:"TEST CARGO",mmsi:"123456789",measurement:"COG changed 120 degrees",
+    first_report_utc:new Date(Date.now()-120000).toISOString(),confirm_report_utc:new Date(Date.now()-60000).toISOString()};
+const openEpisode={id:"open-test",rule:"ais_course",title:"AIS abrupt reported course change",timestamp:new Date().toISOString(),detail:"Confirmed course change",transition:"opened",local_vessels:[testVessel]};
+const oldEpisode={...openEpisode,id:"closed-test",timestamp:new Date(Date.now()-180000).toISOString(),transition:"cleared"};
 const requests=[];
+window.confirm=()=>true;
 window.fetch=async (url,options={})=>{
     const route=String(url).split("/api/local-ai/")[1],body=options.body?JSON.parse(options.body):null;
     requests.push([route,body]);
@@ -181,6 +186,22 @@ window.fetch=async (url,options={})=>{
     else if(route==="anomaly-status")response={enabled:true,active_count:0,status:"monitoring"};
     else if(route==="inspect"&&body.kind==="anomaly_detection")response={evidence:current};
     else if(route==="anomaly-settings"){Object.assign(current,body);response={evidence:current};}
+    else if(route==="anomaly-action"){
+      const event=current.active.find(e=>e.id===body.id);
+      if(!event)throw Error("Incorrect episode");
+      if(body.action==="acknowledge")event.acknowledged_at=new Date().toISOString();
+      if(body.action==="normal_manoeuvre")event.local_vessels[body.index].normal_manoeuvre_at=new Date().toISOString();
+      if(body.action==="reset")current.active=current.active.filter(e=>e!==event);
+      response={evidence:current};
+    }
+    else if(route==="replay-status"){const now=Math.floor(Date.now()/1000);response={port:8119,now,oldest:now-600,newest:now};}
+    else if(route==="inspect"&&body.kind==="intelligence_feed"){
+      const entry=e=>({id:e.id,category:"maritime",source:"Anomaly Detection",rule:e.rule,title:e.title,time_utc:e.timestamp,opened_utc:e.timestamp,state:e.id==="open-test"?"reset":"cleared",observation:e.detail,opening_retained:true,local_vessels:e.local_vessels});
+      response={evidence:{kind:"intelligence_feed",status:"ok",entries:[entry(openEpisode),entry(oldEpisode)],matched:2,retained_total:2,open_alert_count:0,analysis_count:0,monitor_status:"monitoring",recovery_status:"observed",scope:"Test history"}};
+    }
+    else if(route==="inspect"&&body.kind==="maritime"){
+      response={evidence:{kind:"maritime",status:"ok",radius_km:25,scope:"Received AIS only",ais:{status:"ok",validated_targets:3,moving:1,stationary_or_slow:2,freshness_seconds:300,speed_unknown:0,by_profile:{cargo:2,tug:1},nearest_examples:[{name:"TEST CARGO",profile:"cargo",distance_km:1,speed_knots:3}]},atis:{status:"ok",decoded:2,ais_matched:1}}};
+    }
     else throw Error("Unexpected API: "+route);
     return {ok:true,json:async()=>response};
 };
@@ -215,6 +236,36 @@ CONTROLLER_TEST = """
     assert(by("local-ai-inspect-data").textContent.includes("Collecting data")&&by("local-ai-inspect-data").textContent.includes("Data unavailable"),"Context labels missing");
     assert(!by("local-ai-inspect-data").querySelector(".ai-technical-details").open,"Technical detail not collapsed");
     assert(!by("local-ai-assessment-panel").open,"Assessment not collapsed");
+    await until(()=>!document.querySelector('.ai-subnav [data-ai-view="overview"]').disabled,"Navigation locked");
+    current.active=[openEpisode];current.history=[openEpisode,oldEpisode];
+    current.checks.ais_course={title:openEpisode.title,state:"bad",presentation:"threshold",severity:"warning",detail:"Course change",consecutive:1};
+    go("overview");
+    await until(()=>by("local-ai-overview-alerts").querySelector('[data-alert-id="open-test"]'),"Open alert missing on Overview");
+    const card=()=>by("local-ai-overview-alerts").querySelector('[data-alert-id="open-test"]');
+    assert(card().textContent.includes("TEST CARGO"),"Opening vessel evidence missing");
+    assert(!card().querySelector("details").open,"Overview diagnostics must be collapsed");
+    document.querySelector('[data-ai-overview-status="maritime"]').closest("button").click();
+    assert(!by("local-ai-overview").hidden&&document.activeElement===card(),"Open alert click did not focus exact episode");
+    // All operations use the existing action API with the original episode ID.
+    card().querySelector('[data-anomaly-action="normal_manoeuvre"]').click();
+    await until(()=>card()?.textContent.includes("Normal manoeuvre saved"),"Normal manoeuvre feedback missing");
+    await until(()=>!card()?.querySelector('[data-anomaly-action="acknowledge"]').disabled,"Action still locked");
+    card().querySelector('[data-anomaly-action="acknowledge"]').click();
+    await until(()=>card()?.textContent.includes("Acknowledged"),"Acknowledge missing");
+    await until(()=>!card()?.querySelector('[data-anomaly-action="reset"]').disabled,"Reset locked");
+    card().querySelector('[data-anomaly-action="reset"]').click();
+    await until(()=>by("local-ai-overview-alerts").hidden,"Alert block remains after reset");
+    await until(()=>!by("local-ai-overview-activity").querySelector('[data-episode-id="closed-test"]').disabled,"History locked");
+    by("local-ai-overview-activity").querySelector('[data-episode-id="closed-test"]').click();
+    await until(()=>by("local-ai-inspect-data").querySelector(".ai-focused-episode"),"Recent episode link failed");
+    assert(by("local-ai-inspect-data").querySelector(".ai-feed-entry").dataset.feedId==="closed-test","Wrong history episode focused");
+    await until(()=>!document.querySelector('.ai-subnav [data-ai-view="overview"]').disabled,"Activity navigation locked");
+    go("overview");
+    await until(()=>!document.querySelector('[data-ai-overview-status="maritime"]').closest("button").dataset.overviewAlertId,"Cleared alert link retained");
+    document.querySelector('[data-ai-overview-status="maritime"]').closest("button").click();
+    await until(()=>by("local-ai-inspect-data").querySelector(".ai-vessel-profile-chart"),"Maritime chart missing");
+    assert(by("local-ai-inspect-data").querySelector(".ai-detail-table table"),"Vessel table missing");
+    assert(!by("local-ai-inspect-data").querySelector(".ai-maritime-columns details").open,"Vessel details not collapsed");
     assert(!document.body.dataset.controllerError,document.body.dataset.controllerError);
     document.body.dataset.controllerResult="PASS";
   }catch(error){document.body.dataset.controllerResult="FAIL";document.body.dataset.controllerError=error.message;}

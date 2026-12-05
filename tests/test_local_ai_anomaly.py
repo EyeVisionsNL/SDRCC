@@ -80,6 +80,7 @@ class AnomalyTests(unittest.TestCase):
                 self.assertEqual(data["analysis_count"],1)
                 self.assertEqual([e["state"] for e in data["entries"]],["verified","cleared","open"])
                 row=data["entries"][1]
+                self.assertEqual(row["id"],"episode")
                 self.assertEqual(row["observation"],"Course change")
                 self.assertEqual(row["latest_detail"],"Normal observation")
                 self.assertEqual(row["analysis"]["answer"],"Generated assessment")
@@ -87,6 +88,7 @@ class AnomalyTests(unittest.TestCase):
                 compact=anomaly.feed_model_evidence(data)
                 self.assertNotIn("123456789",str(compact))
                 self.assertNotIn("Generated assessment",str(compact))
+                self.assertTrue(all("id" not in entry for entry in compact["entries"]))
                 self.assertEqual(anomaly.feed_snapshot(root,"open",now=now)["matched"],1)
                 self.assertEqual(anomaly.feed_snapshot(root,"maritime",now=now)["matched"],1)
                 self.assertEqual(anomaly.feed_snapshot(root,"station",now=now)["matched"],0)
