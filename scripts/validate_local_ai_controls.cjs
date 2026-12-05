@@ -151,6 +151,81 @@ const root = path.join(__dirname, "..");
   assert.equal(replayHasVessel({},request),false);
   assert.equal(replayHasVessel({[request.mmsi]:[[51.9,4.3,first/1000,confirm/1000,40]]},request),true);
   assert(plugin.includes("actions.replaySeek(null,{},scrub)")&&plugin.includes("AISCatcher.settings.center_point=request.mmsi"));
+  // Exercise the real historical ring controller with native-style OL
+  // layers and a replay marker. A matching live ship is deliberately present.
+  {
+    let now=1000, tick=null, cleared=0, visible=true, loading=false, overlay;
+    const lifecycle=new Map();
+    class Point{
+      constructor(xy){this.xy=xy;}
+      getType(){return "Point";}
+      getCoordinates(){return this.xy;}
+      setCoordinates(xy){this.xy=xy;}
+    }
+    class Feature{
+      constructor({geometry}){this.geometry=geometry;}
+      getGeometry(){return this.geometry;}
+      setStyle(style){this.style=style;}
+    }
+    class Source{
+      constructor(){this.rows=[];}
+      getFeatures(){return this.rows.slice();}
+      hasFeature(f){return this.rows.includes(f);}
+      addFeature(f){this.rows.push(f);}
+      clear(){this.rows=[];}
+    }
+    const map={getLayers(){return {getArray:()=>layers};}};
+    class Layer{
+      constructor({source,visible=true}){this.source=source;this.visible=visible;}
+      getSource(){return this.source;}
+      getVisible(){return this.visible;}
+      setVisible(value){this.visible=value;}
+      setOpacity(value){this.opacity=value;}
+      getMapInternal(){return map;}
+    }
+    class Style{constructor(opts){Object.assign(this,opts);}}
+    const fakeOl={Feature,geom:{Point},source:{Vector:Source},layer:{Vector:Layer},
+      style:{Style,Circle:Style,Stroke:Style}};
+    const liveSource=new Source(),historySource=new Source();
+    const live=new Feature({geometry:new Point([90,91])});
+    live.get=()=>vessel.mmsi;liveSource.addFeature(live);
+    const historical=new Feature({geometry:new Point([10,20])});
+    historical.replayMmsi=Number(vessel.mmsi);
+    historySource.addFeature(historical);
+    const nativeLayer=new Layer({source:historySource});
+    const layers=[new Layer({source:liveSource}),nativeLayer];
+    const api={addOverlayLayer(name,layer){assert.equal(name,"SDRCC Replay Highlight");overlay=layer;layers.push(layer);}};
+    const win={setInterval(fn,ms){assert.equal(ms,150);tick=fn;return 7;},
+      clearInterval(id){assert.equal(id,7);cleared++;},
+      addEventListener(name,fn){lifecycle.set(name,fn);},removeEventListener(name){lifecycle.delete(name);}};
+    const bar={classList:{contains(name){return name==="visible"?visible:name==="loading"?loading:false;}}};
+    const ring=new Function("ol","AISCatcher","window","Date",helpers+"\nreturn startReplayHighlight;")(fakeOl,api,win,{now:()=>now});
+    const advance=(ms=150)=>{now+=ms;tick();};
+    ring(bar,vessel.mmsi);
+    const coords=()=>overlay.getSource().getFeatures()[0]?.getGeometry().getCoordinates();
+    assert.deepEqual(coords(),[10,20]);
+    assert(overlay.getVisible());
+    assert.equal(overlay.getSource().getFeatures().length,1);
+    const firstRadius=overlay.getSource().getFeatures()[0].style[1].image.radius;
+    historical.getGeometry().setCoordinates([12,23]);advance();
+    assert.deepEqual(coords(),[12,23],"follow interpolated historical coordinates");
+    assert.notEqual(overlay.getSource().getFeatures()[0].style[1].image.radius,firstRadius);
+    advance();assert.deepEqual(coords(),[12,23],"paused replay retains highlight");
+    loading=true;advance();assert.equal(coords(),undefined);assert(!overlay.getVisible());
+    loading=false;advance();assert.deepEqual(coords(),[12,23]);
+    historySource.clear();advance(600);
+    assert.equal(coords(),undefined,"must never use live AIS position");
+    assert(!overlay.getVisible());
+    const other=new Feature({geometry:new Point([80,81])});other.replayMmsi=244000000;
+    historySource.addFeature(other);advance(600);assert.equal(coords(),undefined);
+    historySource.addFeature(historical);advance(600);assert.deepEqual(coords(),[12,23]);
+    nativeLayer.setVisible(false);advance();assert.equal(coords(),undefined);
+    nativeLayer.setVisible(true);advance(600);assert.deepEqual(coords(),[12,23]);
+    visible=false;advance();assert.equal(coords(),undefined);assert(!overlay.getVisible());
+    assert.equal(cleared,1);assert.equal(lifecycle.size,0);
+    advance(600);assert.equal(coords(),undefined,"closed replay cannot revive ring");
+  }
+  assert(plugin.includes("startReplayHighlight(bar,request.mmsi)"));
   assert(Buffer.byteLength(plugin)<25000);
   new Function(plugin);
   }
