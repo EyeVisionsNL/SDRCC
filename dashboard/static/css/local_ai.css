@@ -398,3 +398,67 @@
   #tab-intelligence .ai-overview-row {grid-template-columns:minmax(0,1fr) minmax(0,110px) 10px;}
   #tab-intelligence .ai-overview-row > strong {text-align:right;overflow-wrap:anywhere;}
 }
+
+/* Match the Mission Control corner motif on the primary Intelligence cards.
+   A clipped decorative pseudo-element cannot intercept controls or scroll. */
+#tab-intelligence .ai-card::after {
+    content:"";
+    position:absolute;
+    z-index:0;
+    width:76px;
+    height:76px;
+    top:-45px;
+    right:-23px;
+    border-radius:50%;
+    background:color-mix(in srgb,var(--ai-accent) 16%,transparent);
+    /* Clip just the decoration to the card's top/right edges, not its contents. */
+    clip-path:inset(45px 23px 0 0 round 0 9px 0 0);
+    pointer-events:none;
+}
+#tab-intelligence .ai-card {isolation:isolate;}
+#tab-intelligence .ai-card > * {position:relative;z-index:1;}
+
+/* Independent column stacks remove the empty row beneath AI management.
+   On narrow screens the left-hand operational stack precedes model tuning. */
+#tab-intelligence .ai-settings-column {display:grid;min-width:0;gap:10px;align-content:start;}
+#tab-intelligence .ai-management-card {--ai-accent:var(--ai-cyan);}
+#tab-intelligence .ai-monitor-card {--ai-accent:#22c55e;}
+#tab-intelligence .ai-voice-card {--ai-accent:#60a5fa;}
+#tab-intelligence #local-ai-anomaly-settings,
+#tab-intelligence #local-ai-voice-settings {
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:9px 14px;
+    align-items:center;
+}
+#tab-intelligence #local-ai-anomaly-settings > label {min-width:0;line-height:1.35;}
+#tab-intelligence #local-ai-anomaly-settings input {flex-shrink:0;}
+#tab-intelligence .ai-monitor-save-row {
+    grid-column:1/-1;
+    display:flex;
+    flex-wrap:wrap;
+    align-items:center;
+    gap:7px 10px;
+    padding-top:7px;
+    border-top:1px solid var(--ai-border);
+}
+#tab-intelligence #local-ai-voice-settings > .ai-field {display:grid;gap:4px;}
+#tab-intelligence .ai-voice-volume {min-width:0;flex-wrap:wrap;}
+#tab-intelligence .ai-voice-volume input {flex:1 1 80px;min-width:0;max-width:100%;}
+#tab-intelligence .ai-voice-volume > span:last-child {font-variant-numeric:tabular-nums;}
+#tab-intelligence .ai-voice-actions {
+    grid-column:1/-1;
+    display:flex;
+    flex-wrap:wrap;
+    align-items:center;
+    gap:7px 10px;
+    padding-top:7px;
+    border-top:1px solid var(--ai-border);
+}
+#tab-intelligence .ai-voice-actions .ai-subtitle {flex:0 1 auto;overflow-wrap:anywhere;min-width:0;}
+#tab-intelligence #local-ai-voice-status {grid-column:1/-1;overflow-wrap:anywhere;}
+@media(max-width:520px){
+    #tab-intelligence #local-ai-anomaly-settings,
+    #tab-intelligence #local-ai-voice-settings {grid-template-columns:minmax(0,1fr);}
+    #tab-intelligence .ai-voice-actions .control-button {white-space:normal;}
+}

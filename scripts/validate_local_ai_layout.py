@@ -99,6 +99,25 @@ try {
     by("local-ai-memory-tools").hidden = true;
     observer.hidden=true;settingsView.hidden=false;
     assert(rect(by("local-ai-anomaly-settings")).height>0 && rect(by("local-ai-voice-settings")).height>0,"Monitoring and voice settings unreachable");
+    const management=ai.querySelector(".ai-management-card"),monitor=ai.querySelector(".ai-monitor-card"),voice=ai.querySelector(".ai-voice-card");
+    assert(management.parentElement===monitor.parentElement && monitor.parentElement===voice.parentElement,"Operational settings must share an independent column");
+    assert(monitor.nextElementSibling===voice,"Voice alerts must directly follow monitoring");
+    assert(Math.abs(rect(voice).left-rect(monitor).left)<2,"Voice alerts not aligned below monitoring");
+    assert(rect(voice).top>=rect(monitor).bottom && rect(voice).top-rect(monitor).bottom<=12,"Unexpected gap below monitoring");
+    assert(rect(monitor).top>=rect(management).bottom && rect(monitor).top-rect(management).bottom<=12,"Empty row under management");
+    if(innerWidth>850) assert(rect(settings).left>rect(management).left && Math.abs(rect(settings).top-rect(management).top)<2,"AI model settings must occupy right column");
+    else assert(rect(settings).top>=rect(voice).bottom,"Narrow settings order must keep operational controls together");
+    for(const panel of [management,monitor,voice,settings,by("local-ai-panel"),overview,observer]){
+        const corner=getComputedStyle(panel,"::after");
+        assert(corner.content==='""' && corner.width==="76px" && corner.height==="76px" && corner.top==="-45px" && corner.right==="-23px","Missing shared SDRCC corner accent");
+        assert(corner.pointerEvents==="none" && corner.clipPath!=="none","Corner must not intercept controls or overflow");
+    }
+    by("local-ai-voice-choice-field").hidden=false;
+    by("local-ai-voice-prepare").hidden=false;
+    by("local-ai-voice-credit").hidden=false;
+    by("local-ai-voice-prepare-status").textContent="Ready · cached offline audio.";
+    assert(rect(by("local-ai-voice-engine")).width>0 && rect(by("local-ai-voice-choice")).width>0,"Voice selector hidden");
+    assert(rect(by("local-ai-voice-toggle")).right<=rect(voice).right+1,"Voice toggle outside card");
     assert(document.documentElement.scrollWidth <= innerWidth + 2, "Settings horizontal overflow");
     settingsView.hidden=true;observer.hidden=false;
     assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Anomaly assessment starts too low");
