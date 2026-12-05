@@ -464,3 +464,19 @@
     #tab-intelligence #local-ai-voice-settings {grid-template-columns:minmax(0,1fr);}
     #tab-intelligence .ai-voice-actions .control-button {white-space:normal;}
 }
+
+/* Alert-first overview: primary actions precede optional diagnostics. */
+#tab-intelligence #local-ai-overview-alerts .ai-active-alerts {margin:8px 0 12px;}
+#tab-intelligence .ai-active-alert,#tab-intelligence .ai-focused-episode {scroll-margin-top:12px;}
+#tab-intelligence .ai-active-alert:focus,#tab-intelligence .ai-focused-episode {outline:2px solid #38bdf8;outline-offset:1px;}
+#tab-intelligence .ai-alert-details {border-top:1px solid #465264;margin-top:8px;padding-top:7px;}
+#tab-intelligence .ai-alert-details summary {cursor:pointer;font-size:.78rem;color:#a5c9e6;}
+#tab-intelligence .ai-alert-actions [data-ais-replay-confirmed]:not(:disabled) {border-color:#38bdf8;background:#16476b;}
+#tab-intelligence .ai-recent-episode {display:grid;gap:3px;text-align:left;width:100%;border:0;border-bottom:1px solid #26364b;background:transparent;padding:8px 2px;color:inherit;font:inherit;cursor:pointer;}
+#tab-intelligence .ai-recent-episode:hover:not(:disabled) {background:#162b40;}
+#tab-intelligence .ai-recent-episode:focus-visible {outline:2px solid #38bdf8;}
+#tab-intelligence .ai-maritime-columns {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;align-items:start;}
+#tab-intelligence .ai-vessel-profile-chart {grid-row:span 2;min-width:0;}
+#tab-intelligence .ai-vessel-profile-chart .ai-compare-row {grid-template-columns:minmax(85px,120px) minmax(0,1fr) minmax(80px,auto);}
+#tab-intelligence .ai-maritime-columns .ai-technical-details {margin:0;min-width:0;}
+@media(max-width:850px){#tab-intelligence .ai-maritime-columns {grid-template-columns:minmax(0,1fr);}#tab-intelligence .ai-vessel-profile-chart {grid-row:auto;}}

@@ -1527,7 +1527,7 @@ def feed_snapshot(root, category="all", *, now=None):
         state=("open" if current else "cleared" if transition=="cleared" else
                "reset" if transition=="reset" else "not_open" if available and latest else "unknown")
         source=opening or latest or {}
-        row={"category":feed_category(rule),"source":"Anomaly Detection","rule":rule,
+        row={"id":ident,"category":feed_category(rule),"source":"Anomaly Detection","rule":rule,
              "title":RULES[rule],"time_utc":latest["timestamp"] if latest else job["opened_utc"],
              "opened_utc":opening["timestamp"] if opening else job["opened_utc"] if job else None,
              "state":state,"severity":severity(rule),"transition":transition,

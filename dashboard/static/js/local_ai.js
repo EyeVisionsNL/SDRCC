@@ -94,7 +94,7 @@
       counts[key]++;
     }
     const waiting=counts.collecting+counts.learning+counts.insufficient;
-    if(active.length)return {state:"attention",title:active.length+" open alert"+(active.length===1?"":"s"),summary:"Review the retained alert"+(active.length===1?"":"s")+" in Activity."+(fresh?"":" Current monitoring is not verified."),counts,fresh};
+    if(active.length)return {state:"attention",title:active.length+" open alert"+(active.length===1?"":"s"),summary:"Review the retained alert"+(active.length===1?"":"s")+" directly below."+(fresh?"":" Current monitoring is not verified."),counts,fresh};
     if(!fresh)return {state:"unavailable",title:data?.status==="paused"?"Monitoring paused":"Monitoring not verified",summary:"No open alerts recorded. Current checks are unavailable, paused or stale.",counts,fresh};
     if(counts.threshold||counts.unavailable)return {state:"attention",title:"Review observations",summary:counts.threshold+" threshold breach"+(counts.threshold===1?"":"es")+" awaiting or requiring review · "+counts.unavailable+" data unavailable. No open alerts.",counts,fresh};
     if(!rows.length||counts.normal===0)return {state:"unavailable",title:"Collecting observations",summary:"No completed normal checks yet. No open alerts recorded.",counts,fresh};
@@ -644,21 +644,26 @@
     return button;
   }
   async function performAlertAction(action,event,index=null) {
-    if(pending || view!=="anomaly_detection" || snapshot?.busy) return;
+    if(pending || !["overview","anomaly_detection"].includes(view) || snapshot?.busy || !snapshot?.enabled || !snapshot?.installed) return;
     if(action==="reset" && !confirm("Reset this alert without deleting its history? If the condition persists, the monitor will open a new alert.")) return;
     if(action==="normal_manoeuvre" && !confirm("Mark this retained vessel example as a normal manoeuvre? A protected feedback note is saved locally. Monitoring continues and other alerts remain unaffected."))return;
     epoch++;pending=true;render();
     try {
       const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id,...(action==="normal_manoeuvre"?{index}:{})});
       anomalyActionMessage=action==="normal_manoeuvre"?"Normal manoeuvre saved in Station Memory. Monitoring continues.":action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
-      renderObservation(data.evidence);
+      if(view==="overview"){
+        overviewData=visibleAnomaly(data.evidence,adsbAvailable,aisAvailable);
+        overviewError="";lastOverviewRead=Date.now();
+        setOverviewActionStatus(anomalyActionMessage);
+      }else renderObservation(data.evidence);
       await updateAnomalyBadge();
     } catch(err) {
       anomalyActionMessage=err.message;
+      if(view==="overview"){setOverviewActionStatus(err.message);lastOverviewRead=0;}
       const message=inspectData.querySelector(".ai-anomaly-action-message");
       if(message) message.textContent=anomalyActionMessage;
       inspectStatus.textContent=err.message;
-    } finally {epoch++;pending=false;render();schedule();}
+    } finally {epoch++;pending=false;render();schedule();if(view==="overview")void refreshReplayAvailability();}
   }
   // Use only retained opening evidence. Availability is based on the
   // native viewer's current timeline, not a reset/transition timestamp.
@@ -711,18 +716,19 @@
       available:["Replay manoeuvre · ≤"+current.minutes+" min","Current timeline covers this observation. Remaining time is the one-hour upper bound; vessel history may be evicted sooner. Native viewer verifies the target track."]
     };
     const [label,title]=labels[current.state];
-    button.disabled=button.dataset.aisReplayChecking==="1"||current.state!=="available";
+    button.disabled=button.dataset.aisReplayChecking==="1"||current.state!=="available"||pending||!snapshot?.enabled||!snapshot?.installed;
     button.textContent=(button.dataset.aisReplayChecking==="1"?"Checking replay history…":label)+button.dataset.aisReplaySuffix;
     button.title=title;
   }
+  function visibleReplayRoot(){return view==="overview"?by("local-ai-overview-alerts"):inspectView.hidden?null:inspectData;}
   function updateReplayLinks(now=Date.now()){
-    for(const button of inspectData.querySelectorAll("[data-ais-replay-confirmed]"))paintReplayButton(button,now);
+    for(const button of page.querySelectorAll("[data-ais-replay-confirmed]"))paintReplayButton(button,now);
   }
   async function refreshReplayAvailability(force=false){
     if(!aisAvailable)return null;
     if(replayPoll)return replayPoll;
     if(!force){
-      if(document.hidden||!visible()||!inspectData.querySelector("[data-ais-replay-confirmed]"))return replayObservation;
+      if(document.hidden||!visible()||!visibleReplayRoot()?.querySelector("[data-ais-replay-confirmed]"))return replayObservation;
       if(replayObservation&&Date.now()-replayObservation.received>=0&&Date.now()-replayObservation.received<28000){
         updateReplayLinks();return replayObservation;
       }
@@ -753,11 +759,13 @@
       button.dataset.aisReplayPort=String(new URL(plan.url).port);
       button.dataset.aisReplaySuffix=vessels.length>1?" · "+(vessel.name||vessel.mmsi):"";
       button.addEventListener("click",async()=>{
-        if(button.dataset.aisReplayChecking==="1")return;
+        if(button.disabled||button.dataset.aisReplayChecking==="1")return;
+        const fromOverview=overview.contains(button);
+        const replayMessage=text=>{if(fromOverview)setOverviewActionStatus(text);else inspectStatus.textContent=text;};
         // Reserve a blank tab during the actual user gesture (popup blockers),
         // sever its opener, and navigate only after a fresh server check.
         const tab=window.open("about:blank","_blank");
-        if(!tab){inspectStatus.textContent="Replay popup blocked. Allow popups for this dashboard and retry.";return;}
+        if(!tab){replayMessage("Replay popup blocked. Allow popups for this dashboard and retry.");return;}
         try{tab.opener=null;}catch(_){tab.close();return;}
         button.dataset.aisReplayChecking="1";paintReplayButton(button);
         try{
@@ -765,12 +773,12 @@
           const current=replayAvailability(plan.confirmed,Number(button.dataset.aisReplayPort),observation);
           if(current.state!=="available"){
             tab.close();
-            inspectStatus.textContent=current.state==="expired"?"Replay expired.":current.state==="history_unavailable"?"Replay history is no longer available.":"Replay availability could not be verified.";
+            replayMessage(current.state==="expired"?"Replay expired.":current.state==="history_unavailable"?"Replay history is no longer available.":"Replay availability could not be verified.");
             return;
           }
           if(!tab.closed)tab.location.replace(plan.url);
         }catch(_){
-          tab.close();inspectStatus.textContent="Replay could not be opened.";
+          tab.close();replayMessage("Replay could not be opened.");
         }finally{
           delete button.dataset.aisReplayChecking;paintReplayButton(button);updateReplayLinks();
         }
@@ -787,11 +795,13 @@
     if (!rows.length && ["ais_course","ais_loop","ais_consistency"].includes(event.rule)) rows.push("Vessel evidence not retained for this alert.");
     return rows;
   }
-  function activeAlerts(data) {
+  function activeAlerts(data,target=inspectData,compact=false) {
     const section=document.createElement("section");section.className="ai-active-alerts";
-    const heading=document.createElement("h4");heading.textContent="Active Technical Alerts";section.append(heading);
-    const message=document.createElement("p");message.className="ai-anomaly-action-message";message.setAttribute("role","status");message.textContent=anomalyActionMessage;section.append(message);
-    section.append(alertButton("Recheck now","recheck",null,!data.enabled));
+    const heading=document.createElement("h4");heading.textContent="Active alerts";section.append(heading);
+    if(!compact){
+      const message=document.createElement("p");message.className="ai-anomaly-action-message";message.setAttribute("role","status");message.textContent=anomalyActionMessage;section.append(message);
+      section.append(alertButton("Recheck now","recheck",null,!data.enabled));
+    }
     if (!data.active.length) {
       const item=document.createElement("p");item.textContent=data.status==="monitoring"?"No open technical alerts in monitored checks.":"No open alerts recorded; monitoring is not active.";section.append(item);
     }
@@ -800,6 +810,7 @@
     for(const event of ordered) {
       const check=data.checks[event.rule]||{}, fresh=data.recheck?.checks?.[event.rule];
       const card=document.createElement("article");card.className="ai-active-alert";card.dataset.severity=check.severity||"warning";
+      card.dataset.alertId=event.id;card.tabIndex=-1;
       const head=document.createElement("div");head.className="ai-active-alert-head";
       const title=document.createElement("strong");title.textContent=event.title;
       const status=document.createElement("span");
@@ -810,22 +821,8 @@
       line("Opened: "+localHealthTime(event.timestamp)+" (local)"+(event.acknowledged_at?" · Acknowledged":""));
       line("At opening: "+event.detail);
       for (const text of localVesselLines(event)) line("Opening evidence: "+text);
-      line("Latest scheduled observation: "+(check.detail||"Unavailable"));
-      const assessment=(data.incident_jobs||[]).find(job=>job.id===event.id);
-      if(assessment){
-        line("Automatic AI assessment (at opening): "+assessment.status);
-        if(assessment.answer)line(assessment.answer);
-      }
-      if(check.current!=null && check.baseline!=null && check.baseline>0) {
-        const gauge=document.createElement("div");gauge.className="ai-alert-gauge";
-        const fill=document.createElement("div");fill.style.width=Math.max(0,Math.min(100,check.current/check.baseline*100))+"%";gauge.append(fill);card.append(gauge);
-        line("Current / historical baseline: "+check.current.toFixed(2)+" / "+check.baseline.toFixed(2)+" msg/s ("+check.change_pct+"%; "+check.prior_days+" prior days).");
-        line("Traffic and propagation vary; this is not proof of a hardware fault.");
-      }
-      line(recovering?"Recovery confirmation: "+Math.min(check.consecutive,check.clear_required||3)+"/"+(check.clear_required||3)+" normal checks. Alert closes automatically.":check.state==="unknown"?"Condition not verified; missing data cannot clear the alert.":"Waiting for "+(check.clear_required||3)+" consecutive normal checks.");
-      if(fresh)line("Manual recheck at "+localHealthTime(data.recheck.observed_utc)+": "+fresh.state+" · "+fresh.detail+" (not counted toward confirmation)");
-      line("Recommended: "+(recovering?"Allow automatic confirmation; investigate only if the warning recurs.":check.advice||"Review the observation."));
       const actions=document.createElement("div");actions.className="ai-alert-actions";
+      appendReplayActions(actions,event);
       actions.append(alertButton(event.acknowledged_at?"Acknowledged":"Acknowledge","acknowledge",event,!!event.acknowledged_at),alertButton("Reset alert","reset",event));
       if(aisAvailable&&["ais_course","ais_loop"].includes(event.rule)){
         const vessels=event.local_vessels||[];
@@ -834,10 +831,28 @@
           actions.append(alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at,index));
         });
       }
-      appendReplayActions(actions,event);
-      card.append(actions);section.append(card);
+      card.append(actions);
+      const details=document.createElement("details");details.className="ai-alert-details";details.open=!compact;
+      const caption=document.createElement("summary");caption.textContent="Technical details & AI assessment";details.append(caption);card.append(details);
+      const detailLine=text=>{const el=document.createElement("p");el.textContent=text;details.append(el);};
+      detailLine("Latest scheduled observation: "+(check.detail||"Unavailable"));
+      const assessment=(data.incident_jobs||[]).find(job=>job.id===event.id);
+      if(assessment){
+        detailLine("Automatic AI assessment (at opening): "+assessment.status);
+        if(assessment.answer)detailLine(assessment.answer);
+      }
+      if(check.current!=null && check.baseline!=null && check.baseline>0) {
+        const gauge=document.createElement("div");gauge.className="ai-alert-gauge";
+        const fill=document.createElement("div");fill.style.width=Math.max(0,Math.min(100,check.current/check.baseline*100))+"%";gauge.append(fill);details.append(gauge);
+        detailLine("Current / historical baseline: "+check.current.toFixed(2)+" / "+check.baseline.toFixed(2)+" msg/s ("+check.change_pct+"%; "+check.prior_days+" prior days).");
+        detailLine("Traffic and propagation vary; this is not proof of a hardware fault.");
+      }
+      detailLine(recovering?"Recovery confirmation: "+Math.min(check.consecutive,check.clear_required||3)+"/"+(check.clear_required||3)+" normal checks. Alert closes automatically.":check.state==="unknown"?"Condition not verified; missing data cannot clear the alert.":"Waiting for "+(check.clear_required||3)+" consecutive normal checks.");
+      if(fresh)detailLine("Manual recheck at "+localHealthTime(data.recheck.observed_utc)+": "+fresh.state+" · "+fresh.detail+" (not counted toward confirmation)");
+      detailLine("Recommended: "+(recovering?"Allow automatic confirmation; investigate only if the warning recurs.":check.advice||"Review the observation."));
+      section.append(card);
     }
-    inspectData.append(section);
+    target.append(section);
   }
   function applyMonitorPreferences(data){
     if(!data||data.status==="unavailable"){monitorPrefsReady=false;return;}
@@ -1072,6 +1087,7 @@
         anomalyCount.textContent=String(count||"");
         anomalyCount.title=count+" open technical alerts · click to view";
       }
+      if(view==="overview"&&count!==(overviewData?.active||[]).length){lastOverviewRead=0;void readOverview();}
       if(voiceEnabled&&generation===voiceGeneration&&!document.hidden){
         if(!data.voice||data.status!=="monitoring"){
           voiceBaseline=null;voiceSeen.clear();voiceQueue=[];
@@ -1260,6 +1276,7 @@
     const body=document.createElement("div");body.textContent=parts.join("\n");
     block.append(title,body);inspectData.append(block);
   }
+  let focusedFeedId=null,focusFeedOnce=false;
   function renderFeed(data) {
     metric("Open alerts · all",data.open_alert_count,data.open_alert_count==null?"unknown":data.open_alert_count?"attention":"ok");
     metric("Retained incidents",data.retained_total);
@@ -1272,8 +1289,13 @@
     if(data.incident_overflow)note("Automatic AI queue previously reached capacity; some alerts were not analyzed.");
     const labels={maritime:"Maritime",aviation:"Aviation",station:"Station Health",recovery:"Receiver Recovery"};
     if(!data.entries.length)note("No retained incidents match this filter. This does not establish that no events occurred.");
-    for(const entry of data.entries){
+    const selected=focusedFeedId&&data.entries.find(entry=>entry.id===focusedFeedId);
+    if(focusedFeedId&&!selected)note("Selected episode is not in this retained view. It may have been removed from history.");
+    const entries=selected?[selected,...data.entries.filter(entry=>entry!==selected)]:data.entries;
+    for(const entry of entries){
       const card=document.createElement("article");card.className="ai-feed-entry";card.dataset.category=entry.category;
+      if(entry.id)card.dataset.feedId=entry.id;
+      if(entry===selected){card.classList.add("ai-focused-episode");card.tabIndex=-1;}
       const head=document.createElement("div");head.className="ai-feed-head";
       const title=document.createElement("strong");title.textContent=entry.title;
       const state=document.createElement("span");state.className="ai-feed-state";state.dataset.state=entry.state;
@@ -1298,6 +1320,11 @@
         card.append(detail);
       }
       inspectData.append(card);
+    }
+    if(focusFeedOnce){
+      focusFeedOnce=false;
+      const card=inspectData.querySelector(".ai-focused-episode");
+      if(card)requestAnimationFrame(()=>{if(view==="intelligence_feed"&&card.isConnected){card.scrollIntoView({block:"start"});card.focus({preventScroll:true});}});
     }
     if(data.matched>data.entries.length)note("Showing "+data.entries.length+" of "+data.matched+" matching retained incidents. Select a category to narrow the feed.");
     note(data.scope+" AI sees at most eight aggregate entries, not individual vessel evidence or previous generated answers.");
@@ -1358,21 +1385,45 @@
       metric("Stationary / slow", ais.stationary_or_slow);
       if(caps.atis){metric("ATIS decoded · 24h", atis.decoded);
       metric("ATIS AIS matched · 24h", atis.ais_matched);}
-      lines.push("AIS: " + ais.status, ais.reason || data.scope);
-      if (ais.status === "ok") {
-        lines.push("Freshness: ≤ " + ais.freshness_seconds + " s · speed unknown: " + ais.speed_unknown, "", "By vessel profile:");
-        for (const [profile, count] of Object.entries(ais.by_profile)) lines.push(profile.replaceAll("_", " ") + ": " + count);
-        lines.push("", "Nearest ordinary vessel examples" + (ais.examples_limited ? " (limited)" : "") + ":");
-        for (const row of ais.nearest_examples) lines.push(row.name + " · " + row.profile + " · " + row.distance_km + " km · " + numberUnit(row.speed_knots, "kn"));
+      note("AIS: "+ais.status+" · "+(ais.reason||data.scope||"Received observations only."));
+      if(ais.status==="ok"){
+        note("Freshness: ≤ "+ais.freshness_seconds+" s · speed unknown: "+ais.speed_unknown);
+        const profiles=Object.entries(ais.by_profile||{}).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
+        const columns=document.createElement("div");columns.className="ai-maritime-columns";
+        const chart=document.createElement("section");chart.className="ai-compare-group ai-vessel-profile-chart";
+        const heading=document.createElement("strong");heading.textContent="Vessel profiles · received targets";chart.append(heading);
+        const total=profiles.reduce((sum,[,count])=>sum+count,0);
+        const max=Math.max(1,...profiles.map(([,count])=>count));
+        for(const [profile,count] of profiles.slice(0,8)){
+          const row=document.createElement("div");row.className="ai-compare-row";
+          const label=document.createElement("span");label.textContent=profile.replaceAll("_"," ");
+          const track=document.createElement("div");track.className="ai-compare-track";
+          const bar=document.createElement("div");bar.className="ai-compare-bar";bar.style.width=(100*count/max)+"%";track.append(bar);
+          const value=document.createElement("span");value.textContent=count+(total?" · "+(100*count/total).toFixed(1)+"%":"");
+          row.append(label,track,value);chart.append(row);
+        }
+        if(!profiles.length){const p=document.createElement("p");p.textContent="No vessel profiles in this snapshot.";chart.append(p);}
+        columns.append(chart);inspectData.append(columns);
+        const all=document.createElement("details");all.className="ai-technical-details";
+        const summary=document.createElement("summary");summary.textContent="All vessel profiles ("+profiles.length+")";all.append(summary);
+        detailTable("Vessel profiles",["Profile","Targets"],profiles.map(([p,n])=>[p.replaceAll("_"," "),n]));
+        all.append(inspectData.lastElementChild);columns.append(all);
+        const nearest=document.createElement("details");nearest.className="ai-technical-details";
+        const title=document.createElement("summary");title.textContent="Nearest ordinary vessel examples"+(ais.examples_limited?" (limited)":"");nearest.append(title);
+        detailTable("Nearby vessels",["Vessel","Profile","Distance","Speed"],(ais.nearest_examples||[]).map(row=>[row.name,row.profile,numberUnit(row.distance_km,"km"),numberUnit(row.speed_knots,"kn")]));
+        nearest.append(inspectData.lastElementChild);columns.append(nearest);
       }
       if(caps.atis){
-      lines.push("", "ATIS history (station-wide): " + atis.status,...atisEvidenceLines(atis));
-      detailTable("ATIS / AIS correlation · last 24h",["Stage","Recorded events","Ratio"],[
-        ["ATIS-like candidates",atis.candidates,"—"],["Decoded",atis.decoded,numberUnit(atis.decode_pct,"%")+" of candidates"],
-        ["AIS matched",atis.ais_matched,numberUnit(atis.ais_match_pct,"%")+" of decoded"],
-        ["Photos found",atis.photo_found,numberUnit(atis.photo_pct,"%")+" of decoded"],
-        ["Decoded without recorded match",atis.decoded_without_match,"—"]
-      ]);}
+        note("ATIS history (station-wide): "+atis.status);
+        detailTable("ATIS / AIS correlation · last 24h",["Stage","Recorded events","Ratio"],[
+          ["ATIS-like candidates",atis.candidates,"—"],["Decoded",atis.decoded,numberUnit(atis.decode_pct,"%")+" of candidates"],
+          ["AIS matched",atis.ais_matched,numberUnit(atis.ais_match_pct,"%")+" of decoded"],
+          ["Photos found",atis.photo_found,numberUnit(atis.photo_pct,"%")+" of decoded"],
+          ["Decoded without recorded match",atis.decoded_without_match,"—"]
+        ]);
+        note("Recorded events, not unique vessels or all voice transmissions. No per-channel data or confirmed speaker identification.");
+      }
+      return;
     }
     if (data.kind === "station_health" && data.recovery_history) {
       const recovery = data.recovery_history;
@@ -1442,9 +1493,12 @@
       epoch++; pending = false; inspecting = false; chatting = false; clearTimeout(timer); render(); await refresh();
     }
   }
-  function switchView(next) {
+  function switchView(next,options={}) {
     if (pending || next === view || !tabs.some(tab=>tab.dataset.aiView===next)) return;
     if(!["overview","settings"].includes(next)&&(!snapshot?.enabled||!snapshot?.installed||snapshot.busy))return;
+    focusedFeedId=next==="intelligence_feed"?options.feedId||null:null;
+    focusFeedOnce=!!focusedFeedId;
+    if(focusedFeedId)feedCategory.value="all";
     view = next;
     overview.hidden=next!=="overview";settingsView.hidden=next!=="settings";
     by("local-ai-ask-view").hidden = next !== "ask";
@@ -1471,10 +1525,13 @@
     if(isOverviewView()){lastOverviewRead=0;if(next==="settings")monitorPrefsReady=false;render();void readOverview();}
     else if(next!=="ask")inspect();
   }
-  tabs.forEach(t => t.addEventListener("click", () => switchView(t.dataset.aiView)));
+  tabs.forEach(t => t.addEventListener("click", () => {
+    if(t.dataset.overviewAlertId&&view==="overview"){focusOverviewAlert(t.dataset.overviewAlertId);return;}
+    switchView(t.dataset.aiView);
+  }));
   detailSelect.addEventListener("change",()=>switchView(detailSelect.value));
   inspectRefresh.addEventListener("click", () => inspect());
-  feedCategory.addEventListener("change",()=>inspect());
+  feedCategory.addEventListener("change",()=>{focusedFeedId=null;focusFeedOnce=false;inspect();});
   inspectAnalyze.addEventListener("click", () => inspect(true));
   radius.addEventListener("change", () => inspect());
   missionPeriod.addEventListener("change", () => inspect());
@@ -1540,13 +1597,14 @@
     anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalyRecovery.disabled=anomalyAISRecovery.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed || !monitorPrefsReady;
     renderVoiceControls(s);
     if(s&&(!s.enabled||!s.installed)&&(voiceEnabled||voicePlaying))stopVoice("Off · Local AI unavailable.");
-    for(const button of inspectData.querySelectorAll("[data-anomaly-action]")) {
+    if(view==="overview")renderOverview();
+    for(const button of page.querySelectorAll("[data-anomaly-action]")) {
       if(!button.dataset.originalDisabled)button.dataset.originalDisabled=String(button.disabled);
       button.disabled=busy || !s?.enabled || !s?.installed || button.dataset.originalDisabled==="true";
     }
     tabs.forEach(t => { t.disabled = pending || (t.dataset.aiView!=="overview"&&t.dataset.aiView!=="settings"&&(!s||!s.enabled||!s.installed||s.busy)); });
     detailSelect.disabled=busy||!s?.enabled||!s?.installed;
-    if(view==="overview")renderOverview();
+    updateReplayLinks();
     if(view==="settings"&&(!s?.enabled||!s?.installed))monitorSettingsStatus.textContent="Enable Local AI to edit monitoring preferences.";
     if(!adsbAvailable)anomalyRecovery.disabled=true;
     if(!aisAvailable)anomalyAISRecovery.disabled=true;
@@ -1589,6 +1647,29 @@
       s.error || ""].filter(Boolean).join(" · ");
     installError.textContent = actionError || s.error || "";
   }
+  let overviewAlertKey="",overviewActivityKey="";
+  function setOverviewActionStatus(text){
+    const status=by("local-ai-overview-action-status");
+    status.textContent=text;status.hidden=!text;
+  }
+  function focusOverviewAlert(id){
+    const card=Array.from(by("local-ai-overview-alerts").querySelectorAll("[data-alert-id]")).find(el=>el.dataset.alertId===id);
+    if(card){card.scrollIntoView({block:"start"});card.focus({preventScroll:true});}
+    else{setOverviewActionStatus("Alert changed; refreshing current observations.");lastOverviewRead=0;void readOverview();}
+  }
+  function renderOverviewAlerts(data){
+    const target=by("local-ai-overview-alerts");
+    const active=data?.active||[];
+    const key=active.length?JSON.stringify([active,data.status,active.map(e=>data.checks?.[e.rule]),(data.incident_jobs||[]).filter(job=>active.some(e=>e.id===job.id)),data.recheck]):"";
+    if(key!==overviewAlertKey){
+      const expanded=new Set(Array.from(target.querySelectorAll("[data-alert-id]")).filter(card=>card.querySelector("details")?.open).map(card=>card.dataset.alertId));
+      target.replaceChildren();
+      if(active.length)activeAlerts(data,target,true);
+      for(const card of target.querySelectorAll("[data-alert-id]"))if(expanded.has(card.dataset.alertId))card.querySelector("details").open=true;
+      overviewAlertKey=key;
+    }
+    target.hidden=!active.length;
+  }
   function renderOverview(){
     const available=snapshot?.enabled&&snapshot?.installed;
     const data=available&&!overviewError?overviewData:null;
@@ -1598,6 +1679,7 @@
     by("local-ai-overview-state").textContent=!snapshot?"Checking station":!available?"Local AI "+(snapshot.installed?"disabled":"not installed"):overviewError?"Observations unavailable":overviewReading&&!data?"Checking station":summary.title;
     by("local-ai-overview-summary").textContent=!snapshot?"Reading station status.":!available?"Open Settings to install or enable Local AI.":overviewError||summary.summary;
     by("local-ai-overview-time").textContent=data?.observed_utc?"Observed "+localHealthTime(data.observed_utc)+" (local)":"No current observation";
+    renderOverviewAlerts(data);
     const groups={
       station:["ais_service","adsb_service","ais_input","adsb_samples","usb_identity","ram","disk","temperature","load"],
       maritime:["ais_motion","ais_course","ais_loop","ais_consistency","ais_density"],
@@ -1606,17 +1688,33 @@
     };
     for(const el of overview.querySelectorAll("[data-ai-overview-status]")){
       const [label,state]=groupOverview(data,groups[el.dataset.aiOverviewStatus]||[],summary.fresh);
-      el.textContent=label;el.dataset.state=state;
+      const matching=(data?.active||[]).filter(e=>groups[el.dataset.aiOverviewStatus]?.includes(e.rule));
+      el.textContent=matching.length?matching.length+" open alert"+(matching.length===1?"":"s"):label;el.dataset.state=state;
+      const button=el.closest("button");
+      if(matching.length)button.dataset.overviewAlertId=matching[0].id;
+      else delete button.dataset.overviewAlertId;
     }
     const activity=by("local-ai-overview-activity");
-    activity.replaceChildren();
-    for(const event of (data?.history||[]).slice(0,3)){
-      const row=document.createElement("div"),title=document.createElement("strong"),sub=document.createElement("span");
-      title.textContent=event.title||event.rule;
-      sub.textContent=String(event.transition||"observation").replaceAll("_"," ")+" · "+localHealthTime(event.timestamp);
-      row.append(title,sub);activity.append(row);
+    const history=(data?.history||[]).slice(0,3);
+    const historyKey=JSON.stringify([!!data,history,(data?.active||[]).map(e=>e.id)]);
+    if(historyKey!==overviewActivityKey){
+      activity.replaceChildren();
+      for(const event of history){
+        const row=document.createElement("button"),title=document.createElement("strong"),sub=document.createElement("span");
+        row.type="button";row.className="ai-recent-episode";row.dataset.episodeId=event.id;
+        title.textContent=event.title||event.rule;
+        sub.textContent=String(event.transition||"observation").replaceAll("_"," ")+" · "+localHealthTime(event.timestamp);
+        row.append(title,sub);
+        row.addEventListener("click",()=>{
+          if((overviewData?.active||[]).some(e=>e.id===event.id))focusOverviewAlert(event.id);
+          else switchView("intelligence_feed",{feedId:event.id});
+        });
+        activity.append(row);
+      }
+      if(!activity.childElementCount)activity.textContent=data?"No recent retained transitions.":"Waiting for observations.";
+      overviewActivityKey=historyKey;
     }
-    if(!activity.childElementCount)activity.textContent=data?"No recent retained transitions.":"Waiting for observations.";
+    for(const button of activity.querySelectorAll("button"))button.disabled=pending||!available||!!snapshot?.busy;
     by("local-ai-overview-voice").textContent="Voice alerts · "+(voiceEnabled?document.hidden?"paused while browser hidden":"enabled in this tab":"off in this tab");
   }
   async function readOverview(){
@@ -1637,7 +1735,7 @@
       }
     }finally{
       overviewReading=false;
-      if(isOverviewView()){if(requestedView!==view)lastOverviewRead=0;render();}
+      if(isOverviewView()){if(requestedView!==view)lastOverviewRead=0;render();if(view==="overview")void refreshReplayAvailability();}
     }
   }
   function schedule() {
@@ -1729,5 +1827,5 @@
   if (visible()) refresh();
   updateAnomalyBadge();
   setInterval(()=>{if(!document.hidden){updateAnomalyBadge();updateReplayLinks();void refreshReplayAvailability();}},30000);
-  document.addEventListener("visibilitychange",()=>{if(!document.hidden){updateReplayLinks();if(visible()&&inspectData.querySelector("[data-ais-replay-confirmed]"))void refreshReplayAvailability(true);}});
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden){updateReplayLinks();if(visible()&&visibleReplayRoot()?.querySelector("[data-ais-replay-confirmed]"))void refreshReplayAvailability(true);}});
 })();
