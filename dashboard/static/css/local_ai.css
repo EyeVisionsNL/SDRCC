@@ -405,14 +405,16 @@
     content:"";
     position:absolute;
     z-index:0;
-    width:76px;
-    height:76px;
-    top:-45px;
-    right:-23px;
-    border-radius:50%;
-    background:color-mix(in srgb,var(--ai-accent) 16%,transparent);
-    /* Clip just the decoration to the card's top/right edges, not its contents. */
-    clip-path:inset(45px 23px 0 0 round 0 9px 0 0);
+    width:53px;
+    height:31px;
+    top:0;
+    right:0;
+    border-top-right-radius:8px;
+    /* Visible part of the Mission Control circle (76px, top -45, right -23).
+       Keep the entire pseudo-element inside the card's scrollable bounds. */
+    background:radial-gradient(circle 38px at 38px -7px,
+        color-mix(in srgb,var(--ai-accent) 16%,transparent) 37.5px,
+        transparent 38px);
     pointer-events:none;
 }
 #tab-intelligence .ai-card {isolation:isolate;}

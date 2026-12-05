@@ -109,8 +109,8 @@ try {
     else assert(rect(settings).top>=rect(voice).bottom,"Narrow settings order must keep operational controls together");
     for(const panel of [management,monitor,voice,settings,by("local-ai-panel"),overview,observer]){
         const corner=getComputedStyle(panel,"::after");
-        assert(corner.content==='""' && corner.width==="76px" && corner.height==="76px" && corner.top==="-45px" && corner.right==="-23px","Missing shared SDRCC corner accent");
-        assert(corner.pointerEvents==="none" && corner.clipPath!=="none","Corner must not intercept controls or overflow");
+        assert(corner.content==='""' && corner.width==="53px" && corner.height==="31px" && corner.top==="0px" && corner.right==="0px" && corner.backgroundImage.includes("radial-gradient"),"Missing shared SDRCC corner accent");
+        assert(corner.pointerEvents==="none" && corner.borderTopRightRadius==="8px","Corner must not intercept controls or overflow");
     }
     by("local-ai-voice-choice-field").hidden=false;
     by("local-ai-voice-prepare").hidden=false;
