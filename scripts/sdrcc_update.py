@@ -496,6 +496,19 @@ def finish_ais_viewer(project, viewer, change, helper):
     return restored, viewer
 
 
+def repair_optional_rws(source, project, install_user):
+    """Use only the manifest-verified downloaded migration."""
+    selected = run([project / "venv/bin/python", "-c",
+                    'from core.features import feature_enabled; print("yes" if feature_enabled("ais") else "no")'],
+                   cwd=project, user=install_user, timeout=30, check=True).stdout.strip()
+    if selected != "yes":
+        return {"ok": True, "state": "not_needed", "message": "AIS not selected."}
+    helper = runpy.run_path(str(source / "scripts/install/repair_rws_relay.py"))
+    result = helper["repair"]()
+    log(result["message"])
+    return result
+
+
 def install_privileged_helpers(source: Path, install_user: str) -> None:
     helpers = {
         "scripts/sdrcc_apply_receiver_roles.py": "/usr/local/sbin/sdrcc-apply-receiver-roles",
@@ -686,6 +699,23 @@ def worker() -> int:
                                  source_channel=branch, audio_setup_attempted=True,
                                  ais_plugin_viewer=viewer, service_restore=service_restore)
                     return 0 if ok else 1
+                rws_needed = run([project / "venv/bin/python", "-c",
+                                  'from core.update_manager import rws_repair_required; print("yes" if rws_repair_required() else "no")'],
+                                 cwd=project, user=install_user, timeout=30, check=True).stdout.strip() == "yes"
+                if rws_needed:
+                    write_status("installing", "Repairing optional RWS data relay.",
+                                 current_version=current, target_version=target)
+                    rws = repair_optional_rws(source, project, install_user)
+                    service_restore = restore_update_service_plan(project)
+                    ok = rws.get("ok") and service_restore.get("ok")
+                    message = rws["message"]
+                    if service_restore.get("errors"):
+                        message += " Receiver service restore requires attention."
+                    write_status("success" if ok else "failed", message,
+                                 current_version=current, target_version=target, installed_version=current,
+                                 source_channel=branch, audio_setup_attempted=True,
+                                 rws_relay=rws, service_restore=service_restore)
+                    return 0 if ok else 1
                 write_status("installing", "Completing audio processing and ISS SSTV decoder setup.",
                              current_version=current, target_version=target)
                 if not prepare_audio_dependencies(source, project):
@@ -801,6 +831,7 @@ def worker() -> int:
             retire_legacy_external_updater()
             viewer, change, helper = repair_ais_viewer(source, project, install_user)
             service_restore, viewer = finish_ais_viewer(project, viewer, change, helper)
+            rws = repair_optional_rws(source, project, install_user)
             success_message = (
                 f"SDRCC updated successfully to {target}."
                 + ("" if audio_setup_ok else " Audio/SSTV dependency setup needs completion; use Complete audio setup.")
@@ -811,6 +842,8 @@ def worker() -> int:
                 success_message += " Optional Mobile AIS map bridge is not installed; inspect update log."
             if viewer and viewer.get("state") == "blocked":
                 success_message += " AIS plugin viewer needs attention; standard viewer retained."
+            if not rws.get("ok"):
+                success_message += " Optional RWS relay needs attention; inspect update log."
 
 
             write_status(
@@ -826,6 +859,7 @@ def worker() -> int:
                 service_restore=service_restore,
                 ais_mobile_bridge=ais_mobile_bridge,
                 ais_plugin_viewer=viewer,
+                rws_relay=rws,
             )
             log(f"Managed update completed via {branch}: {current} -> {target}")
             return 0
