@@ -625,7 +625,8 @@
     if(!Number.isFinite(first)||!Number.isFinite(confirmed)||first>confirmed||confirmed>now+30000)return null;
     const base=new URL(pageURL);
     if(!["http:","https:"].includes(base.protocol))return null;
-    const url=new URL("/",base);url.port=Number(port)===8120?"8120":"8119";url.username="";url.password="";
+    const url=new URL("/",base);const selectedPort=Number(port);
+    url.port=Number.isInteger(selectedPort)&&selectedPort>=8120&&selectedPort<=8129?String(selectedPort):"8119";url.username="";url.password="";
     url.searchParams.set("tab","map");url.searchParams.set("zoom","14");
     url.searchParams.set("sdrccReplayMmsi",String(vessel.mmsi));
     url.searchParams.set("sdrccReplayFirst",String(Math.floor(first/1000)));

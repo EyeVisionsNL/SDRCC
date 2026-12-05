@@ -190,9 +190,13 @@ def ais_viewer_status():
     try:
         raw = json.loads(AIS_VIEWER_STATUS_FILE.read_text(encoding="utf-8"))
         state = raw.get("state")
-        if state in ("configured", "verified", "legacy", "blocked"):
-            return {"state":state, "port":8120 if state in ("configured", "verified") else 8119,
-                    "message":str(raw.get("message", ""))[:250]}
+        port = raw.get("port")
+        if state in ("configured", "verified"):
+            if type(port) is not int or not 8120 <= port <= 8129:
+                return {"state":"blocked", "port":8119, "message":"Invalid saved AIS plugin viewer port; repair required."}
+            return {"state":state, "port":port, "message":str(raw.get("message", ""))[:250]}
+        if state in ("legacy", "blocked"):
+            return {"state":state, "port":8119, "message":str(raw.get("message", ""))[:250]}
     except (OSError, ValueError, AttributeError):
         pass
     return {"state":"pending", "port":8119, "message":"AIS plugin viewer setup pending."}

@@ -651,8 +651,11 @@ let aisViewerPort=8119;
 function defaultAisMapUrl(){return location.protocol+"//"+location.hostname+":"+aisViewerPort+"/"}
 function configuredAisMapUrl(){
   const saved=localStorage.getItem("sdrcc-mobile-ais");
+  // Old SDRCC default addresses follow the managed selection; preserve
+  // explicit remote host, non-managed port, path or query overrides.
   const legacy=location.protocol+"//"+location.hostname+":8119/";
-  return !saved||saved===legacy?defaultAisMapUrl():saved;
+  const oldManaged=location.protocol+"//"+location.hostname+":8120/";
+  return !saved||saved===legacy||saved===oldManaged?defaultAisMapUrl():saved;
 }
 function setMap(id,key){
   const host=location.hostname;
@@ -726,7 +729,7 @@ let highlightReady=false,highlightLastSent="",highlightPending=null;
 function aisHighlightOrigin(){
   try{
     const url=new URL(highlightFrame.src,location.href);
-    if(url.protocol!==location.protocol || url.hostname!==location.hostname || !["8119","8120"].includes(url.port))return null;
+    if(url.protocol!==location.protocol || url.hostname!==location.hostname || !["8119",String(aisViewerPort)].includes(url.port))return null;
     return url.origin;
   }catch(_){return null}
 }
@@ -762,7 +765,7 @@ highlightFrame.addEventListener("load",()=>{
     window.setTimeout(()=>{
       if(!highlightReady)highlightStatus("AIS map reachable, but the SDRCC highlighting plugin is not active yet.");
     },6000);
-  }else highlightStatus("Automatic highlighting requires the local AIS-Catcher map on port 8119 or 8120.");
+  }else highlightStatus("Automatic highlighting requires the local AIS-Catcher map on the configured viewer port.");
 });
 window.addEventListener("message",event=>{
   const origin=aisHighlightOrigin();
@@ -900,7 +903,8 @@ function applyMobileCapabilities(data){
   }
   mobileCapabilitySnapshot=data;
   const previousPort=aisViewerPort;
-  aisViewerPort=Number(data.ais_viewer_port)===8120?8120:8119;
+  const selectedPort=Number(data.ais_viewer_port);
+  aisViewerPort=Number.isInteger(selectedPort)&&selectedPort>=8120&&selectedPort<=8129?selectedPort:8119;
   if(previousPort!==aisViewerPort)$("aisurl").value=configuredAisMapUrl();
   const available=name=>isMobileFeatureAvailable(name);
   for(const button of mobileTabButtons){

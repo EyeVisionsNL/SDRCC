@@ -119,7 +119,10 @@ const root = path.join(__dirname, "..");
   const link=manoeuvreReplay(vessel,confirm+1000,"http://station.local:8080/");
   const target=new URL(link.url);
   assert.equal(target.origin,"http://station.local:8119");
-  assert.equal(new URL(manoeuvreReplay(vessel,confirm+1000,"http://station.local:8080/",8120).url).origin,"http://station.local:8120");
+  for(let port=8120;port<=8129;port++){
+    assert.equal(new URL(manoeuvreReplay(vessel,confirm+1000,"http://station.local:8080/",port).url).origin,"http://station.local:"+port);
+  }
+  assert.equal(new URL(manoeuvreReplay(vessel,confirm+1000,"http://station.local:8080/",8130).url).origin,"http://station.local:8119");
   assert.equal(new URL(manoeuvreReplay(vessel,confirm+1000,"http://station.local:8080/",9999).url).origin,"http://station.local:8119");
   assert.equal(target.searchParams.get("sdrccReplayMmsi"),vessel.mmsi);
   assert.equal(target.searchParams.get("sdrccReplayFirst"),String(first/1000));
