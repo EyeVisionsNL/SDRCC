@@ -1862,13 +1862,20 @@
                     <label class="ai-field" id="local-ai-voice-choice-field" hidden><span>Voice</span><select id="local-ai-voice-choice"></select></label>
                     <label class="ai-voice-volume"><span>Volume</span><input type="range" id="local-ai-voice-volume" min="0" max="100" step="5" value="80"><span id="local-ai-voice-volume-value">80%</span></label>
                     <div class="ai-voice-actions">
+                    <label><input type="checkbox" id="local-ai-voice-technical" checked> Technical alerts</label>
+                    <label><input type="checkbox" id="local-ai-voice-recovery" checked> Automatic recovery</label>
+                    <label data-ai-requires="ais"><input type="checkbox" id="local-ai-voice-maritime" checked> Maritime anomalies</label>
+                    <label data-ai-requires-adsb><input type="checkbox" id="local-ai-voice-aviation" checked> Aviation anomalies</label>
+                    <label><input type="checkbox" id="local-ai-voice-reception"> Reception / traffic changes</label>
+                    <label><input type="checkbox" id="local-ai-voice-cleared"> Return to normal</label>
+                    <label><input type="checkbox" id="local-ai-voice-remember" checked> Restore voice alerts after reload</label>
                     <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-prepare" hidden>Prepare voice</button>
                     <span class="ai-subtitle" id="local-ai-voice-prepare-status" role="status"></span>
                     <a class="ai-subtitle" id="local-ai-voice-credit" href="https://github.com/OHF-Voice/piper1-gpl" target="_blank" rel="noopener noreferrer" hidden>Piper · voice model credit</a>
                     <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-toggle">Enable voice alerts</button>
                     <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-test">Test voice</button>
                     </div>
-                    <span class="ai-subtitle" id="local-ai-voice-status" role="status">Off · this browser tab only. Local speech for confirmed technical alerts and automatic recovery events.</span>
+                    <span class="ai-subtitle" id="local-ai-voice-status" role="status">Off · local speech for selected new alerts. Browser playback may require a click after reload.</span>
                 </div>
     
                 </section>

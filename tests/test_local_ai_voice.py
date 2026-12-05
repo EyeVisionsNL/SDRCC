@@ -7,7 +7,7 @@ from unittest.mock import patch
 from core import local_ai_voice as voice, local_ai_recovery as recovery
 
 class VoiceTests(unittest.TestCase):
-    def test_confirmed_technical_events_only_and_no_new_storage(self):
+    def test_confirmed_events_capability_filter_and_no_new_storage(self):
         now=1795887600
         def event(rule,transition,offset,identifier):
             return {"id":identifier,"rule":rule,"transition":transition,
@@ -25,6 +25,22 @@ class VoiceTests(unittest.TestCase):
             self.assertNotIn("private",str(result))
             self.assertEqual(list(root.iterdir()),[])
             self.assertEqual(voice.snapshot(root,dict(data,status="paused"),{"ais":True,"adsb":True},now=now)["events"],[])
+
+    def test_maritime_aviation_and_reception_voice_events(self):
+        now=1795887600
+        rules=("ais_course","ais_loop","ais_consistency","ais_motion","adsb_fields",
+               "ais_rate","adsb_density","load")
+        history=[{"id":rule,"rule":rule,"transition":"opened",
+                  "timestamp":datetime.fromtimestamp(now-5,timezone.utc).isoformat(),
+                  "detail":"untrusted vessel text"} for rule in rules]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            data={"enabled":True,"status":"monitoring","history":history}
+            result=voice.snapshot(root,data,{"ais":True,"adsb":True},now=now)
+            self.assertEqual({e["code"] for e in result["events"]},{r+"_opened" for r in rules})
+            self.assertNotIn("untrusted",str(result))
+            result=voice.snapshot(root,data,{"ais":False,"adsb":False},now=now)
+            self.assertEqual([e["code"] for e in result["events"]],["load_opened"])
 
     def test_recovery_events_use_classified_history_and_exclude_old_manual_retries(self):
         now=1795887600

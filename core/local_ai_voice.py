@@ -1,4 +1,4 @@
-"""Offline spoken technical alerts projected from existing incident history.
+"""Offline spoken station alerts projected from existing incident history.
 
 Read-only; no detector, worker, receiver control, cloud request or model.
 Only fixed phrases are synthesized. Raw logs and user text are never spoken.
@@ -36,6 +36,16 @@ _RULE_LABELS = {
     "ram": "Available memory",
     "disk": "Free disk space",
     "temperature": "CPU temperature",
+    "ais_motion": "A I S reported speed",
+    "ais_course": "A I S reported course",
+    "ais_loop": "A I S movement pattern",
+    "ais_consistency": "A I S report consistency",
+    "adsb_fields": "A D S B report quality",
+    "ais_rate": "A I S message rate",
+    "ais_density": "A I S traffic density",
+    "adsb_rate": "A D S B message rate",
+    "adsb_density": "A D S B traffic density",
+    "load": "CPU load",
 }
 PHRASES = {
     "test": "S D R Control Center voice alerts are active.",
@@ -48,6 +58,16 @@ PHRASES = {
     "ram_opened": "Warning. Available memory is low.",
     "disk_opened": "Warning. Free disk space is low.",
     "temperature_opened": "Warning. CPU temperature threshold exceeded.",
+    "ais_motion_opened": "A sudden reported vessel speed reduction has been detected.",
+    "ais_course_opened": "An unusual reported vessel course change has been detected.",
+    "ais_loop_opened": "A possible circular vessel movement has been detected.",
+    "ais_consistency_opened": "Inconsistent vessel speed or position reports have been detected.",
+    "adsb_fields_opened": "Unusual A D S B report quality has been detected. Check the dashboard.",
+    "ais_rate_opened": "The received A I S message rate is unusually low.",
+    "ais_density_opened": "The received vessel traffic density is unusual.",
+    "adsb_rate_opened": "The received A D S B message rate is unusually low.",
+    "adsb_density_opened": "The received aircraft traffic density is unusual.",
+    "load_opened": "Warning. CPU load threshold exceeded.",
 }
 for _rule, _label in _RULE_LABELS.items():
     PHRASES[_rule+"_cleared"] = _label+" check has returned to normal."
@@ -168,6 +188,16 @@ DUTCH = {
     "ram_opened": "Let op. Er is weinig werkgeheugen beschikbaar.",
     "disk_opened": "Let op. Er is weinig vrije schijfruimte beschikbaar.",
     "temperature_opened": "Let op. De processortemperatuur is te hoog.",
+    "ais_motion_opened": "Een plotselinge gemelde snelheidsafname van een schip is gedetecteerd.",
+    "ais_course_opened": "Een opvallende gemelde koerswijziging van een schip is gedetecteerd.",
+    "ais_loop_opened": "Een mogelijk cirkelende scheepsbeweging is gedetecteerd.",
+    "ais_consistency_opened": "Inconsistente snelheids- of positiemeldingen van een schip zijn gedetecteerd.",
+    "adsb_fields_opened": "Opvallende kwaliteit van A D S B meldingen is gedetecteerd. Controleer het dashboard.",
+    "ais_rate_opened": "Het aantal ontvangen A I S berichten is ongebruikelijk laag.",
+    "ais_density_opened": "De ontvangen scheepvaartdichtheid is afwijkend.",
+    "adsb_rate_opened": "Het aantal ontvangen A D S B berichten is ongebruikelijk laag.",
+    "adsb_density_opened": "De ontvangen luchtvaartdichtheid is afwijkend.",
+    "load_opened": "Let op. De processorbelasting is te hoog.",
 }
 for _rule, _label in {
     "usb_identity": "De USB ontvangeridentiteit",
@@ -179,6 +209,16 @@ for _rule, _label in {
     "ram": "Het beschikbare werkgeheugen",
     "disk": "De vrije schijfruimte",
     "temperature": "De processortemperatuur",
+    "ais_motion": "De gemelde vaarsnelheid",
+    "ais_course": "De gemelde scheepskoers",
+    "ais_loop": "Het scheepsbewegingspatroon",
+    "ais_consistency": "De consistentie van A I S meldingen",
+    "adsb_fields": "De kwaliteit van A D S B meldingen",
+    "ais_rate": "Het aantal ontvangen A I S berichten",
+    "ais_density": "De ontvangen scheepvaartdichtheid",
+    "adsb_rate": "Het aantal ontvangen A D S B berichten",
+    "adsb_density": "De ontvangen luchtvaartdichtheid",
+    "load": "De processorbelasting",
 }.items():
     DUTCH[_rule+"_cleared"] = _label+" is weer normaal."
 for _prefix,_label in (("ais","De A I S ontvanger"),("adsb","De A D S B ontvanger"),("receiver","De ontvanger")):
@@ -346,7 +386,7 @@ def prepare_piper(ai_dir, voice, progress, check):
              "--index-url","https://pypi.org/simple","--only-binary=:all:","--no-cache-dir",
              "--retries","2","--timeout","30","piper-tts=="+PIPER_VERSION],600)
         check()
-        progress("Pre-rendering all fixed technical alerts with Piper…")
+        progress("Pre-rendering all fixed station alerts with Piper…")
         # Keep inference on one CPU where Linux affinity is available.
         runner=[]
         taskset=shutil.which("taskset")

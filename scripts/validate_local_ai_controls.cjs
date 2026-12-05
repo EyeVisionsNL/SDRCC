@@ -43,7 +43,7 @@ const root = path.join(__dirname, "..");
   assert(ui.includes('Time (local)') && ui.includes('dataset.recoveryOutcome'), "Recovery outcome styling missing");
   assert(ui.includes('heading.textContent="Active alerts"') && ui.includes('api("anomaly-action"') && ui.includes('activeAlerts(data,target,true)'), "Actionable technical alerts missing");
   assert(ui.includes('anomalyCount.addEventListener("click"'), "Alert badge navigation missing");
-  const voiceSource=ui.slice(ui.indexOf("  function selectVoiceEvents("),ui.indexOf("  function stopVoice("));
+  const voiceSource=ui.slice(ui.indexOf("  function voiceCategory("),ui.indexOf("  function paintVoiceOverview("));
   const selectVoiceEvents=new Function(voiceSource+"\nreturn selectVoiceEvents;")();
   const seen=new Map(), baseline=1000, batch={epoch:1040,events:[
     {id:"old",code:"usb_identity_opened",epoch:999},
@@ -56,6 +56,18 @@ const root = path.join(__dirname, "..");
   assert.deepEqual(selectVoiceEvents(batch,baseline,seen),[]);
   assert.deepEqual(selectVoiceEvents(batch,1040,new Map()),[]);
   assert.deepEqual(selectVoiceEvents({epoch:1200,events:batch.events},baseline,seen),[]);
+  const selection={epoch:1040,events:[
+    {id:"m",code:"ais_course_opened",epoch:1001},
+    {id:"r",code:"ais_rate_opened",epoch:1002},
+    {id:"c",code:"ram_cleared",epoch:1003},
+    {id:"a",code:"adsb_fields_opened",epoch:1004},
+    {id:"t",code:"usb_identity_opened",epoch:1005},
+    {id:"u",code:"adsb_failed",epoch:1006}]};
+  assert.deepEqual(selectVoiceEvents(selection,1000,new Map(),{technical:true,recovery:true,maritime:true,aviation:true,reception:false,cleared:false}).map(e=>e.id),["t","u","m"]);
+  assert.deepEqual(selectVoiceEvents(selection,1000,new Map(),{technical:false,recovery:false,maritime:false,aviation:true,reception:false,cleared:false}).map(e=>e.id),["a"]);
+  for(const key of ["technical","recovery","maritime","aviation","reception","cleared","remember"])assert(section.includes('id="local-ai-voice-'+key+'"'));
+  assert(ui.includes('enabled:voiceRequested&&voiceCategoryFields.remember.checked'));
+  assert(ui.includes('restoreVoiceIfReady(s);'));
   assert(ui.includes('voiceBaseline=data.voice.epoch'));
   assert(ui.includes('voiceEnabled?"?voice=1":""'));
   for(const id of ["voice-toggle","voice-test","voice-engine","voice-language","voice-choice","voice-volume","voice-prepare"])assert(section.includes('id="local-ai-'+id+'"'));

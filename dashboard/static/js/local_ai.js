@@ -966,8 +966,10 @@
     for(const [id,label] of choices){const option=document.createElement("option");option.value=id;option.textContent=label;voiceChoice.append(option);}
     voiceChoice.value=choices.some(v=>v[0]===preferred)?preferred:choices[0][0];
   }
+  const voiceCategoryFields=Object.fromEntries(["technical","recovery","maritime","aviation","reception","cleared","remember"].map(key=>[key,by("local-ai-voice-"+key)]));
+  function voiceCategories(){return Object.fromEntries(Object.entries(voiceCategoryFields).map(([key,field])=>[key,field.checked]));}
   function saveVoicePreferences(){
-    try{localStorage.setItem("sdrcc-voice-preferences",JSON.stringify({engine:voiceEngine.value,language:voiceLanguage.value,voice:voiceChoice.value,volume:Number(voiceVolume.value)}));}catch(_){}
+    try{localStorage.setItem("sdrcc-voice-preferences",JSON.stringify({engine:voiceEngine.value,language:voiceLanguage.value,voice:voiceChoice.value,volume:Number(voiceVolume.value),categories:voiceCategories(),enabled:voiceRequested&&voiceCategoryFields.remember.checked}));}catch(_){}
   }
   let voicePrefs={};
   try{voicePrefs=JSON.parse(localStorage.getItem("sdrcc-voice-preferences")||"{}")||{};}catch(_){}
@@ -975,6 +977,14 @@
   voiceLanguage.value=voicePrefs.language==="nl"?"nl":"en";
   setVoiceOptions(voicePrefs.voice);
   voiceVolume.value=Number.isFinite(voicePrefs.volume)?Math.max(0,Math.min(100,voicePrefs.volume)):80;
+  for(const [key,field] of Object.entries(voiceCategoryFields)){
+    if(typeof voicePrefs.categories?.[key]==="boolean")field.checked=voicePrefs.categories[key];
+    field.addEventListener("change",()=>{
+      saveVoicePreferences();
+      voiceQueue=voiceQueue.filter(event=>voiceAllowed(event.code,voiceCategories()));
+      if(key==="remember"&&!field.checked&&!voiceEnabled&&!voicePlaying){voiceRequested=false;saveVoicePreferences();paintVoiceOverview();}
+    });
+  }
   function voiceAudioURL(code,engine,language,voice){
     return "/api/local-ai/voice-audio/"+encodeURIComponent(code)+"?"+new URLSearchParams({engine,language,voice}).toString();
   }
@@ -994,9 +1004,26 @@
     }
     voicePrepareStatus.textContent=preparing?(state.progress||"Starting voice preparation…"):piper?(state.error?state.error:isReady?"Ready · cached offline audio.":"Download only this voice and prepare offline audio."):(voiceLanguage.value==="nl"?"Basic Dutch voice requires eSpeak.":"Basic English · Flite or eSpeak.");
   }
+  let voiceRequested=voicePrefs.enabled===true&&voiceCategoryFields.remember.checked,voiceRestoreAttempted=false;
   let voiceEnabled=false, voiceAudio=null, voiceBaseline=null, voiceSeen=new Map(),
       voiceQueue=[], voiceGeneration=0, voicePlaying=false, anomalyPollBusy=false;
-  function selectVoiceEvents(batch,baseline,seen){
+  function voiceCategory(code){
+    if(/_(attempt|verified|failed|attention)$/.test(code))return "recovery";
+    if(/^ais_(motion|course|loop|consistency)_/.test(code))return "maritime";
+    if(/^adsb_fields_/.test(code))return "aviation";
+    if(/^(ais|adsb)_(rate|density)_/.test(code))return "reception";
+    return "technical";
+  }
+  function voiceAllowed(code,preferences){
+    return preferences[voiceCategory(code)]!==false&&(!code.endsWith("_cleared")||preferences.cleared===true);
+  }
+  function voicePriority(event){
+    return {technical:0,recovery:1,maritime:2,aviation:2,reception:3}[voiceCategory(event.code)];
+  }
+  function prioritizeVoice(events){
+    return events.sort((a,b)=>voicePriority(a)-voicePriority(b)||a.epoch-b.epoch).slice(0,3);
+  }
+  function selectVoiceEvents(batch,baseline,seen,preferences={technical:true,recovery:true,maritime:true,aviation:true,reception:true,cleared:true}){
     if(!Number.isFinite(batch?.epoch)||!Number.isFinite(baseline))return [];
     for(const [id,stamp] of seen)if(batch.epoch-stamp>120)seen.delete(id);
     const fresh=[];
@@ -1005,24 +1032,27 @@
          typeof event.code!=="string"||!/^[a-z_]+$/.test(event.code)||event.code==="test"||
          event.epoch<=baseline||batch.epoch-event.epoch>120||event.epoch>batch.epoch||seen.has(event.id))continue;
       seen.set(event.id,event.epoch);
-      fresh.push(event);
+      if(voiceAllowed(event.code,preferences))fresh.push(event);
     }
     // A burst of incidents must not produce an unbounded audio queue.
-    return fresh.sort((a,b)=>a.epoch-b.epoch).slice(-3);
+    return prioritizeVoice(fresh);
+  }
+  function paintVoiceOverview(){
+    by("local-ai-overview-voice").textContent="Voice alerts · "+(voiceEnabled?document.hidden?"paused while browser hidden":"enabled in this tab":voiceRequested?"saved · enable or test if playback is blocked":"off in this tab");
   }
   function stopVoice(message="Off · this browser tab only."){
     voiceEnabled=false;voiceGeneration++;voiceBaseline=null;voiceSeen.clear();voiceQueue=[];
     voicePlaying=false;
     if(voiceAudio){voiceAudio.onended=null;voiceAudio.onerror=null;voiceAudio.pause();}
     voiceToggle.textContent="Enable voice alerts";
-    voiceStatus.textContent=message;
+    voiceStatus.textContent=message;paintVoiceOverview();
   }
   function playVoice(code,done){
     if(!voiceAudio)voiceAudio=new Audio();
     const generation=voiceGeneration;
     voicePlaying=true;
     voiceAudio.onended=()=>{if(generation===voiceGeneration){voicePlaying=false;done();}};
-    const fail=()=>{if(generation===voiceGeneration)stopVoice("Voice unavailable or playback blocked. Use Test voice to retry.");};
+    const fail=()=>{if(generation===voiceGeneration)stopVoice("Voice unavailable or playback blocked. Use Enable voice alerts or Test voice to retry.");};
     voiceAudio.onerror=fail;
     voiceAudio.volume=Number(voiceVolume.value)/100;
     voiceAudio.src=voiceAudioURL(code,voiceEngine.value,voiceLanguage.value,voiceChoice.value);
@@ -1031,9 +1061,11 @@
   function drainVoice(){
     if(!voiceEnabled||voicePlaying||document.hidden||!voiceQueue.length)return;
     const event=voiceQueue.shift();
+    if(!voiceAllowed(event.code,voiceCategories())){drainVoice();return;}
     playVoice(event.code,drainVoice);
   }
   function testVoice(arm){
+    if(arm){voiceRequested=true;voiceRestoreAttempted=true;saveVoicePreferences();}
     stopVoice();
     const generation=voiceGeneration;
     voiceStatus.textContent="Playing local voice test…";
@@ -1042,14 +1074,14 @@
       if(arm){
         voiceEnabled=true;voiceBaseline=null;
         voiceToggle.textContent="Disable voice alerts";
-        voiceStatus.textContent="Voice enabled · waiting for live alert baseline.";
+        voiceStatus.textContent="Voice enabled · waiting for live alert baseline.";paintVoiceOverview();
         void updateAnomalyBadge();
       }else voiceStatus.textContent="Voice test finished · alerts off.";
     });
   }
   for(const field of [voiceEngine,voiceLanguage,voiceChoice])field.addEventListener("change",()=>{
     if(field===voiceLanguage)setVoiceOptions();
-    stopVoice("Off · voice selection changed. Test or enable again.");
+    stopVoice("Off · voice selection changed. Test or enable again.");voiceRestoreAttempted=false;
     saveVoicePreferences();renderVoiceControls(snapshot);
   });
   voiceVolume.addEventListener("input",()=>{
@@ -1066,14 +1098,23 @@
       voiceStatus.textContent=err.message;
     }finally{voicePreparePending=false;renderVoiceControls(snapshot);schedule();}
   });
-  voiceToggle.addEventListener("click",()=>voiceEnabled||voicePlaying?stopVoice():testVoice(true));
-  voiceTest.addEventListener("click",()=>testVoice(voiceEnabled));
+  voiceToggle.addEventListener("click",()=>{
+    if(voiceEnabled||voicePlaying){voiceRequested=false;voiceRestoreAttempted=true;saveVoicePreferences();stopVoice();}
+    else testVoice(true);
+  });
+  voiceTest.addEventListener("click",()=>testVoice(voiceRequested||voiceEnabled));
+  function restoreVoiceIfReady(s){
+    if(!voiceRequested||voiceRestoreAttempted||voiceEnabled||voicePlaying||document.hidden||!s?.enabled||!s?.installed||voiceToggle.disabled)return;
+    voiceRestoreAttempted=true;
+    // Attempt the same short test as manual enabling; autoplay denial remains visible.
+    testVoice(true);
+  }
   document.addEventListener("visibilitychange",()=>{
     if(document.hidden&&voiceEnabled){
       voiceGeneration++;voiceBaseline=null;voiceSeen.clear();voiceQueue=[];voicePlaying=false;
       if(voiceAudio){voiceAudio.onended=null;voiceAudio.onerror=null;voiceAudio.pause();}
       voiceStatus.textContent="Voice paused · dashboard not visible.";
-    }else if(!document.hidden&&voiceEnabled)void updateAnomalyBadge();
+    }else if(!document.hidden){if(voiceEnabled)void updateAnomalyBadge();else restoreVoiceIfReady(snapshot);}
   });
   async function updateAnomalyBadge(){
     if((!anomalyCount&&!voiceEnabled)||anomalyPollBusy)return;
@@ -1085,7 +1126,7 @@
       if(anomalyCount){
         anomalyCount.hidden=!data.enabled||!count;
         anomalyCount.textContent=String(count||"");
-        anomalyCount.title=count+" open technical alerts · click to view";
+        anomalyCount.title=count+" open alerts · click to view";
       }
       if(view==="overview"&&count!==(overviewData?.active||[]).length){lastOverviewRead=0;void readOverview();}
       if(voiceEnabled&&generation===voiceGeneration&&!document.hidden){
@@ -1095,10 +1136,10 @@
         }else if(voiceBaseline===null){
           // First observation is a baseline, never a historical replay.
           voiceBaseline=data.voice.epoch;
-          voiceStatus.textContent="Voice enabled · listening for new technical alerts.";
+          voiceStatus.textContent="Voice enabled · listening for selected new alerts.";
         }else{
-          voiceQueue=[...voiceQueue,...selectVoiceEvents(data.voice,voiceBaseline,voiceSeen)].slice(-3);
-          voiceStatus.textContent="Voice enabled · listening for new technical alerts.";
+          voiceQueue=prioritizeVoice([...voiceQueue,...selectVoiceEvents(data.voice,voiceBaseline,voiceSeen,voiceCategories())]);
+          voiceStatus.textContent="Voice enabled · listening for selected new alerts.";
           drainVoice();
         }
       }
@@ -1596,6 +1637,7 @@
     renderRFControls(busy || !s?.enabled || !s?.installed);
     anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalyRecovery.disabled=anomalyAISRecovery.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed || !monitorPrefsReady;
     renderVoiceControls(s);
+    restoreVoiceIfReady(s);
     if(s&&(!s.enabled||!s.installed)&&(voiceEnabled||voicePlaying))stopVoice("Off · Local AI unavailable.");
     if(view==="overview")renderOverview();
     for(const button of page.querySelectorAll("[data-anomaly-action]")) {
@@ -1715,7 +1757,7 @@
       overviewActivityKey=historyKey;
     }
     for(const button of activity.querySelectorAll("button"))button.disabled=pending||!available||!!snapshot?.busy;
-    by("local-ai-overview-voice").textContent="Voice alerts · "+(voiceEnabled?document.hidden?"paused while browser hidden":"enabled in this tab":"off in this tab");
+    paintVoiceOverview();
   }
   async function readOverview(){
     if(!isOverviewView()||!visible()||document.hidden||overviewReading||pending||!snapshot?.enabled||!snapshot?.installed||snapshot.busy)return;
