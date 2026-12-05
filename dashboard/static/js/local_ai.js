@@ -326,7 +326,7 @@
   const inspectQuestion = by("local-ai-inspect-question"), inspectAnswer = by("local-ai-inspect-answer");
   const inspectMetrics = by("local-ai-inspect-metrics"), inspectData = by("local-ai-inspect-data");
   const radius = by("local-ai-radius"), missionPeriod = by("local-ai-mission-period"), briefingDate = by("local-ai-briefing-date"), advisorHours = by("local-ai-advisor-hours");
-  const viewNames = {intelligence_feed:"Intelligence Feed",station_health:"Station Health",maritime:"Maritime Intelligence",reception_performance:"Reception Performance",mission_analyst:"Mission Analyst",aviation:"Aviation Intelligence",station_memory:"Station Memory",anomaly_detection:"Anomaly Detection",daily_briefing:"Daily Briefing",mission_advisor:"Mission Advisor",rf_optimization:"RF Optimization"};
+  const viewNames = {intelligence_feed:"Activity",station_health:"Station Health",maritime:"Maritime Intelligence",reception_performance:"Reception Performance",mission_analyst:"Mission Analyst",aviation:"Aviation Intelligence",station_memory:"Station Memory",anomaly_detection:"Anomaly Detection",daily_briefing:"Daily Briefing",mission_advisor:"Mission Advisor",rf_optimization:"RF Optimization"};
   const defaultQuestions = {
     intelligence_feed:"Summarize recent retained incidents, open alerts and receiver recovery outcomes. Explain limitations and safe checks.",
     station_health:"Assess station health, explain any findings and recommend safe checks.",
@@ -840,7 +840,7 @@
     inspectData.append(section);
   }
   function applyMonitorPreferences(data){
-    if(!data||data.status==="unavailable")return;
+    if(!data||data.status==="unavailable"){monitorPrefsReady=false;return;}
     if(!anomalyDirty){anomalyEnabled.checked=data.enabled;anomalyMqtt.checked=data.mqtt;anomalyAuto.checked=!!data.auto_analysis;anomalyRecovery.checked=!!data.auto_recovery;anomalyAISRecovery.checked=!!data.auto_ais_recovery;}
     monitorPrefsReady=true;
   }
@@ -1444,6 +1444,7 @@
   }
   function switchView(next) {
     if (pending || next === view || !tabs.some(tab=>tab.dataset.aiView===next)) return;
+    if(!["overview","settings"].includes(next)&&(!snapshot?.enabled||!snapshot?.installed||snapshot.busy))return;
     view = next;
     overview.hidden=next!=="overview";settingsView.hidden=next!=="settings";
     by("local-ai-ask-view").hidden = next !== "ask";
@@ -1543,8 +1544,8 @@
       if(!button.dataset.originalDisabled)button.dataset.originalDisabled=String(button.disabled);
       button.disabled=busy || !s?.enabled || !s?.installed || button.dataset.originalDisabled==="true";
     }
-    tabs.forEach(t => { t.disabled = pending; });
-    detailSelect.disabled=pending;
+    tabs.forEach(t => { t.disabled = pending || (t.dataset.aiView!=="overview"&&t.dataset.aiView!=="settings"&&(!s||!s.enabled||!s.installed||s.busy)); });
+    detailSelect.disabled=busy||!s?.enabled||!s?.installed;
     if(view==="overview")renderOverview();
     if(view==="settings"&&(!s?.enabled||!s?.installed))monitorSettingsStatus.textContent="Enable Local AI to edit monitoring preferences.";
     if(!adsbAvailable)anomalyRecovery.disabled=true;

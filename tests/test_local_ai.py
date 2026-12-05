@@ -606,8 +606,16 @@ class LocalAI(unittest.TestCase):
         import re
         template = (Path(__file__).resolve().parents[1] / "dashboard/templates/index.html").read_text()
         labels = re.findall(r'<button\b[^>]*data-ai-view="[^"]+"[^>]*aria-pressed="(?:true|false)"[^>]*>([^<]+)</button>', template)
-        self.assertEqual(len(labels), 12)
-        self.assertTrue(set(labels).issubset({row[0] for row in knowledge.ENTRIES}))
+        self.assertEqual(labels, ["Overview", "Ask AI", "Activity", "Station Memory", "Settings"])
+        entries = {row[0] for row in knowledge.ENTRIES}
+        self.assertTrue(set(labels[:-1]).issubset(entries))
+        self.assertIn("AI Settings", entries)
+        detail = template.split('id="local-ai-detail-select">',1)[1].split("</select>",1)[0]
+        detail_labels = re.findall(r'<option\b[^>]*>([^<]+)</option>',detail)
+        self.assertEqual(len(detail_labels),11)
+        self.assertTrue(set(detail_labels).issubset(entries))
+        self.assertIn("Intelligence → Overview → RF Optimization",knowledge.direct_answer("Waar vind ik RF Optimization?",{}))
+        self.assertIn("Intelligence → Settings",knowledge.direct_answer("Waar vind ik AI Settings?",{}))
         self.assertIsNone(knowledge.direct_answer("Hoeveel AIS berichten vandaag via RF Optimization?", {}))
         self.assertIsNone(knowledge.direct_answer("Stop Radio Receiver", {}))
         self.assertIn("niet ingeschakeld", knowledge.direct_answer("Waar vind ik Radio Receiver?", {"radio_receiver":False}))

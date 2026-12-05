@@ -8,6 +8,9 @@ SOURCE = "SDRCC Application Knowledge"
 # notes or raw logs as application instructions.
 # label, desktop path, aliases, Dutch explanation, English explanation, optional feature
 ENTRIES = (
+    ("Overview", "Intelligence → Overview", ("intelligence overview", "intelligence overzicht"),
+     "Het standaardoverzicht toont recente geplande controles, open meldingen en ontbrekende gegevens. Klik op een onderdeel voor details of open More analyses.",
+     "The default overview shows recent scheduled checks, open alerts and missing data. Select a row for details or expand More analyses.", None),
     ("Ask AI", "Intelligence → Ask AI", ("ask ai", "ask sdrcc", "ai vragen", "vraag stellen"),
      "Stel vragen in je eigen taal. Conversation memory onthoudt maximaal drie recente korte vraag-antwoordparen in dit browsertabblad; New Chat wist deze. Kies voor actuele vervolgvragen opnieuw de juiste databron. Kies Live AIS en een radius van 10, 25, 50 of 100 km rond Home Position; Auto gebruikt 25 km. Kies bij Reception history eventueel een periode. Ontvangstgegevens zijn historische stationsbrede samples, geen unieke aantallen. Vessel Search & History gebruikt de native AIS-Catcher-historie; kies 1, 6, 24 uur of 7 dagen, voor zover gegevens bewaard zijn.",
      "Ask in your own language. Conversation memory retains up to three recent short question-answer pairs in this browser tab; New Chat clears them. Select the appropriate data source for current observations. Select Live AIS and a 10, 25, 50 or 100 km radius around Home Position; Auto uses 25 km. Optionally select a Reception history period. Reception data is historical station-wide samples, not unique counts. Vessel Search & History uses native AIS-Catcher history; choose 1, 6, 24 hours or 7 days, subject to retained points.", None),
@@ -17,7 +20,7 @@ ENTRIES = (
     ("Anomaly Detection", "Intelligence → Activity → Anomaly Detection", ("anomaly detection", "anomaly monitor", "afwijkingen", "technische alarmen"),
      "Bekijk technische afwijkingen. In Intelligence → Settings schakel je met Monitor every minute en Save de periodieke controle in. MQTT technical alerts is optioneel.",
      "Review technical anomalies. In Intelligence → Settings, use Monitor every minute and Save to enable periodic checks. MQTT technical alerts is optional.", None),
-    ("Intelligence Feed", "Intelligence → Activity", ("intelligence feed", "incident feed", "gebeurtenissenoverzicht", "meldingenoverzicht"),
+    ("Activity", "Intelligence → Activity", ("intelligence feed", "incident feed", "gebeurtenissenoverzicht", "meldingenoverzicht"),
      "Bekijk recente samengevoegde waarschuwingen, herstelgebeurtenissen en automatische AI-beoordelingen. Kies Category, Refresh of Analyze with AI. De feed is alleen-lezen.",
      "Review recent grouped alerts, receiver recovery episodes and automatic AI assessments. Choose Category, Refresh or Analyze with AI. The feed is read-only.", None),
     ("Station Memory", "Intelligence → Station Memory", ("station memory", "station geheugen", "notebook", "notitie", "notities"),
