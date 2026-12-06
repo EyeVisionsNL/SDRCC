@@ -300,13 +300,54 @@ class AnomalyTests(unittest.TestCase):
                 monitor.tick(lambda:True,now=340)
             data=monitor.snapshot()
             self.assertEqual(data["active"][0]["rule"],"ais_motion")
-            self.assertNotIn(ident,str(data))
-            self.assertNotIn(ident,(root/anomaly.SOURCE).read_text())
+            evidence=data["active"][0]["local_vessels"][0]
+            self.assertEqual(evidence["mmsi"],ident)
+            self.assertEqual(evidence["measurement"],"SOG 8.0 -> 0.2 -> 0.2 kn; speed reduction 97.5%")
+            self.assertEqual(evidence["first_report_utc"],anomaly.reception.utc(100))
+            self.assertEqual(evidence["confirm_report_utc"],anomaly.reception.utc(340))
+            self.assertEqual(anomaly.Monitor(root).snapshot()["active"][0]["local_vessels"][0],evidence)
+            self.assertNotIn(ident,str(anomaly.model_evidence(data)))
+            self.assertNotIn(ident,str(memory.snapshot(root)))
+            self.assertNotIn(ident,str(anomaly.load(root)["outbox"]))
             self.assertEqual(memory.snapshot(root)["total"],1)
             with patch.object(anomaly,"collect",return_value={"_motion_observations":None}):
                 monitor.tick(lambda:True,now=400)
             self.assertEqual(monitor.snapshot()["checks"]["ais_motion"]["state"],"unknown")
             self.assertEqual(len(monitor.snapshot()["active"]),1)
+
+    def test_speed_drop_evidence_bounded_and_feedback_local(self):
+        identities=[str(244000000+i) for i in range(5)]
+        def points(stamp,speed):
+            return {ident:(stamp,speed,None,51.9,4.3,"TEST CARGO",None,"cargo") for ident in identities}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            reports=[{"_motion_observations":points(stamp,speed)}
+                     for stamp,speed in ((100,8.4),(160,.3),(220,.2),(280,.3))]
+            with patch.object(anomaly,"collect",side_effect=reports):
+                for stamp in (100,160,220,280):
+                    monitor.tick(lambda:True,now=stamp)
+            event=monitor.snapshot()["active"][0]
+            self.assertEqual(event["rule"],"ais_motion")
+            self.assertEqual(len(event["local_vessels"]),3)
+            self.assertEqual(event["local_vessels_omitted"],2)
+            evidence=event["local_vessels"][0]
+            self.assertEqual(evidence["name"],"TEST CARGO")
+            self.assertEqual(evidence["measurement"],"SOG 8.4 -> 0.3 -> 0.3 kn; speed reduction 96.4%")
+            self.assertNotIn("manoeuvre_sample",evidence)
+            with patch.object(anomaly,"instance",return_value=monitor):
+                feed=anomaly.feed_snapshot(root,"maritime",now=280)
+            row=next(row for row in feed["entries"] if row["rule"]=="ais_motion")
+            self.assertEqual(row["local_vessels"],event["local_vessels"])
+            self.assertNotIn(identities[0],str(anomaly.feed_model_evidence(feed)))
+            monitor.normal_manoeuvre("ais_motion",event["id"],0,now=281)
+            self.assertTrue(anomaly.Monitor(root).snapshot()["active"][0]["local_vessels"][0]["normal_manoeuvre_at"])
+            self.assertNotIn(identities[0],str(memory.snapshot(root)))
+            monitor.alert_action("reset","ais_motion",event["id"],now=282)
+            with patch.object(anomaly,"instance",return_value=monitor):
+                feed=anomaly.feed_snapshot(root,"maritime",now=283)
+            row=next(row for row in feed["entries"] if row["rule"]=="ais_motion")
+            self.assertEqual(row["state"],"reset")
+            self.assertEqual(row["local_vessels"][0]["mmsi"],identities[0])
 
     def test_motion_ordinary_validated_only(self):
         now=1770000000

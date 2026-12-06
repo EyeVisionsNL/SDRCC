@@ -178,6 +178,16 @@ const root = path.join(__dirname, "..");
   assert.equal(replayAvailability(1796465000000,8121,observe({now:1796466406,oldest:1796464927,newest:1796466406}),received).state,"available");
   assert(ui.includes('api("replay-status")')&&ui.includes("await refreshReplayAvailability(true)")&&ui.includes("tab.location.replace(plan.url)"));
   assert(ui.includes("appendReplayActions(actions,event)")&&ui.includes("appendReplayActions(actions,entry)"));
+  const ruleSource=ui.slice(ui.indexOf("  function vesselReplayRule("),ui.indexOf("  function appendReplayActions("));
+  const vesselReplayRule=new Function(ruleSource+"\nreturn vesselReplayRule;")();
+  for(const rule of ["ais_motion","ais_course","ais_loop","ais_consistency"])assert(vesselReplayRule(rule));
+  assert(!vesselReplayRule("ais_density"));
+  assert(ui.includes("vesselReplayRule(event.rule)")&&ui.includes("vesselReplayRule(entry.rule)"));
+  const speedVessel={mmsi:vessel.mmsi,first_report_utc:vessel.first_report_utc,confirm_report_utc:vessel.confirm_report_utc,measurement:"SOG 8.4 -> 0.3 -> 0.3 kn; speed reduction 96.4%"};
+  const speedURL=new URL(manoeuvreReplay(speedVessel,confirm+1000,"http://station.local:8080/",8121).url);
+  assert.equal(speedURL.searchParams.get("sdrccReplayMmsi"),speedVessel.mmsi);
+  assert.equal(speedURL.searchParams.get("sdrccReplayFirst"),String(first/1000));
+  assert.equal(speedURL.searchParams.get("sdrccReplayConfirm"),String(confirm/1000));
   const plugin=fs.readFileSync(path.join(root,"dashboard/static/mobile/atis-highlight.pjs"),"utf8");
   // Source/Web/PluginStore.cpp accepts only plugin API headers 3..5.
   // The bridge uses API 5; its own revision belongs in the description.

@@ -745,8 +745,11 @@
     })();
     return replayPoll;
   }
+  function vesselReplayRule(rule){
+    return ["ais_motion","ais_course","ais_loop","ais_consistency"].includes(rule);
+  }
   function appendReplayActions(container,event){
-    if(!aisAvailable||!["ais_course","ais_loop","ais_consistency"].includes(event.rule))return;
+    if(!aisAvailable||!vesselReplayRule(event.rule))return;
     const vessels=event.local_vessels||[];
     for(const vessel of vessels){
       const port=Number(document.body?.dataset?.aisViewerPort)||8119;
@@ -792,7 +795,7 @@
       (v.name || "Name unavailable") + " · MMSI " + v.mmsi + " · " + v.measurement +
       " · Reports (local, estimated): " + localHealthTime(v.first_report_utc) + " → " + localHealthTime(v.confirm_report_utc)+(v.normal_manoeuvre_at?" · Operator: normal manoeuvre":""));
     if (event.local_vessels_omitted) rows.push(event.local_vessels_omitted + " additional matching vessel(s) not retained.");
-    if (!rows.length && ["ais_course","ais_loop","ais_consistency"].includes(event.rule)) rows.push("Vessel evidence not retained for this alert.");
+    if (!rows.length && vesselReplayRule(event.rule)) rows.push("Vessel evidence not retained for this alert. Replay unavailable.");
     return rows;
   }
   function activeAlerts(data,target=inspectData,compact=false) {
@@ -824,7 +827,7 @@
       const actions=document.createElement("div");actions.className="ai-alert-actions";
       appendReplayActions(actions,event);
       actions.append(alertButton(event.acknowledged_at?"Acknowledged":"Acknowledge","acknowledge",event,!!event.acknowledged_at),alertButton("Reset alert","reset",event));
-      if(aisAvailable&&["ais_course","ais_loop"].includes(event.rule)){
+      if(aisAvailable&&["ais_motion","ais_course","ais_loop"].includes(event.rule)){
         const vessels=event.local_vessels||[];
         vessels.forEach((v,index)=>{
           const label=(v.normal_manoeuvre_at?"Normal manoeuvre saved":"Normal manoeuvre")+(vessels.length>1?" · "+(v.name||v.mmsi):"");
@@ -1348,7 +1351,7 @@
       if(entry.opened_utc && entry.opened_utc!==entry.time_utc)add("Opened: "+localHealthTime(entry.opened_utc),"ai-subtitle");
       if(entry.latest_detail && entry.latest_detail!==entry.observation)add("Latest transition: "+entry.latest_detail);
       for(const line of localVesselLines(entry))add("Local evidence: "+line);
-      if(aisAvailable&&["ais_course","ais_loop","ais_consistency"].includes(entry.rule)&&(entry.local_vessels||[]).length){
+      if(aisAvailable&&vesselReplayRule(entry.rule)&&(entry.local_vessels||[]).length){
         const actions=document.createElement("div");actions.className="ai-alert-actions";
         appendReplayActions(actions,entry);if(actions.childElementCount)card.append(actions);
       }

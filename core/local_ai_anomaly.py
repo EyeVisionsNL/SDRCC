@@ -483,7 +483,9 @@ def motion_check(previous, pending, observations, now):
         return result("unknown","No eligible fresh commercial AIS speed observations"),{},{}
     next_pending={}
     comparable=confirmed=waiting=0
-    for ident,(stamp,speed) in observations.items():
+    examples=[]
+    for ident,point in observations.items():
+        stamp,speed=point[:2]
         old=previous.get(ident)
         candidate=pending.get(ident)
         # A fresh-looking cached report must not advance confirmation.
@@ -496,20 +498,29 @@ def motion_check(previous, pending, observations, now):
         if speed>.5:
             continue
         if candidate and now-candidate[0]<=MOTION_EVENT_SECONDS:
-            first,count=candidate
+            first,count,underway,first_low=candidate
             count=min(3,count+1)
         elif old[1]>=6:
-            first,count=stamp,1
+            first,count,underway,first_low=stamp,1,old,point
         else:
             continue
-        next_pending[ident]=(first,count)
+        next_pending[ident]=(first,count,underway,first_low)
         if count>=3 and stamp-first>=90:
             confirmed+=1
+            if len(examples)<LOCAL_VESSEL_LIMIT:
+                reduction=(1-speed/underway[1])*100
+                detail=(f"SOG {underway[1]:.1f} -> {first_low[1]:.1f} -> {speed:.1f} kn; "
+                        f"speed reduction {reduction:.1f}%")
+                evidence=local_vessel_evidence(ident,underway,point,detail)
+                if not evidence["name"]:
+                    evidence["name"]=next((p[5] for p in (first_low,underway) if len(p)>5 and p[5]),None)
+                examples.append(evidence)
         else:
             waiting+=1
     if confirmed:
         check=result("bad",f"{confirmed} ordinary commercial vessel(s) reported a drop from >=6 kn to <=0.5 kn, confirmed by three distinct fresh reports. Manoeuvres or AIS errors may explain this.",
-                     confirmed_count=confirmed,pending_count=waiting)
+                     confirmed_count=confirmed,pending_count=waiting,
+                     local_vessels=examples,local_vessels_omitted=confirmed-len(examples))
     elif waiting:
         check=result("hold",f"{waiting} possible reported speed drop(s); awaiting fresh same-vessel confirmation",pending_count=waiting)
     elif comparable:
@@ -521,6 +532,7 @@ def motion_check(previous, pending, observations, now):
 
 
 NAV_RULES=("ais_course","ais_loop","ais_consistency")
+VESSEL_EVIDENCE_RULES=("ais_motion",*NAV_RULES)
 NAV_WINDOW_SECONDS=1200
 NAV_MAX_POINTS=24
 NAV_EVENT_SECONDS=600
@@ -591,7 +603,7 @@ def course_context(points,index):
 
 
 LOCAL_VESSEL_LIMIT=3
-MANOEUVRE_FEEDBACK_RULES=("ais_course","ais_loop")
+MANOEUVRE_FEEDBACK_RULES=("ais_motion","ais_course","ais_loop")
 MANOEUVRE_GRID=200  # 0.005-degree cells; no exact location or track persisted.
 
 
@@ -621,6 +633,8 @@ def store_manoeuvre_feedback(root,event,index,stamp):
     if valid_manoeuvre_sample(sample):
         # Stable, machine-readable cell and motion summary for later learning.
         details+="Sample v1: "+json.dumps(sample,separators=(",",":"),sort_keys=True)+". "
+    elif event["rule"]=="ais_motion":
+        details+="Speed-drop sample; no turn or location context retained. "
     else:
         details+="Location context unavailable (older alert). "
     details+=vessel["measurement"]
@@ -876,7 +890,7 @@ def collect(root, now):
                 payload,_=receiver_monitor._read_ais_ships()
                 navigation=motion_observations(payload,now,navigation=True)
                 checks["_navigation_observations"]=navigation
-                checks["_motion_observations"]=None if navigation is None else {ident:p[:2] for ident,p in navigation.items()}
+                checks["_motion_observations"]=navigation
             except (OSError,ValueError,TypeError,KeyError,OverflowError):
                 checks["_motion_observations"]=None
                 checks["_navigation_observations"]=None
@@ -928,7 +942,7 @@ def load(root):
         datetime.fromisoformat(event["timestamp"])
         if "local_vessels" in event:
             examples=event["local_vessels"]
-            if (event["rule"] not in NAV_RULES or not isinstance(examples,list)
+            if (event["rule"] not in VESSEL_EVIDENCE_RULES or not isinstance(examples,list)
                     or len(examples)>LOCAL_VESSEL_LIMIT
                     or type(event.get("local_vessels_omitted")) is not int
                     or not 0<=event["local_vessels_omitted"]<=2000):
@@ -941,7 +955,7 @@ def load(root):
                         or not all(isinstance(item.get(k),str) and len(item[k])<=40
                                    for k in ("first_report_utc","confirm_report_utc"))):
                     raise ValueError("Invalid local vessel evidence row")
-                if "manoeuvre_sample" in item and (event["rule"] not in MANOEUVRE_FEEDBACK_RULES or not valid_manoeuvre_sample(item["manoeuvre_sample"])):
+                if "manoeuvre_sample" in item and (event["rule"] not in ("ais_course","ais_loop") or not valid_manoeuvre_sample(item["manoeuvre_sample"])):
                     raise ValueError("Invalid stored manoeuvre sample")
                 if "normal_manoeuvre_at" in item:
                     if event["rule"] not in MANOEUVRE_FEEDBACK_RULES or not isinstance(item["normal_manoeuvre_at"],str) or len(item["normal_manoeuvre_at"])>40:
@@ -1012,7 +1026,7 @@ def advance(state, streak, checks, now):
         if status=="bad" and count>=confirmation_count(key) and key not in state["active"]:
             event={"id":uuid4().hex,"rule":key,"title":title,"transition":"opened",
                    "timestamp":reception.utc(int(now)),"detail":reading["detail"]}
-            if key in NAV_RULES and reading.get("local_vessels"):
+            if key in VESSEL_EVIDENCE_RULES and reading.get("local_vessels"):
                 event["local_vessels"]=deepcopy(reading["local_vessels"][:LOCAL_VESSEL_LIMIT])
                 event["local_vessels_omitted"]=reading.get("local_vessels_omitted",0)
             state["active"][key]=event
