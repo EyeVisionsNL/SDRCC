@@ -2453,7 +2453,7 @@
             if (Array.isArray(data.center) && data.center.length === 2
                     && data.center.every(Number.isFinite)) {
                 stationCenter = data.center;
-                if (!bridgeViewer && !initialCenterSet && loaded) {
+                if (!initialCenterSet && loaded) {
                     map.jumpTo({center: stationCenter});
                     initialCenterSet = true;
                 }
@@ -2645,14 +2645,19 @@
             showSpeakerPanel();
             if (speakerVisible) void refreshSpeakerPhoto(atisTarget);
         }
+        initialCenterSet = true;
         map.jumpTo({center:view.center,zoom:view.zoom,pitch:view.pitch,bearing:view.bearing});
         lastBridgeApplied = signature;
+    }
+    function bridgeTimeout() {
+        return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+            ? {signal:AbortSignal.timeout(6000)} : {};
     }
     async function pollBridge() {
         if (!bridgeViewer || !loaded || bridgeBusy) return;
         bridgeBusy = true;
         try {
-            const response = await fetch("/api/bridge/state", {cache:"no-store"});
+            const response = await fetch("/api/bridge/state", {cache:"no-store", ...bridgeTimeout()});
             if (!response.ok) throw new Error("Bridge HTTP " + response.status);
             const data = await response.json();
             if (data.view) applyBridge(data.view);
@@ -2677,7 +2682,7 @@
         bridgeBusy = true;
         try {
             const response = await fetch("/api/bridge/state", {method:"POST",
-                headers:{"Content-Type":"application/json"},
+                headers:{"Content-Type":"application/json"}, ...bridgeTimeout(),
                 body:JSON.stringify({publisher,claim:claimBridge,view})});
             if (response.status === 401 || response.status === 403 || response.status === 409) {
                 sharing = false;

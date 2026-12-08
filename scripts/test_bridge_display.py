@@ -27,7 +27,10 @@ class BridgeStateTests(unittest.TestCase):
             self.assertFalse(store.publish("operator-456", False, view()))
             self.assertTrue(store.snapshot()["following"])
             self.assertEqual(bridge.ViewStore(path).snapshot()["view"], view())
-            self.assertFalse(bridge.ViewStore(path).snapshot()["following"])
+            restored = bridge.ViewStore(path)
+            self.assertFalse(restored.snapshot()["following"])
+            self.assertTrue(restored.publish("operator-123", False, view()))
+            self.assertTrue(restored.snapshot()["following"])
 
     def test_reject_invalid_values(self):
         for bad in ({"zoom":999}, {"pitch":float("nan")}, {"layers":{}},

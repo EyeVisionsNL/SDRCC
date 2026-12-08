@@ -26,7 +26,7 @@ PUBLIC_READ = frozenset({
     "bridge_view", "bridge_state", "api_traffic_map_lab",
     "api_traffic_map_all_ais_tracks", "api_traffic_map_highlights",
     "api_traffic_map_vts_sectors", "api_traffic_map_rws",
-    "api_traffic_voice_vessel_photo",
+    "api_traffic_voice_vessel_photo", "api_traffic_voice_rensen_driessen_photo",
 })
 PUBLIC_STATIC = frozenset({"js/traffic_map_lab.js", "js/traffic_map_rws.js"})
 
@@ -113,7 +113,7 @@ class ViewStore:
         if type(claim) is not bool:
             raise ValueError("Invalid claim")
         with self.lock:
-            if self.publisher != publisher and not claim:
+            if self.publisher is not None and self.publisher != publisher and not claim:
                 return False
             if self.view != view:
                 atomic_json(self.path, view)
@@ -190,6 +190,8 @@ def register(app, root, asset_version):
             return redirect("/")
         error, status = "", 200
         if request.method == "POST":
+            if (request.content_length or 0) > 8192:
+                abort(413)
             token = session.get("bridge_login_token", "")
             if not token or not secrets.compare_digest(token, request.form.get("csrf", "")):
                 abort(403)
