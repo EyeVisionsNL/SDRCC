@@ -115,23 +115,48 @@ body.mobile-map-embed #map{height:100dvh;min-height:0}
   body.mobile-map-embed .speaker-photo-panel{width:min(232px,calc(100% - 24px));max-height:min(36dvh,230px);overflow-y:auto}
 }
 body.mobile-map-embed .map-caption{display:none}
+body.bridge-view .layout{padding:0}
+body.bridge-view .viewer{border:0;border-radius:0}
+body.bridge-view #map{height:100dvh;min-height:0;pointer-events:none}
+body.bridge-view .map-tools,body.bridge-view .map-caption,
+body.bridge-view .map-refresh-control,body.bridge-view .speaker-photo-toggle,
+body.bridge-view #rws-refresh{display:none!important}
+body.bridge-view .map-overlay-controls{top:10px;right:10px;left:auto;max-width:calc(100% - 260px);pointer-events:none}
+body.bridge-view .map-overlay-controls *,body.bridge-view .speaker-photo-panel *{pointer-events:none!important;cursor:default}
+body.bridge-view .legend-content{max-height:calc(100dvh - 90px);overflow-y:hidden}
+body.bridge-view .speaker-photo-panel{pointer-events:none;top:82px}
+@media(max-width:600px){
+  body.bridge-view .map-overlay-controls{top:95px;right:8px;max-width:calc(100% - 16px)}
+  body.bridge-view .speaker-photo-panel{top:auto;bottom:22px;left:8px;right:auto;max-width:calc(100% - 16px)}
+}
+body.bridge-view .speaker-photo-heading button{display:none}
+.bridge-status{position:absolute;top:10px;left:10px;z-index:11;padding:8px 12px;background:#0d2438ed;border:1px solid #44728d;border-radius:9px;color:#eaf4fd;font-size:.82rem;pointer-events:none}
+.bridge-status strong{display:block;color:#9be2f4}
+#bridge-publish-status{pointer-events:none;color:#b9d6e8;font-size:.75rem}
 </style>
 <script defer src="{{ url_for('static', filename='js/traffic_map_rws.js') }}?v={{ asset_version }}"></script>
 <script type="module" src="{{ url_for('static', filename='js/traffic_map_lab.js') }}?v={{ asset_version }}"></script>
 </head>
-<body class="{{ 'mobile-map-embed' if request.args.get('mobile') == '1' else '' }}">
+<body class="{{ 'bridge-view' if bridge_view else ('mobile-map-embed' if request.args.get('mobile') == '1' else '') }}" data-bridge-view="{{ '1' if bridge_view else '0' }}" data-bridge-enabled="{{ '1' if bridge_enabled else '0' }}">
 <div class="layout">
   <section class="viewer" aria-label="SDRCC AIS and ADS-B 2D/3D traffic map">
     <div class="map-stage">
-      <div id="map" aria-label="Map of ships and aircraft"></div>
+      <div id="map" aria-label="Map of ships and aircraft" {{ 'inert' if bridge_view else '' }}></div>
+      {% if bridge_view %}
+      <div class="bridge-status" aria-live="polite"><strong>Bridge View · READ ONLY</strong><span id="bridge-view-status">Waiting for operator view…</span><div id="bridge-counts"></div></div>
+      {% endif %}
       <div class="map-tools" role="group" aria-label="Map mode">
         <button type="button" id="mode-2d" aria-pressed="true">▣ 2D map</button>
         <button type="button" id="mode-3d" aria-pressed="false">◩ 3D</button>
+        {% if not bridge_view and request.args.get('mobile') != '1' and bridge_enabled %}
+        <button type="button" id="bridge-publish" aria-pressed="false">Share to bridge</button>
+        <span id="bridge-publish-status" role="status"></span>
+        {% endif %}
       </div>
-      <div class="map-overlay-controls" role="group" aria-label="Map legend and actions">
+      <div class="map-overlay-controls" role="group" aria-label="Map legend and actions" {{ 'inert' if bridge_view else '' }}>
         <details id="map-lab-legend" class="map-legend" aria-label="Map layers and legend">
           <summary><span class="legend-heading">◈ Legend</span><span id="legend-mini-status" class="legend-mini-status">AIS — · ADS-B —</span></summary>
-          <div class="legend-content">
+          <div class="legend-content" id="map-lab-legend-content">
           <section id="rws-conditions" class="rws-conditions" aria-label="Getij en wind Hoek van Holland">
             <div class="rws-heading"><span>🌊 Getij &amp; wind · Hoek van Holland</span><button id="rws-refresh" type="button" title="Vernieuw Rijkswaterstaat-data" aria-label="Getij en wind vernieuwen">↻</button></div>
             <div id="rws-tide-summary" class="rws-tide-summary">Waterstand ophalen…</div>
@@ -164,7 +189,7 @@ body.mobile-map-embed .map-caption{display:none}
           </div>
             </div>
           </details>
-          <details class="legend-more">
+          <details class="legend-more" id="map-lab-colours">
             <summary>Colours &amp; information</summary>
             <p class="muted">AIS class colours: <span style="color:#1fbf5c">Cargo</span> · <span style="color:#d93a2b">Tanker</span> · <span style="color:#2c4fd0">Passenger</span> · <span style="color:#f2c81a">High speed</span> · <span style="color:#ff86b4">Fishing</span> · <span style="color:#c04ef0">Class B</span>. Orange outline: unverified. Faded: historical AIS position. <i class="dot adsb"></i> Aircraft.</p>
             <p class="muted">WTG: compact turquoise turbine symbol, sized similarly to platform markers. Fixed AIS aids such as Q13A-A PLATFORM have an amber platform marker even when PLATFORM is at the end of their name. Other offshore installations such as PLATFORM P15 C are recognized with stationary type-99 AIS evidence; a P-number alone is not enough. At close 3D zoom, ordinary Class B pleasure craft have a compact white/blue recreational boat model (with illustrative dimensions only if AIS lacks offsets); MSTX fast water taxis have a low black hull with yellow roof and stripes; KRVE HSC tenders have dark hulls, broad yellow fenders and a pale cabin with amber roof; Rotterdam Port Authority RPA vessels have blue hulls and yellow cabins/stripes; tugs have a wheelhouse and towing winch; police boats have blue/white cabins and a lightbar. All boats keep their ordinary AIS class icon when zoomed out. Tankers have pipes and cargo ships have hatch covers. Deck details are illustrative. Verified RPA 6/10/11/12/16 can use vessel-specific published dimensions (not AIS antenna offsets) if AIS measurements are missing; the popup marks approximations. Other RPA numbers retain the same 3D model when AIS hull dimensions are provided.</p>
@@ -178,7 +203,7 @@ body.mobile-map-embed .map-caption{display:none}
         <button type="button" id="refresh-now" class="map-refresh-control" title="Refresh map data" aria-label="Refresh map data">↻</button>
         <button type="button" id="speaker-photo-show" class="speaker-photo-toggle" aria-controls="speaker-photo-panel" aria-expanded="false" aria-pressed="false" {{ '' if request.args.get('mobile') == '1' else 'hidden' }}>🚢 Photo</button>
       </div>
-      <aside id="speaker-photo-panel" class="speaker-photo-panel" aria-label="Possible speaker vessel photo" {{ 'hidden' if request.args.get('mobile') == '1' else '' }}>
+      <aside id="speaker-photo-panel" {{ 'inert' if bridge_view else '' }} class="speaker-photo-panel" aria-label="Possible speaker vessel photo" {{ 'hidden' if bridge_view or request.args.get('mobile') == '1' else '' }}>
         <div class="speaker-photo-heading"><strong>🚢 Photo</strong><button type="button" id="speaker-photo-hide" aria-label="Hide speaker photo">Hide</button></div>
         <a id="speaker-photo-link" class="speaker-photo-link" target="_blank" rel="noopener noreferrer"><img id="speaker-photo-image" class="speaker-photo-image" alt="" hidden></a>
         <span id="speaker-photo-name" class="speaker-photo-name">Waiting for validated Marine ATIS…</span>

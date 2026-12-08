@@ -15,8 +15,8 @@ SATDUMP_COMMIT="7aef0fe"
 SATDUMP_UBUNTU_2404_AMD64_URL="https://github.com/SatDump/SatDump/releases/download/1.2.2/satdump_1.2.2_ubuntu_24.04_amd64.deb"
 READSB_REPO="https://github.com/wiedehopf/readsb.git"
 READSB_COMMIT="dadfa3307a1951b7ef687cfe3fd66cdb708a4f6f"
-AIS_INSTALLER="https://raw.githubusercontent.com/jvde-github/AIS-catcher/v0.70/scripts/aiscatcher-install"
-AIS_TAG="v0.70"
+AIS_INSTALLER="https://raw.githubusercontent.com/jvde-github/AIS-catcher/v0.71/scripts/aiscatcher-install"
+AIS_TAG="v0.71"
 AIS_CONTROL_INSTALLER="https://raw.githubusercontent.com/jvde-github/AIS-catcher-control/main/install_ais_catcher_control.sh"
 AIS_CONTROL_TAG="v0.1"
 AIRBAND_REPO="https://github.com/rtl-airband/RTLSDR-Airband.git"
@@ -33,6 +33,11 @@ if [[ -n "$INSTALL_RECEIPT" && "$INSTALL_RECEIPT" != /var/lib/sdrcc/install-rece
   exit 2
 fi
 
+FEATURE_AIS="${SDRCC_FEATURE_AIS:-1}"
+FEATURE_ADSB="${SDRCC_FEATURE_ADSB:-1}"
+for value in "$FEATURE_AIS" "$FEATURE_ADSB"; do
+  [[ "$value" =~ ^[01]$ ]] || { echo "FAIL: invalid decoder selection"; exit 2; }
+done
 FEATURE_SATELLITE="${SDRCC_FEATURE_SATELLITE:-1}"
 FEATURE_TRAFFIC_VOICE="${SDRCC_FEATURE_TRAFFIC_VOICE:-1}"
 
@@ -134,6 +139,7 @@ print_plan(){
 cat <<EOF
 SDRCC external provisioning plan
   SatDump             KEEP existing; Ubuntu apt if available; pinned official/source fallback
+  Decoder selection:  AIS=$FEATURE_AIS ADS-B=$FEATURE_ADSB
   readsb              $READSB_REPO @ $READSB_COMMIT
   AIS-catcher         official installer pinned to $AIS_TAG
   AIS-catcher-control official installer, required release $AIS_CONTROL_TAG
@@ -145,12 +151,13 @@ EOF
 
 check_all(){
   local failed=0
-  local commands=(readsb AIS-catcher)
+  local commands=()
+  if [[ "$FEATURE_ADSB" == 1 ]]; then commands+=(readsb); fi
+  if [[ "$FEATURE_AIS" == 1 ]]; then commands+=(AIS-catcher AIS-catcher-control); fi
   [[ "$FEATURE_SATELLITE" == 1 ]] && commands=(satdump "${commands[@]}")
   for cmd in "${commands[@]}"; do
     if command -v "$cmd" >/dev/null 2>&1; then echo "PASS external $cmd: $(command -v "$cmd")"; else echo "MISS external $cmd"; failed=1; fi
   done
-  if command -v AIS-catcher-control >/dev/null 2>&1; then echo "PASS external AIS-catcher-control: $(command -v AIS-catcher-control)"; else echo "MISS external AIS-catcher-control"; failed=1; fi
   if [[ "$FEATURE_TRAFFIC_VOICE" != 1 ]]; then
     echo "SKIP external RTLSDR-Airband: Traffic Voice disabled"
   elif [[ -x "$AIRBAND_BIN" ]]; then
@@ -221,6 +228,7 @@ else
   echo "SKIP SatDump: satellite reception disabled"
 fi
 
+if [[ "$FEATURE_ADSB" == 1 ]]; then
 say "readsb $READSB_COMMIT"
 if ! command -v readsb >/dev/null 2>&1; then
   git clone --quiet "$READSB_REPO" "$WORK/readsb"
@@ -240,12 +248,22 @@ else
   echo "KEEP existing readsb: $(readsb --version 2>&1 | head -1)"
 fi
 service_disable readsb.service
+else
+  echo "SKIP readsb: ADS-B reception disabled"
+fi
 
+if [[ "$FEATURE_AIS" == 1 ]]; then
 say "AIS-catcher $AIS_TAG"
 if ! command -v AIS-catcher >/dev/null 2>&1; then
   curl -fL --retry 3 "$AIS_INSTALLER" -o "$WORK/aiscatcher-install"
   grep -q 'aiscatcher' "$WORK/aiscatcher-install" || { echo "FAIL: unexpected AIS-catcher installer content"; exit 3; }
-  sudo bash "$WORK/aiscatcher-install" -p
+  # Upstream --package always downloads Edge, even from a tagged installer.
+  # Build the stable release; the existing SDRCC wizard owns managed setup.
+  sudo bash "$WORK/aiscatcher-install" --branch "$AIS_TAG"
+  ais_version="$(AIS-catcher -h 2>&1 || true)"
+  [[ "$ais_version" =~ v0\.71(-0-g[0-9a-f]+)?([[:space:]]|$) ]] || {
+    echo "FAIL: AIS-catcher did not report the pinned stable v0.71 release"; exit 3;
+  }
   receipt_set ais_catcher_installed 1
 else
   receipt_default ais_catcher_installed 0
@@ -264,6 +282,9 @@ else
   echo "KEEP existing AIS-catcher-control: $(command -v AIS-catcher-control)"
 fi
 service_disable ais-catcher-control.service
+else
+  echo "SKIP AIS-catcher and control: AIS reception disabled"
+fi
 
 if [[ "$FEATURE_TRAFFIC_VOICE" == 1 ]]; then
 say "RTLSDR-Airband $AIRBAND_TAG with SDRCC Auto Gain + scan speed"

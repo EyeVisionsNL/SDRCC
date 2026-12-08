@@ -35,14 +35,10 @@ on:
       - 'scripts/validate_update_06719_compat.py'
       - 'dashboard/static/js/update_manager.js'
       - 'scripts/validate_update_channel_failure.cjs'
-      - 'core/external_updates.py'
-      - 'scripts/sdrcc_external_update.py'
       - 'scripts/install/upgrade_radio_runtimes.py'
       - 'scripts/install/provision_external.sh'
       - 'core/traffic_voice.py'
-      - 'scripts/validate_external_updates.py'
       - 'scripts/validate_external_updates_ui.cjs'
-      - 'dashboard/static/js/external_updates.js'
       - 'dashboard/static/style.css'
       - 'uninstall.sh'
       - 'VERSION'
@@ -85,11 +81,9 @@ jobs:
         run: |
           python -S scripts/validate_receiver_flexibility_v0560q.py | grep -F 'SKIP: PyYAML unavailable'
           bash -n scripts/install/prepare_audio_comparison.sh
-      - name: Check external updater safety and browser syntax
+      - name: Check retired external updater and managed runtime installation
         run: |
-          python -m compileall -q core/external_updates.py scripts/sdrcc_external_update.py dashboard/app.py scripts/install/upgrade_radio_runtimes.py
-          python scripts/validate_external_updates.py
-          node --check dashboard/static/js/external_updates.js
+          python -m compileall -q dashboard/app.py scripts/install/upgrade_radio_runtimes.py
           node scripts/validate_external_updates_ui.cjs
           bash -n install.sh uninstall.sh scripts/install/provision_external.sh
       - name: Check slow-browser Voice start/stop recovery

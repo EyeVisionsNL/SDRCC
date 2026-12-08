@@ -56,7 +56,15 @@ function setServiceState(pluginId, service) {
 }
 
 export function updateServiceButtons(data) {
-    document.querySelectorAll(".control-button").forEach(button => {
+    // Do not re-enable unrelated form buttons during a background status update.
+    // Only this module owns the continuous service and scheduler controls.
+    document.querySelectorAll([
+        '[data-action="start_ais"]', '[data-action="stop_ais"]',
+        '[data-action="start_adsb"]', '[data-action="stop_adsb"]',
+        '[data-action="start_ais_control"]', '[data-action="stop_ais_control"]',
+        '[data-action="scheduler_auto"]', '[data-action="scheduler_manual"]',
+        '[data-action="scheduler_paused"]'
+    ].join(",")).forEach(button => {
         button.disabled = false;
         button.classList.remove(
             "disabled",

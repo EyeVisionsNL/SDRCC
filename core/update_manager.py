@@ -15,6 +15,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_FILE = ROOT / "VERSION"
 STATUS_FILE = Path("/var/lib/sdrcc/update-status.json")
+AIS_VIEWER_STATUS_FILE = Path("/var/lib/sdrcc/ais-plugin-viewer.json")
 CHANNEL_FILE = ROOT / "data/state/update_channel.json"
 REMOTE_VERSION_TEMPLATE = "https://raw.githubusercontent.com/EyeVisionsNL/SDRCC/{channel}/VERSION"
 UPDATE_UNIT = "sdrcc-update.service"
@@ -184,6 +185,48 @@ def audio_setup_required() -> bool:
         return True
 
 
+def ais_viewer_status():
+    """Expose only a fixed-port, non-secret installer result."""
+    try:
+        raw = json.loads(AIS_VIEWER_STATUS_FILE.read_text(encoding="utf-8"))
+        state = raw.get("state")
+        port = raw.get("port")
+        if state in ("configured", "verified"):
+            if type(port) is not int or not 8120 <= port <= 8129:
+                return {"state":"blocked", "port":8119, "message":"Invalid saved AIS plugin viewer port; repair required."}
+        elif state in ("legacy", "blocked"):
+            port = 8119
+        else:
+            return {"state":"pending", "port":8119, "message":"AIS plugin viewer setup pending."}
+        if state in ("legacy", "configured", "verified"):
+            from scripts.install.install_ais_mobile_plugin import ais_binary_identity
+            identity = ais_binary_identity()
+            if identity is not None and raw.get("binary_identity") != identity:
+                # Keep the last known port until a guarded repair verifies it.
+                return {"state":"pending", "port":port, "message":"AIS-Catcher executable changed or has not been checked by this release. Repair AIS map to verify the existing viewer."}
+        return {"state":state, "port":port, "message":str(raw.get("message", ""))[:250]}
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"state":"pending", "port":8119, "message":"AIS plugin viewer setup pending."}
+
+
+def ais_viewer_setup_required():
+    from core.features import feature_enabled
+    return feature_enabled("ais") and ais_viewer_status()["state"] in ("pending", "blocked")
+
+
+def rws_repair_required():
+    from core.features import feature_enabled
+    if not feature_enabled("ais") or ais_viewer_status()["port"] == 8119:
+        return False
+    target = Path("/opt/ais-catcher-rws-relay/rws_proxy.py")
+    try:
+        with target.open("rb") as handle:
+            return b"SDRCC-RWS-VIEWER-ORIGIN-v1" not in handle.read(65536)
+    except OSError:
+        return False
+
+
 def get_status() -> dict:
     local = installed_version()
     state = _read_channel_state()
@@ -222,6 +265,9 @@ def get_status() -> dict:
         "can_complete_audio_setup": (
             comparison == 0 and not channel_change_pending and setup_required
         ),
+        "ais_plugin_viewer": ais_viewer_status(),
+        "can_repair_ais_map": comparison == 0 and not channel_change_pending and ais_viewer_setup_required(),
+        "can_repair_rws_data": comparison == 0 and not channel_change_pending and rws_repair_required(),
         "source_channel": selected_channel,
         "installed_channel": installed_channel,
         "beta_program": selected_channel == "develop",

@@ -100,6 +100,28 @@ class Flexibility(unittest.TestCase):
         self.assertFalse(self.bind()['ok'])
         self.bind(mapping={'receiver01':'A'})
         self.assertEqual(self.serials(),['A',''])
+        self.assertEqual(self.synced,[('A','')])
+    def test_partial_binding_and_manual_reapply_sync(self):
+        self.usb_add('A')
+        result = self.bind(mapping={'receiver01':'A'})
+        self.assertEqual(result['synchronized_roles'],['ais'])
+        self.assertEqual(result['deferred_roles'],['adsb'])
+        self.assertEqual(self.synced,[('A','')])
+        self.tick()
+        self.assertEqual(self.synced,[('A','')])
+        self.bind(mapping={'receiver01':'A'})
+        self.assertEqual(self.synced,[('A',''),('A','')])
+        self.assertFalse(manager.binding_status()['transaction'])
+    def test_partial_binding_failure_preserves_transaction(self):
+        self.usb_add('A')
+        with self.assertRaises(RuntimeError):
+            manager.bind_hardware(mapping={'receiver01':'A'},privileged_apply=lambda *a:{'ok':False,'message':'adapter failed'},service_state=self.observe)
+        self.assertEqual(self.serials(),['',''])
+        self.assertTrue(manager.binding_status()['transaction'])
+        self.bind()
+        self.assertEqual(self.serials(),['A',''])
+        self.assertEqual(self.synced,[('A','')])
+        self.assertFalse(manager.binding_status()['transaction'])
     def test_explicit_unbound_stays_unbound(self):
         self.bound()
         self.bind(mapping={'receiver02':''})
@@ -279,6 +301,31 @@ class Flexibility(unittest.TestCase):
 
         self.assertEqual(before,(ais.read_bytes(),readsb.read_bytes()))
         self.assertEqual(json.loads(ais.read_text())['viewer'],{'lat':1})
+
+    def test_ais_active_inputs_agree_between_installer_helper_and_observer(self):
+        from core import receiver_authority
+        from scripts import sdrcc_apply_receiver_roles as helper
+        from scripts.install import setup_ais
+        ais = self.root/'ais.json'
+        selected = {'input':'RTLSDR','serial':'ACTIVE'}
+        disabled = [{'input':'RTLSDR','active':flag,'serial':'OLD'} for flag in (False,'off','false','FALSE')]
+        payload = {'receiver':[selected, *disabled]}
+        ais.write_text(json.dumps(payload))
+        with patch.object(helper,'AIS_CONFIG',ais), patch.object(receiver_authority,'AIS_CONFIG',ais):
+            self.assertTrue(setup_ais.receiver_configured(payload))
+            self.assertEqual(helper.read_ais_serial(),'ACTIVE')
+            self.assertEqual(receiver_authority._read_ais_config_serial(),('ACTIVE',None))
+            helper.write_ais_serial('NEW')
+            saved = json.loads(ais.read_text())
+            self.assertEqual(saved['receiver'][1:],disabled)
+            self.assertEqual(receiver_authority._read_ais_config_serial(),('NEW',None))
+            # Ambiguous active inputs (including blank serial or non-RTL input) must fail closed.
+            for other in ({'input':'RTLSDR','serial':''},{'input':'TCP','serial':'OTHER'}):
+                payload = {'receiver':[selected,other]}
+                ais.write_text(json.dumps(payload))
+                self.assertFalse(setup_ais.receiver_configured(payload))
+                with self.assertRaises(helper.ApplyError): helper.read_ais_serial()
+                self.assertIsNotNone(receiver_authority._read_ais_config_serial()[1])
     def test_controller_defers_only_missing_service(self):
         self.bound();self.assertFalse(manager.defer_missing_service('ais-catcher.service'))
         self.usb_clear();self.assertTrue(manager.defer_missing_service('ais-catcher.service'))

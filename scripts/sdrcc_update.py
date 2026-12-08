@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -449,8 +450,63 @@ def install_optional_ais_mobile_plugin(project: Path, backup: Path) -> dict:
     return {"installed": True, "changed": True}
 
 
+def ais_viewer_setup_required(project, install_user):
+    # The dashboard and worker must agree about stale viewer status. Run the
+    # installed observer unprivileged; root migration still uses verified source.
+    selection = run([project / "venv/bin/python", "-c",
+                     'from core.update_manager import ais_viewer_setup_required; print("yes" if ais_viewer_setup_required() else "no")'],
+                    cwd=project, user=install_user, timeout=30, check=True).stdout.strip()
+    if selection not in ("yes", "no"):
+        raise RuntimeError("Could not verify AIS viewer repair requirement")
+    return selection == "yes"
+
+
+def repair_ais_viewer(source, project, install_user):
+    """Execute only the manifest-verified downloaded helper."""
+    if not ais_viewer_setup_required(project, install_user):
+        return None, None, None
+    plan = read_update_service_plan(project)
+    if not plan or plan.get("errors"):
+        log("AIS plugin viewer deferred: no verified stopped-receiver update plan")
+        return {"state":"blocked", "message":"No stopped-receiver update plan."}, None, None
+    helper = runpy.run_path(str(source / "scripts/install/install_ais_mobile_plugin.py"))
+    result, change = helper["configure_viewer"]()
+    log(result["message"])
+    return result, change, helper
+
+
+def finish_ais_viewer(project, viewer, change, helper):
+    restored = restore_update_service_plan(project)
+    if not helper or not viewer or viewer.get("state") != "configured":
+        return restored, viewer
+    wanted = restored.get("active_services", [])
+    if any("ais-catcher" in error for error in restored.get("errors", [])) and change:
+        for service in ("ais-catcher-control.service", "ais-catcher.service"):
+            run(["/usr/bin/systemctl", "stop", service], timeout=30, check=True)
+        viewer = helper["rollback_viewer"](change)
+        restored = restore_update_service_plan(project)
+    elif restored.get("ok") and "ais-catcher.service" in wanted:
+        viewer = helper["verify_viewer"]()
+    log(viewer["message"])
+    return restored, viewer
+
+
+def repair_optional_rws(source, project, install_user):
+    """Use only the manifest-verified downloaded migration."""
+    selected = run([project / "venv/bin/python", "-c",
+                    'from core.features import feature_enabled; print("yes" if feature_enabled("ais") else "no")'],
+                   cwd=project, user=install_user, timeout=30, check=True).stdout.strip()
+    if selected != "yes":
+        return {"ok": True, "state": "not_needed", "message": "AIS not selected."}
+    helper = runpy.run_path(str(source / "scripts/install/repair_rws_relay.py"))
+    result = helper["repair"]()
+    log(result["message"])
+    return result
+
+
 def install_privileged_helpers(source: Path, install_user: str) -> None:
     helpers = {
+        "scripts/sdrcc_apply_receiver_roles.py": "/usr/local/sbin/sdrcc-apply-receiver-roles",
         "scripts/sdrcc_disable_ais_autostart.py": "/usr/local/sbin/sdrcc-disable-ais-autostart",
         "scripts/sdrcc_disable_self_autostart.py": "/usr/local/sbin/sdrcc-disable-self-autostart",
         "scripts/sdrcc_sync_readsb_position.py": "/usr/local/sbin/sdrcc-sync-readsb-position",
@@ -624,6 +680,37 @@ def worker() -> int:
                 # prepare its new libraries. The dashboard can complete that
                 # installation using this same-version pass, with all checks.
                 source_preflight(source, project, install_user)
+                if ais_viewer_setup_required(project, install_user):
+                    write_status("installing", "Configuring AIS-Catcher plugin viewer.",
+                                 current_version=current, target_version=target)
+                    viewer, change, helper = repair_ais_viewer(source, project, install_user)
+                    service_restore, viewer = finish_ais_viewer(project, viewer, change, helper)
+                    ok = viewer and viewer.get("state") in ("configured", "verified", "legacy") and service_restore.get("ok")
+                    message = (viewer or {}).get("message", "AIS plugin viewer repair deferred.")
+                    if service_restore.get("errors"):
+                        message += " Receiver service restore requires attention."
+                    write_status("success" if ok else "failed", message,
+                                 current_version=current, target_version=target, installed_version=current,
+                                 source_channel=branch, audio_setup_attempted=True,
+                                 ais_plugin_viewer=viewer, service_restore=service_restore)
+                    return 0 if ok else 1
+                rws_needed = run([project / "venv/bin/python", "-c",
+                                  'from core.update_manager import rws_repair_required; print("yes" if rws_repair_required() else "no")'],
+                                 cwd=project, user=install_user, timeout=30, check=True).stdout.strip() == "yes"
+                if rws_needed:
+                    write_status("installing", "Repairing optional RWS data relay.",
+                                 current_version=current, target_version=target)
+                    rws = repair_optional_rws(source, project, install_user)
+                    service_restore = restore_update_service_plan(project)
+                    ok = rws.get("ok") and service_restore.get("ok")
+                    message = rws["message"]
+                    if service_restore.get("errors"):
+                        message += " Receiver service restore requires attention."
+                    write_status("success" if ok else "failed", message,
+                                 current_version=current, target_version=target, installed_version=current,
+                                 source_channel=branch, audio_setup_attempted=True,
+                                 rws_relay=rws, service_restore=service_restore)
+                    return 0 if ok else 1
                 write_status("installing", "Completing audio processing and ISS SSTV decoder setup.",
                              current_version=current, target_version=target)
                 if not prepare_audio_dependencies(source, project):
@@ -696,11 +783,17 @@ def worker() -> int:
             install_privileged_helpers(source, install_user)
             ais_mobile_bridge = install_optional_ais_mobile_plugin(project, backup)
             latitude, longitude = home_position(project, install_user)
-            run(
-                ["/usr/local/sbin/sdrcc-sync-readsb-position", latitude, longitude],
-                timeout=60,
-                check=True,
-            )
+            selected=run([project / "venv/bin/python","-c",
+                          'from core.features import feature_enabled; print("yes" if feature_enabled("adsb") else "no")'],
+                         cwd=project, user=install_user, timeout=30, check=True)
+            if selected.stdout.strip()=="yes":
+                run(
+                    ["/usr/local/sbin/sdrcc-sync-readsb-position", latitude, longitude],
+                    timeout=60,
+                    check=True,
+                )
+            elif selected.stdout.strip()!="no":
+                raise RuntimeError("Could not verify ADS-B installation selection")
 
             compile_result = run(
                 [
@@ -731,7 +824,9 @@ def worker() -> int:
 
             mark_installed_channel(project, branch, install_user, install_group)
             retire_legacy_external_updater()
-            service_restore = restore_update_service_plan(project)
+            viewer, change, helper = repair_ais_viewer(source, project, install_user)
+            service_restore, viewer = finish_ais_viewer(project, viewer, change, helper)
+            rws = repair_optional_rws(source, project, install_user)
             success_message = (
                 f"SDRCC updated successfully to {target}."
                 + ("" if audio_setup_ok else " Audio/SSTV dependency setup needs completion; use Complete audio setup.")
@@ -740,6 +835,10 @@ def worker() -> int:
                 success_message += " Receiver service restore requires attention."
             if not ais_mobile_bridge.get("installed"):
                 success_message += " Optional Mobile AIS map bridge is not installed; inspect update log."
+            if viewer and viewer.get("state") == "blocked":
+                success_message += " AIS plugin viewer needs attention; standard viewer retained."
+            if not rws.get("ok"):
+                success_message += " Optional RWS relay needs attention; inspect update log."
 
 
             write_status(
@@ -754,6 +853,8 @@ def worker() -> int:
                 backup=str(backup),
                 service_restore=service_restore,
                 ais_mobile_bridge=ais_mobile_bridge,
+                ais_plugin_viewer=viewer,
+                rws_relay=rws,
             )
             log(f"Managed update completed via {branch}: {current} -> {target}")
             return 0

@@ -1,0 +1,868 @@
+"""Offline anomaly tests. No radio, subprocess, network or model inference."""
+import os
+import time
+from datetime import datetime
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from core import local_ai_anomaly as anomaly, local_ai_memory as memory
+
+
+class AnomalyTests(unittest.TestCase):
+    def test_check_presentation_never_hides_unknown_as_normal(self):
+        normal={"state":"ok","detail":"received"}
+        checks={"ais_service":normal,"adsb_service":{"state":"unknown","detail":"Service: inactive; idle may be intentional"}}
+        cases=[
+            ("ais_loop",{"state":"unknown","detail":"Waiting for sufficient distinct fresh reports and required AIS fields"},"collecting"),
+            ("ais_density",{"state":"unknown","current":None,"window_samples":15,"active_samples":4,"valid_samples":4},"collecting"),
+            ("ais_density",{"state":"unknown","current":None,"window_samples":15,"active_samples":15,"valid_samples":3},"unavailable"),
+            ("ais_rate",{"state":"unknown","current":10,"baseline_mode":"insufficient"},"learning"),
+            ("ais_rate",{"state":"unknown","detail":"Baseline below 1 message/sec"},"insufficient"),
+            ("ais_input",{"state":"unknown","detail":"Native AIS diagnostics unavailable"},"unavailable"),
+            ("adsb_samples",{"state":"unknown","detail":"ADS-B not verified active; observation paused"},"standby"),
+            ("temperature",{"state":"unknown","detail":"Measurement unavailable"},"unavailable"),
+            ("ram",{"state":"bad","detail":"1 GiB"},"threshold"),
+            ("ram",normal,"normal"),
+        ]
+        for key,row,expected in cases:
+            with self.subTest(key=key,row=row):
+                before=dict(row)
+                self.assertEqual(anomaly.check_presentation(key,row,checks),expected)
+                self.assertEqual(row,before)
+        self.assertEqual(anomaly.check_presentation("ram",normal,checks,"paused"),"standby")
+        self.assertEqual(anomaly.check_presentation("ram",normal,checks,"unavailable"),"unavailable")
+        broken={"ais_service":{"state":"bad","detail":"Recovery budget exhausted"}}
+        self.assertEqual(anomaly.check_presentation("ais_loop",cases[0][1],broken),"unavailable")
+
+    def test_compact_evidence_distinguishes_alerts_and_checks(self):
+        data = {"status": "monitoring", "active": [],
+                "checks": {"ais_rate": {"state": "ok", "detail": "+16.3%", "severity": "warning"},
+                           "adsb_rate": {"state": "unknown", "detail": "Insufficient samples", "severity": "warning"},
+                           "temperature": {"state": "hold", "detail": "80 C", "severity": "warning"},
+                           "ram": {"state": "bad", "detail": "1 GiB", "consecutive": 1, "confirm_required": 3}},
+                "history": [{"rule": "adsb_rate", "transition": "cleared", "detail": "old"}] * 12}
+        compact = anomaly.model_evidence(data)
+        self.assertEqual(compact["open_alert_count"], 0)
+        self.assertEqual(compact["checks_by_state"]["ok"][0]["observation"], "+16.3%")
+        self.assertNotIn("severity", compact["checks_by_state"]["ok"][0])
+        self.assertEqual(compact["checks_by_state"]["hold"][0]["observation"], "80 C")
+        self.assertEqual(len(compact["recent_past_events"]), 4)
+        self.assertEqual(len(data["history"]), 12)
+        data["active"] = [{"rule": "ram", "timestamp": "2026-11-30T12:00:00+00:00", "acknowledged_at": "2026-11-30T12:01:00+00:00"}]
+        compact = anomaly.model_evidence(data)
+        self.assertEqual(compact["open_alert_count"], 1)
+        self.assertEqual(compact["open_alerts"][0]["severity"], "warning")
+        self.assertEqual(compact["open_alerts"][0]["current_state"], "bad")
+        self.assertTrue(compact["open_alerts"][0]["acknowledged"])
+        self.assertIsNone(anomaly.model_evidence({"status": "unavailable"})["open_alert_count"])
+
+    def test_feed_groups_alerts_assessments_and_recovery(self):
+        from core import local_ai_recovery as recovery
+        now=1770000000
+        stamp=anomaly.reception.utc
+        first={"id":"episode","rule":"ais_course","title":"Course","transition":"opened","timestamp":stamp(now-180),"detail":"Course change",
+               "local_vessels":[{"name":"TEST CARGO","mmsi":"123456789","measurement":"100 deg"}]}
+        cleared=dict(first,transition="cleared",timestamp=stamp(now-60),detail="Normal observation")
+        open_event={"id":"other","rule":"adsb_samples","title":"Samples","transition":"opened","timestamp":stamp(now-120),"detail":"Zero samples"}
+        job={"id":"episode","rule":"ais_course","opened_utc":first["timestamp"],"observation":first["detail"],"status":"completed","answer":"Generated assessment"}
+        source={"status":"monitoring","active":[open_event],"history":[cleared,open_event,first],"incident_jobs":[job],"observed_utc":stamp(now)}
+        rec={"status":"observed","recent":[{"receiver":"RX02","outcome":"verified","time_utc":stamp(now-30),"attempts":1,"seconds":10}],"last_scan_utc":stamp(now)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with patch.object(anomaly,"instance") as monitor,patch.object(recovery,"snapshot",return_value=rec):
+                monitor.return_value.snapshot.return_value=source
+                data=anomaly.feed_snapshot(root,now=now)
+                self.assertEqual(data["matched"],3)
+                self.assertEqual(data["open_alert_count"],1)
+                self.assertEqual(data["analysis_count"],1)
+                self.assertEqual([e["state"] for e in data["entries"]],["verified","cleared","open"])
+                row=data["entries"][1]
+                self.assertEqual(row["id"],"episode")
+                self.assertEqual(row["observation"],"Course change")
+                self.assertEqual(row["latest_detail"],"Normal observation")
+                self.assertEqual(row["analysis"]["answer"],"Generated assessment")
+                self.assertEqual(row["local_vessels"][0]["mmsi"],"123456789")
+                compact=anomaly.feed_model_evidence(data)
+                self.assertNotIn("123456789",str(compact))
+                self.assertNotIn("Generated assessment",str(compact))
+                self.assertTrue(all("id" not in entry for entry in compact["entries"]))
+                self.assertEqual(anomaly.feed_snapshot(root,"open",now=now)["matched"],1)
+                self.assertEqual(anomaly.feed_snapshot(root,"maritime",now=now)["matched"],1)
+                self.assertEqual(anomaly.feed_snapshot(root,"station",now=now)["matched"],0)
+                self.assertEqual(list(root.iterdir()),[])
+                monitor.return_value.snapshot.return_value={"status":"unavailable"}
+                data=anomaly.feed_snapshot(root,now=now)
+                self.assertEqual(data["status"],"partial")
+                self.assertIsNone(data["open_alert_count"])
+                self.assertEqual(data["matched"],1)
+
+    def test_history_comparison_and_active_coverage(self):
+        now=1770000000
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); path=root/anomaly.reception.SOURCE; path.parent.mkdir(parents=True)
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE samples(ts INTEGER PRIMARY KEY,ais_on INTEGER,ais_fresh INTEGER,ais_rate REAL,adsb_on INTEGER,adsb_rate REAL)")
+                for day in (0,7,14,21):
+                    db.executemany("INSERT INTO samples VALUES(?,?,?,?,?,?)",
+                        [(now-day*86400-i*60,1,50,20 if day==0 else 100,1,100) for i in range(15)])
+            before=path.read_bytes()
+            checks=anomaly.history_checks(root,now)
+            self.assertEqual(checks["analytics"]["state"],"ok")
+            self.assertEqual(checks["ais_rate"]["state"],"bad")
+            self.assertEqual(checks["adsb_rate"]["state"],"ok")
+            self.assertEqual(path.read_bytes(),before)
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE samples SET ais_on=0 WHERE ts>? AND ts<=?",(now-900,now))
+            self.assertEqual(anomaly.history_checks(root,now)["ais_rate"]["state"],"unknown")
+            self.assertEqual(anomaly.history_checks(root,now+600)["analytics"]["state"],"bad")
+
+    def test_pattern_weekday_preference_and_daytype_fallback(self):
+        # Sunday, quiet weekend reception. Different weekday samples must
+        # never raise the learned baseline for this Sunday.
+        old=os.environ.get("TZ")
+        try:
+            os.environ["TZ"]="UTC"
+            time.tzset()
+            now=int(datetime(2026,11,29,12,30).timestamp())
+            known={now-d*86400:100 for d in range(1,57)}
+            for d in range(1,57):
+                if datetime.fromtimestamp(now-d*86400).weekday()>=5:
+                    known[now-d*86400]=20
+            for d in (7,14,21,28,35,42,49,56):
+                known[now-d*86400]=15
+            baseline,meta=anomaly.pattern_baseline(now,known.get)
+            self.assertEqual(baseline,15)
+            self.assertEqual(meta["baseline_mode"],"same_weekday")
+            self.assertEqual(meta["prior_days"],8)
+            self.assertEqual(meta["local_weekday"],"Sunday")
+            for d in (7,14,21,28,35,42,49,56):
+                known.pop(now-d*86400)
+            baseline,meta=anomaly.pattern_baseline(now,known.get)
+            self.assertEqual(baseline,20)
+            self.assertEqual(meta["baseline_mode"],"same_daytype")
+            self.assertEqual(meta["prior_days"],4)
+            self.assertEqual(meta["baseline_min"],20)
+            self.assertEqual(meta["baseline_max"],20)
+            for d in (1,8,15,22):
+                known.pop(now-d*86400)
+            baseline,meta=anomaly.pattern_baseline(now,known.get)
+            self.assertIsNone(baseline)
+            self.assertEqual(meta["baseline_mode"],"insufficient")
+            self.assertEqual(meta["prior_days"],0)
+        finally:
+            if old is None:
+                os.environ.pop("TZ",None)
+            else:
+                os.environ["TZ"]=old
+            time.tzset()
+
+    def test_pattern_uses_local_clock_and_skips_dst_ambiguity(self):
+        old=os.environ.get("TZ")
+        try:
+            os.environ["TZ"]="Europe/Amsterdam"
+            time.tzset()
+            now=int(datetime(2026,11,1,12,30).timestamp())
+            context,weekday,daytype=anomaly.comparable_windows(now)
+            self.assertEqual(context["local_time"],"12:30")
+            # Two weeks earlier is CEST; same local time, not same UTC time.
+            prior=int(datetime(2026,10,18,12,30).timestamp())
+            self.assertIn(prior,weekday)
+            self.assertNotEqual(now-prior,14*86400)
+            ambiguous=int(datetime(2026,10,25,2,30,fold=0).timestamp())
+            _,weekday,daytype=anomaly.comparable_windows(ambiguous)
+            self.assertEqual(weekday,[])
+            self.assertEqual(daytype,[])
+            normal=int(datetime(2026,11,1,2,30).timestamp())
+            _,weekday,daytype=anomaly.comparable_windows(normal)
+            self.assertFalse(any(datetime.fromtimestamp(x).date()==datetime(2026,10,25).date() for x in weekday+daytype))
+            self.assertIsNone(anomaly._unambiguous_epoch(datetime(2026,3,29,2,30)))
+        finally:
+            if old is None:
+                os.environ.pop("TZ",None)
+            else:
+                os.environ["TZ"]=old
+            time.tzset()
+
+    def test_density_comparison_and_coverage(self):
+        now=1770000000
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE samples(ts INTEGER PRIMARY KEY, ais_on INTEGER, ais_fresh INTEGER)")
+            for day in (0,7,14,21):
+                db.executemany("INSERT INTO samples VALUES(?,?,?)",
+                    [(now-day*86400-i*60,1,25 if day==0 else 60) for i in range(15)])
+            self.assertEqual(anomaly.density_check(db,now)["state"],"bad")
+            db.execute("UPDATE samples SET ais_fresh=130 WHERE ts>? AND ts<=?",(now-900,now))
+            self.assertEqual(anomaly.density_check(db,now)["state"],"bad")
+            db.execute("UPDATE samples SET ais_fresh=60 WHERE ts>? AND ts<=?",(now-900,now))
+            self.assertEqual(anomaly.density_check(db,now)["state"],"ok")
+            db.execute("UPDATE samples SET ais_on=0 WHERE ts=?",(now-60,))
+            row=anomaly.density_check(db,now)
+            self.assertEqual(row["state"],"unknown")
+            self.assertEqual((row["window_samples"],row["active_samples"],row["valid_samples"]),(15,14,14))
+            self.assertIn("15 samples, 14 active, 14 valid",row["detail"])
+
+    def test_adsb_density_comparison_and_coverage(self):
+        now=1770000000
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE samples(ts INTEGER PRIMARY KEY, adsb_on INTEGER, adsb_targets INTEGER)")
+            for day in (0,7,14,21):
+                db.executemany("INSERT INTO samples VALUES(?,?,?)",
+                    [(now-day*86400-i*60,1,5 if day==0 else 20) for i in range(15)])
+            self.assertEqual(anomaly.density_check(db,now,"adsb")["state"],"bad")
+            db.execute("UPDATE samples SET adsb_targets=20 WHERE ts>? AND ts<=?",(now-900,now))
+            self.assertEqual(anomaly.density_check(db,now,"adsb")["state"],"ok")
+            db.execute("UPDATE samples SET adsb_on=0 WHERE ts=?",(now-60,))
+            self.assertEqual(anomaly.density_check(db,now,"adsb")["state"],"unknown")
+
+    def test_adsb_field_quality_confirmation_and_unknown(self):
+        now=1770000000
+        def reading(stamp,n,bad):
+            return {"adsb_fields":anomaly.adsb_field_check({"status":"ok","snapshot_epoch":stamp,
+                        "comparable":n,"outside_rows":bad,"eligible":n})}
+        self.assertEqual(reading(now,9,9)["adsb_fields"]["state"],"unknown")
+        self.assertEqual(reading(now,20,4)["adsb_fields"]["state"],"hold")
+        self.assertEqual(reading(now,20,5)["adsb_fields"]["state"],"bad")
+        self.assertEqual(reading(now,20,1)["adsb_fields"]["state"],"ok")
+        with tempfile.TemporaryDirectory() as tmp:
+            monitor=anomaly.Monitor(Path(tmp))
+            with patch.object(anomaly,"collect",side_effect=[
+                reading(now,20,5),reading(now,20,5),reading(now+120,20,5),
+                reading(now+180,20,5),reading(now+240,20,5),
+                reading(now+300,0,0),reading(now+360,20,0),
+                reading(now+420,20,0),reading(now+480,20,0)]):
+                for i in range(4):
+                    monitor.tick(lambda:True,now=now+i*60)
+                    self.assertFalse(monitor.snapshot()["active"])
+                monitor.tick(lambda:True,now=now+240)
+                self.assertEqual(monitor.snapshot()["active"][0]["rule"],"adsb_fields")
+                monitor.tick(lambda:True,now=now+300)
+                self.assertEqual(len(monitor.snapshot()["active"]),1)
+                for i in (6,7,8):
+                    monitor.tick(lambda:True,now=now+i*60)
+                self.assertFalse(monitor.snapshot()["active"])
+
+    def test_adsb_sample_flow_and_drop_ratio(self):
+        from core import local_ai_aviation as aviation
+        now=1770000000
+        def readings(processed,dropped,messages):
+            data={"last1min":{"start":now-60,"end":now,"messages":messages,
+                              "local":{"samples_processed":processed,"samples_dropped":dropped}}}
+            return anomaly.adsb_window_checks(aviation.decoder_window(data,now))
+        self.assertEqual(readings(100000,0,0)["adsb_samples"]["state"],"ok")
+        self.assertEqual(readings(0,0,0)["adsb_samples"]["state"],"bad")
+        self.assertEqual(readings(0,0,1)["adsb_samples"]["state"],"unknown")
+        self.assertEqual(readings(0,0,None)["adsb_samples"]["state"],"unknown")
+        self.assertEqual(readings(100000,5000,10)["adsb_drops"]["state"],"bad")
+        self.assertEqual(readings(100000,2000,10)["adsb_drops"]["state"],"hold")
+        self.assertEqual(readings(100000,1000,10)["adsb_drops"]["state"],"ok")
+        self.assertEqual(readings(100000,None,10)["adsb_drops"]["state"],"unknown")
+        self.assertEqual(anomaly.adsb_window_checks({"status":"unavailable"})["adsb_samples"]["state"],"unknown")
+
+    def test_adsb_distinct_windows_and_recovery(self):
+        from core import local_ai_aviation as aviation
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            now=1770000000
+            def readings(end,processed):
+                return anomaly.adsb_window_checks(aviation.decoder_window(
+                    {"last1min":{"start":end-60,"end":end,"messages":0,
+                                  "local":{"samples_processed":processed,"samples_dropped":0}}},end))
+            with patch.object(anomaly,"collect",side_effect=[
+                    readings(now,0),readings(now,0),readings(now+120,0),
+                    readings(now+180,0),readings(now+240,0),
+                    anomaly.adsb_window_checks({"status":"unavailable"}),
+                    readings(now+360,1000),readings(now+420,1000),readings(now+480,1000)]):
+                for i in range(4):
+                    monitor.tick(lambda:True,now=now+i*60)
+                    self.assertFalse(monitor.snapshot()["active"])
+                monitor.tick(lambda:True,now=now+240)
+                self.assertEqual(monitor.snapshot()["active"][0]["rule"],"adsb_samples")
+                monitor.tick(lambda:True,now=now+300)
+                self.assertEqual(len(monitor.snapshot()["active"]),1)
+                for i in (6,7,8):
+                    monitor.tick(lambda:True,now=now+i*60)
+                self.assertFalse(monitor.snapshot()["active"])
+                self.assertEqual(monitor.snapshot()["history"][0]["transition"],"cleared")
+
+    def test_motion_requires_distinct_same_vessel_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            ident="123456781"
+            # One underway sample, then three distinct stopped reports.
+            samples=[(100,8),(160,.2),(160,.2),(280,.2),(340,.2)]
+            with patch.object(anomaly,"collect",side_effect=[{"_motion_observations":{ident:(stamp,speed)}} for stamp,speed in samples]):
+                for i in range(4):
+                    monitor.tick(lambda:True,now=100+i*60)
+                    self.assertFalse(monitor.snapshot()["active"])
+                monitor.tick(lambda:True,now=340)
+            data=monitor.snapshot()
+            self.assertEqual(data["active"][0]["rule"],"ais_motion")
+            evidence=data["active"][0]["local_vessels"][0]
+            self.assertEqual(evidence["mmsi"],ident)
+            self.assertEqual(evidence["measurement"],"SOG 8.0 -> 0.2 -> 0.2 kn; speed reduction 97.5%")
+            self.assertEqual(evidence["first_report_utc"],anomaly.reception.utc(100))
+            self.assertEqual(evidence["confirm_report_utc"],anomaly.reception.utc(340))
+            self.assertEqual(anomaly.Monitor(root).snapshot()["active"][0]["local_vessels"][0],evidence)
+            self.assertNotIn(ident,str(anomaly.model_evidence(data)))
+            self.assertNotIn(ident,str(memory.snapshot(root)))
+            self.assertNotIn(ident,str(anomaly.load(root)["outbox"]))
+            self.assertEqual(memory.snapshot(root)["total"],1)
+            with patch.object(anomaly,"collect",return_value={"_motion_observations":None}):
+                monitor.tick(lambda:True,now=400)
+            self.assertEqual(monitor.snapshot()["checks"]["ais_motion"]["state"],"unknown")
+            self.assertEqual(len(monitor.snapshot()["active"]),1)
+
+    def test_speed_drop_evidence_bounded_and_feedback_local(self):
+        identities=[str(244000000+i) for i in range(5)]
+        def points(stamp,speed):
+            return {ident:(stamp,speed,None,51.9,4.3,"TEST CARGO",None,"cargo") for ident in identities}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            reports=[{"_motion_observations":points(stamp,speed)}
+                     for stamp,speed in ((100,8.4),(160,.3),(220,.2),(280,.3))]
+            with patch.object(anomaly,"collect",side_effect=reports):
+                for stamp in (100,160,220,280):
+                    monitor.tick(lambda:True,now=stamp)
+            event=monitor.snapshot()["active"][0]
+            self.assertEqual(event["rule"],"ais_motion")
+            self.assertEqual(len(event["local_vessels"]),3)
+            self.assertEqual(event["local_vessels_omitted"],2)
+            evidence=event["local_vessels"][0]
+            self.assertEqual(evidence["name"],"TEST CARGO")
+            self.assertEqual(evidence["measurement"],"SOG 8.4 -> 0.3 -> 0.3 kn; speed reduction 96.4%")
+            self.assertNotIn("manoeuvre_sample",evidence)
+            with patch.object(anomaly,"instance",return_value=monitor):
+                feed=anomaly.feed_snapshot(root,"maritime",now=280)
+            row=next(row for row in feed["entries"] if row["rule"]=="ais_motion")
+            self.assertEqual(row["local_vessels"],event["local_vessels"])
+            self.assertNotIn(identities[0],str(anomaly.feed_model_evidence(feed)))
+            monitor.normal_manoeuvre("ais_motion",event["id"],0,now=281)
+            self.assertTrue(anomaly.Monitor(root).snapshot()["active"][0]["local_vessels"][0]["normal_manoeuvre_at"])
+            self.assertNotIn(identities[0],str(memory.snapshot(root)))
+            monitor.alert_action("reset","ais_motion",event["id"],now=282)
+            with patch.object(anomaly,"instance",return_value=monitor):
+                feed=anomaly.feed_snapshot(root,"maritime",now=283)
+            row=next(row for row in feed["entries"] if row["rule"]=="ais_motion")
+            self.assertEqual(row["state"],"reset")
+            self.assertEqual(row["local_vessels"][0]["mmsi"],identities[0])
+
+    def test_motion_ordinary_validated_only(self):
+        now=1770000000
+        def row(ident,kind,**extra):
+            return dict({"mmsi":ident,"shipname":"TEST","lat":51.9,"lon":4.3,"speed":8,
+                         "shiptype":kind,"validated":1,"last_signal":10},**extra)
+        rows=[row("123456781",70),row("123456782",55),row("123456783",51),
+              row("123456784",70,validated=0),row("123456785",70,last_signal=61),
+              row("123456786",52)]
+        obs=anomaly.motion_observations({"ships":rows},now)
+        self.assertEqual(set(obs),{"123456781"})
+        self.assertEqual(obs["123456781"],(now-10,8))
+        self.assertIsNone(anomaly.motion_observations(None,now))
+
+    def test_navigation_course_wrap_confirmation_and_missing_cog(self):
+        ident="123456781"
+        history={}
+        for i,course in enumerate((350,10,15,120,125)):
+            now=100+i*60
+            checks,history=anomaly.navigation_checks(history,{ident:(now,8,course,51.9,4.3+i*.001)},now)
+            if i<4:
+                self.assertNotEqual(checks["ais_course"]["state"],"bad")
+        self.assertEqual(checks["ais_course"]["state"],"bad")
+        evidence=checks["ais_course"]["local_vessels"][0]
+        self.assertEqual(evidence["mmsi"],ident)
+        self.assertIn("105.0 deg",evidence["measurement"])
+        checks,history=anomaly.navigation_checks(history,{ident:history[ident][-1]},now+1)
+        self.assertEqual(checks["ais_course"]["state"],"unknown")
+        self.assertEqual(len(history[ident]),5)
+        checks,history=anomaly.navigation_checks(history,None,now+60)
+        self.assertFalse(history)
+        self.assertEqual(checks["ais_course"]["state"],"unknown")
+        raw={"mmsi":ident,"shipname":"CARGO","lat":51.9,"lon":4.3,"speed":8,
+             "heading":120,"shiptype":70,"validated":1,"last_signal":10}
+        obs=anomaly.motion_observations([raw],now,navigation=True)
+        self.assertIsNone(obs[ident][2])
+        self.assertEqual(obs[ident][5],"CARGO")
+        self.assertEqual(obs[ident][6],120)
+        self.assertIsNone(anomaly.motion_observations([dict(raw,heading=511)],now,navigation=True)[ident][6])
+
+    def test_navigation_context_slow_reverse_departure_and_unknown(self):
+        ident="123456781"
+        def points(speeds, courses, lats, headings):
+            return [(100+60*i,s,c,lat,4.3,"CARGO",h) for i,(s,c,lat,h) in enumerate(zip(speeds,courses,lats,headings))]
+        def evaluate(rows):
+            history={}
+            for point in rows:
+                checks,history=anomaly.navigation_checks(history,{ident:point},point[0])
+            return checks
+        reverse=points([4,4,4],[0,180,180],[51.902,51.901,51.900],[0,0,0])
+        checks=evaluate(reverse)
+        self.assertEqual(checks["ais_course"]["state"],"ok")
+        self.assertEqual(checks["ais_course"]["manoeuvre_counts"]["possible_reverse"],1)
+        self.assertIn("heading",checks["ais_course"]["manoeuvre_examples"][0]["measurement"])
+        self.assertEqual(checks["ais_consistency"]["state"],"ok")
+        # No heading, invalid heading, inconsistent ground displacement,
+        # or higher speed must not qualify as a reverse manoeuvre.
+        for rows in (
+            [p[:6]+(None,) for p in reverse],
+            [p[:6]+(511,) for p in reverse],
+            [p[:1]+(8,)+p[2:] for p in reverse],
+            points([4,4,4],[0,180,180],[51.900,51.901,51.902],[0,0,0]),
+        ):
+            self.assertEqual(evaluate(rows)["ais_course"]["state"],"bad")
+        departure=points([.2,.1,4,4,4],[0,0,0,180,180],[51.900,51.900,51.901,51.900,51.899],[None]*5)
+        checks=evaluate(departure)
+        self.assertEqual(checks["ais_course"]["state"],"ok")
+        self.assertEqual(checks["ais_course"]["manoeuvre_counts"]["possible_departure"],1)
+        self.assertEqual(evaluate(departure[1:])["ais_course"]["state"],"bad")
+        self.assertEqual(evaluate(departure[2:])["ais_course"]["state"],"bad")
+        # A separate unexplained candidate still generates a warning.
+        other="123456782"
+        unknown=[p[:6]+(None,) for p in reverse]
+        history={}
+        for a,b in zip(reverse,unknown):
+            checks,history=anomaly.navigation_checks(history,{ident:a,other:b},a[0])
+        self.assertEqual(checks["ais_course"]["state"],"bad")
+        self.assertEqual(checks["ais_course"]["confirmed_count"],1)
+        self.assertEqual(checks["ais_course"]["manoeuvre_counts"]["possible_reverse"],1)
+        self.assertEqual(checks["ais_course"]["local_vessels"][0]["mmsi"],other)
+        self.assertNotIn(ident,str(anomaly.model_evidence({"checks":checks,"active":[]})))
+
+    def test_navigation_possible_loop_and_consistency(self):
+        import math
+        ident="123456781"
+        history={}
+        for i in range(7):
+            angle=math.radians(i*60)
+            now=100+i*60
+            point=(now,8,(i*60)%360,51.9+.0015*math.sin(angle),4.3+.0024*math.cos(angle))
+            checks,history=anomaly.navigation_checks(history,{ident:point},now)
+            if i<6:
+                self.assertNotEqual(checks["ais_loop"]["state"],"bad")
+        self.assertEqual(checks["ais_loop"]["state"],"bad")
+        self.assertEqual(checks["ais_consistency"]["state"],"ok")
+        history={}
+        for i in range(3):
+            now=100+i*60
+            checks,history=anomaly.navigation_checks(history,{ident:(now,5,90,51.9,4.3+i*.1)},now)
+        self.assertEqual(checks["ais_consistency"]["state"],"bad")
+        self.assertNotEqual(checks["ais_course"]["state"],"bad")
+        self.assertEqual(checks["ais_consistency"]["local_vessels"][0]["mmsi"],ident)
+
+    def test_navigation_worker_persists_local_evidence_and_resets_on_gap(self):
+        ident="123456781"
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            with patch.object(anomaly,"collect",side_effect=[
+                {"_navigation_observations":{ident:(100,8,0,51.9,4.3,"TEST CARGO")}},
+                {"_navigation_observations":{ident:(160,8,100,51.9,4.301,"TEST CARGO")}},
+                {"_navigation_observations":{ident:(220,8,105,51.9,4.302,"TEST CARGO")}},
+                {"_navigation_observations":{ident:(500,8,105,51.9,4.303)}},
+            ]):
+                for now in (100,160,220):
+                    monitor.tick(lambda:True,now=now)
+                snapshot=monitor.snapshot()
+                self.assertEqual(snapshot["active"][0]["rule"],"ais_course")
+                evidence=snapshot["active"][0]["local_vessels"][0]
+                self.assertEqual(evidence["mmsi"],ident)
+                self.assertEqual(evidence["name"],"TEST CARGO")
+                self.assertIn("100.0 deg",evidence["measurement"])
+                self.assertEqual(anomaly.Monitor(root).snapshot()["active"][0]["local_vessels"][0],evidence)
+                self.assertNotIn(ident,str(anomaly.model_evidence(snapshot)))
+                self.assertNotIn(ident,str(memory.snapshot(root)))
+                self.assertEqual(memory.snapshot(root)["total"],1)
+                monitor.tick(lambda:True,now=500)
+                self.assertEqual(monitor.snapshot()["checks"]["ais_course"]["state"],"unknown")
+                self.assertEqual(len(monitor.navigation_history[ident]),1)
+                self.assertEqual(len(monitor.snapshot()["active"]),1)
+                event=monitor.snapshot()["active"][0]
+                monitor.alert_action("reset","ais_course",event["id"],now=501)
+                self.assertEqual(anomaly.Monitor(root).snapshot()["history"][0]["local_vessels"][0],evidence)
+                self.assertNotIn(ident,str(anomaly.load(root)["outbox"]))
+
+    def test_normal_manoeuvre_feedback_is_per_vessel_durable_and_not_a_reset(self):
+        from contextlib import closing
+        import sqlite3
+        ident,other="123456781","123456782"
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);monitor=anomaly.Monitor(root)
+            reports=[{"_navigation_observations":{ident:(stamp,8,course,51.9,4.3+i*.001,"TEST CARGO",None,"cargo"),
+                       other:(stamp,8,course,51.91,4.4+i*.001,"OTHER",None,"tanker")}}
+                     for i,(stamp,course) in enumerate(((100,0),(160,100),(220,105)))]
+            with patch.object(anomaly,"collect",side_effect=reports):
+                for now in (100,160,220):
+                    monitor.tick(lambda:True,now=now)
+            event=monitor.snapshot()["active"][0]
+            self.assertEqual(len(event["local_vessels"]),2)
+            self.assertEqual(event["local_vessels"][0]["manoeuvre_sample"]["profile"],"cargo")
+            history_before=monitor.navigation_history.copy()
+            with self.assertRaises(ValueError):
+                monitor.normal_manoeuvre("ais_consistency",event["id"],0,now=221)
+            with self.assertRaises(ValueError):
+                monitor.normal_manoeuvre("ais_course",event["id"],True,now=221)
+            with self.assertRaises(ValueError):
+                monitor.normal_manoeuvre("ais_course","stale",0,now=221)
+            with self.assertRaises(ValueError):
+                monitor.normal_manoeuvre("ais_course",event["id"],2,now=221)
+            data=monitor.normal_manoeuvre("ais_course",event["id"],0,now=222)
+            self.assertEqual(data["active"][0]["id"],event["id"])
+            self.assertEqual(data["history"][0]["transition"],"normal_manoeuvre")
+            self.assertTrue(data["active"][0]["local_vessels"][0]["normal_manoeuvre_at"])
+            self.assertNotIn("normal_manoeuvre_at",data["active"][0]["local_vessels"][1])
+            self.assertEqual(history_before,monitor.navigation_history)
+            self.assertNotIn(ident,str(anomaly.model_evidence(data)))
+            again=anomaly.Monitor(root)
+            again.normal_manoeuvre("ais_course",event["id"],0,now=223)
+            notebook=memory.snapshot(root)
+            self.assertEqual(notebook["total"],2)
+            note=notebook["entries"][0]
+            self.assertTrue(note["pinned"])
+            self.assertIn("Sample v1:",note["details"])
+            self.assertNotIn(ident,str(note))
+            self.assertNotIn("TEST CARGO",str(note))
+            self.assertEqual(again.snapshot()["active"][0]["id"],event["id"])
+            again.normal_manoeuvre("ais_course",event["id"],1,now=224)
+            self.assertEqual(memory.snapshot(root)["total"],3)
+            self.assertEqual(len(again.snapshot()["active"]),1)
+
+    def test_normal_manoeuvre_legacy_alert_and_failed_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);monitor=anomaly.Monitor(root)
+            evidence={"mmsi":"123456781","name":None,"first_report_utc":anomaly.reception.utc(100),
+                      "confirm_report_utc":anomaly.reception.utc(160),"measurement":"COG example"}
+            bad={"ais_course":anomaly.result("bad","Course change",local_vessels=[evidence],local_vessels_omitted=0)}
+            with patch.object(anomaly,"collect",return_value=bad),patch.object(anomaly,"navigation_checks",return_value=(bad,{})):
+                monitor.tick(lambda:True,now=160)
+            event=monitor.snapshot()["active"][0]
+            with patch.object(anomaly.memory,"insert",side_effect=ValueError("full")):
+                with self.assertRaises(ValueError):
+                    monitor.normal_manoeuvre("ais_course",event["id"],0,now=161)
+            self.assertNotIn("normal_manoeuvre_at",monitor.snapshot()["active"][0]["local_vessels"][0])
+            with patch.object(anomaly,"save",side_effect=OSError("disk")):
+                with self.assertRaises(OSError):
+                    monitor.normal_manoeuvre("ais_course",event["id"],0,now=162)
+            monitor.normal_manoeuvre("ais_course",event["id"],0,now=163)
+            notes=[r for r in memory.snapshot(root)["entries"] if r["kind"]=="note"]
+            self.assertEqual(len(notes),1)
+            self.assertIn("Location context unavailable",notes[0]["details"])
+
+    def test_native_ais_input_and_independent_recovery(self):
+        from core import receiver_monitor as rx
+        now=1770000000
+        service={"state":"active","sub_state":"running","main_pid":10,"started_epoch":now-600}
+        system={"uptime_s":600,"received_bytes":2000,"engine":{"running":True,"uptime_s":590,"receivers":1}}
+        rows={"data":[{"input":"RTLSDR","state":"streaming","messages":10}]}
+        with patch.object(rx,"_read_json_url",side_effect=[(system,None),(rows,None)]):
+            sample=rx.ais_input_snapshot(service,now=now)
+        self.assertEqual(sample["raw_bytes"],2000)
+        self.assertEqual(sample["messages"],10)
+        self.assertIsNone(rx._ais_native_input(dict(system,engine={"running":False,"receivers":1}),rows,now,now-600))
+        self.assertIsNone(rx._ais_native_input(system,{"data":rows["data"]*2},now,now-600))
+        self.assertIsNotNone(rx._ais_native_input(dict(system,uptime_s=5,engine={"running":True,"uptime_s":4,"receivers":1}),rows,now,now-5,0))
+        label='{input="1",type="RTLSDR",description="receiver"}'
+        metrics="\n".join(["ais_input_bytes_in"+label+" 2000","ais_input_count"+label+" 0","ais_input_up"+label+" 1"])
+        self.assertEqual(rx._ais_prometheus_input(metrics)["raw_bytes"],2000)
+        self.assertIsNone(rx._ais_prometheus_input(metrics.replace(" 1"," 0")))
+        self.assertIsNone(rx._ais_prometheus_input(metrics+"\nais_input_up"+label+" 1"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            self.assertFalse(monitor.snapshot()["auto_ais_recovery"])
+            monitor.configure(True,False,False,True,True)
+            def reading(i,**kw):
+                return {"_ais_input_sample":dict(sample,observed_epoch=now+i*60,**kw)}
+            with patch.object(anomaly,"collect",side_effect=[reading(0),reading(1,raw_bytes=3000),reading(2,raw_bytes=3000),
+                    reading(3,raw_bytes=3000),reading(4,raw_bytes=3000)]):
+                for i in range(5):
+                    monitor.tick(lambda:True,now=now+i*60)
+                    if i<4:self.assertIsNone(monitor.recovery_candidate(now=now+i*60,plugin="ais"))
+                candidate=monitor.recovery_candidate(now=now+240,plugin="ais")
+                self.assertIsNotNone(candidate)
+                self.assertIsNone(monitor.recovery_candidate(now=now+261,plugin="ais"))
+                self.assertTrue(monitor.claim_recovery(candidate["id"],now=now+240,plugin="ais"))
+                self.assertFalse(monitor.claim_recovery(candidate["id"],now=now+240,plugin="ais"))
+            again=anomaly.Monitor(root)
+            self.assertTrue(again.snapshot()["auto_ais_recovery"])
+            self.assertEqual(again.get_state()["ais_recovery_last_epoch"],now+240)
+            self.assertEqual(again.get_state()["recovery_last_epoch"],0)
+            self.assertEqual(anomaly.ais_input_check(sample,dict(sample,observed_epoch=now+60,raw_bytes=3000,messages=10))["state"],"ok")
+            self.assertEqual(anomaly.ais_input_check(sample,dict(sample,observed_epoch=now+60,main_pid=11))["state"],"unknown")
+            self.assertEqual(anomaly.ais_input_check(sample,dict(sample,observed_epoch=now+10))["state"],"unknown")
+            self.assertEqual(anomaly.ais_input_check(sample,{"status":"unavailable"})["state"],"unknown")
+
+    def test_v071_prometheus_usb_product_label_and_large_response(self):
+        from io import BytesIO
+        from core import receiver_monitor as rx
+        now=1770000000
+        service={"state":"active","sub_state":"running","main_pid":10,"started_epoch":now-600}
+        label='{input="1",type="NESDR SMArt v5",description="RTL-SDR #1"}'
+        rows="\n".join(["ais_input_count"+label+" 10138",
+                        "ais_input_bytes_in"+label+" 1327497216",
+                        "ais_input_up"+label+" 1",
+                        "ais_input_errors"+label[:-1]+',error="checksum"} 0'])
+        # Real v0.71 format: product name in type; unrelated per-message
+        # metrics can make the complete response larger than 256 KiB.
+        unrelated="# HELP ais_msg_ppm Frequency error\n"+"ais_msg_ppm{type=\"1\"} 0\n"*12000
+        payload=(unrelated+rows+"\n").encode()
+        self.assertGreater(len(payload),256*1024)
+        self.assertEqual(rx._ais_prometheus_input(rows)["raw_bytes"],1327497216)
+        self.assertIsNone(rx._ais_prometheus_input(rows.replace("RTL-SDR #1","Network input")))
+        self.assertIsNone(rx._ais_prometheus_input(rows.replace("ais_input_up"+label+" 1","ais_input_up"+label+" 0")))
+        self.assertIsNone(rx._ais_prometheus_input(rows+"\nais_input_count"+label.replace('input="1"','input="2"')+" 1"))
+        self.assertIsNone(rx._ais_prometheus_input("ais_stat_count 10138"))
+        class Response(BytesIO):
+            def geturl(self):
+                return "http://127.0.0.1:8119/metrics"
+        with patch.object(rx,"_read_json_url",return_value=(None,None)),patch.object(rx,"urlopen",return_value=Response(payload)):
+            snapshot=rx.ais_input_snapshot(service,now=now)
+        self.assertEqual(snapshot["status"],"ok")
+        self.assertEqual(snapshot["messages"],10138)
+        self.assertEqual(snapshot["raw_bytes"],1327497216)
+        for data,reason in ((b"x"*(rx.AIS_METRICS_MAX_BYTES+1),"2 MiB"),(b"ais_stat_count 10138","missing or invalid")):
+            with patch.object(rx,"_read_json_url",return_value=(None,None)),patch.object(rx,"urlopen",return_value=Response(data)):
+                sample=rx.ais_input_snapshot(service,now=now)
+            self.assertEqual(sample["status"],"unavailable")
+            self.assertIn(reason,sample["reason"])
+
+    def test_confirmed_sample_recovery_claim_is_opt_in_durable_and_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root); now=1770000000
+            def reading(end):
+                return {"adsb_samples":anomaly.result("bad","Zero samples and messages",samples_processed=0,
+                    messages=0,window_start_epoch=end-60,window_end_epoch=end)}
+            with patch.object(anomaly,"collect",side_effect=[reading(now+i*60) for i in range(6)]):
+                for i in range(3):
+                    monitor.tick(lambda:True,now=now+i*60)
+                self.assertIsNone(monitor.recovery_candidate(now=now+120))
+                monitor.configure(True,False,False,True)
+                for i in range(3,6):
+                    monitor.tick(lambda:True,now=now+i*60)
+                self.assertIsNone(monitor.recovery_candidate(now=now+321))
+                candidate=monitor.recovery_candidate(now=now+300)
+                self.assertIsNotNone(candidate)
+                self.assertFalse(monitor.claim_recovery("wrong",now=now+300))
+                self.assertTrue(monitor.claim_recovery(candidate["id"],now=now+300))
+                self.assertFalse(monitor.claim_recovery(candidate["id"],now=now+300))
+                self.assertIsNone(monitor.recovery_candidate(now=now+300))
+            again=anomaly.Monitor(root)
+            self.assertTrue(again.snapshot()["auto_recovery"])
+            self.assertEqual(again.get_state()["recovery_last_id"],candidate["id"])
+            self.assertEqual(again.get_state()["recovery_last_epoch"],now+300)
+
+    def test_automatic_incident_opt_in_persistence_and_cooldown(self):
+        from core import local_ai
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            now=1770000000
+            bad={"ram":anomaly.result("bad","1 GiB"),"disk":anomaly.result("bad","1 GiB")}
+            with patch.object(anomaly,"collect",return_value=bad):
+                for i in range(3):
+                    monitor.tick(lambda:True,now=now+i*60)
+                self.assertEqual(monitor.snapshot()["incident_jobs"],[])
+                for event in monitor.snapshot()["active"]:
+                    monitor.alert_action("reset",event["rule"],event["id"],now=now+121)
+                monitor.configure(True,False,True)
+                for i in range(3):
+                    monitor.tick(lambda:True,now=now+180+i*60)
+            self.assertEqual(len(monitor.snapshot()["incident_jobs"]),2)
+            self.assertEqual(len(anomaly.Monitor(root).snapshot()["incident_jobs"]),2)
+            with patch.object(local_ai,"preflight"),patch.object(local_ai,"infer",return_value="Advisory assessment") as infer:
+                self.assertTrue(local_ai.LOCK.acquire(blocking=False))
+                try:
+                    monitor.incident_tick(lambda:True,now=now+301)
+                    infer.assert_not_called()
+                finally:
+                    local_ai.LOCK.release()
+                monitor.incident_tick(lambda:True,now=now+301)
+                infer.assert_called_once()
+                self.assertEqual(infer.call_args.kwargs["evidence"]["kind"],"incident_analysis")
+                self.assertFalse(local_ai.LOCK.locked())
+                monitor.incident_tick(lambda:True,now=now+400)
+                infer.assert_called_once()
+                monitor.incident_tick(lambda:True,now=now+1202)
+                self.assertEqual(infer.call_count,2)
+            again=anomaly.Monitor(root)
+            self.assertEqual({j["status"] for j in again.snapshot()["incident_jobs"]},{"completed"})
+            self.assertEqual(again.snapshot()["incident_jobs"][0]["answer"],"Advisory assessment")
+
+    def test_automatic_incident_preflight_cancel_and_failure(self):
+        from core import local_ai
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            now=1770000000
+            monitor.configure(True,False,True)
+            with patch.object(anomaly,"collect",return_value={"ram":anomaly.result("bad","low RAM")}):
+                for i in range(3):
+                    monitor.tick(lambda:True,now=now+i*60)
+            with patch.object(local_ai,"preflight",side_effect=RuntimeError("busy")),patch.object(local_ai,"infer") as infer:
+                monitor.incident_tick(lambda:True,now=now+121)
+                infer.assert_not_called()
+                self.assertEqual(monitor.snapshot()["incident_jobs"][0]["status"],"queued")
+            with patch.object(local_ai,"preflight"),patch.object(local_ai,"infer",side_effect=RuntimeError("failed")) as infer:
+                monitor.incident_tick(lambda:True,now=now+122)
+                self.assertEqual(monitor.snapshot()["incident_jobs"][0]["status"],"failed")
+                monitor.incident_tick(lambda:True,now=now+2000)
+                infer.assert_called_once()
+            self.assertFalse(local_ai.LOCK.locked())
+            monitor.configure(True,False,False)
+            self.assertFalse(monitor.snapshot()["auto_analysis"])
+
+    def test_latest_rate_independent_of_comparison(self):
+        now=1770000000
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); path=root/anomaly.reception.SOURCE; path.parent.mkdir(parents=True)
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE samples(ts INTEGER PRIMARY KEY,ais_on INTEGER,ais_fresh INTEGER,ais_rate REAL,adsb_on INTEGER,adsb_rate REAL)")
+                db.executemany("INSERT INTO samples VALUES(?,?,?,?,?,?)",
+                               [(now-i*60,1,50,12,1,4.95 if i==0 else 8) for i in range(15)])
+                db.execute("UPDATE samples SET adsb_on=0 WHERE ts=?",(now-60,))
+            checks=anomaly.history_checks(root,now)
+            row=checks["adsb_rate"]
+            self.assertEqual(row["state"],"unknown")
+            self.assertEqual(row["latest_sample"]["rate"],4.95)
+            self.assertEqual(row["latest_sample"]["state"],"receiving")
+            self.assertIn("14/15 active",row["detail"])
+            self.assertIn("0/3 required",row["detail"])
+            compact=anomaly.model_evidence({"checks":checks,"status":"monitoring"})
+            self.assertEqual(compact["reception"]["adsb"]["latest_sample"]["rate"],4.95)
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE samples SET adsb_rate=0 WHERE ts=?",(now,))
+            row=anomaly.history_checks(root,now)["adsb_rate"]
+            self.assertEqual(row["latest_sample"]["rate"],0)
+            self.assertEqual(row["latest_sample"]["state"],"zero")
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE samples SET adsb_rate=NULL WHERE ts=?",(now,))
+            self.assertIsNone(anomaly.history_checks(root,now)["adsb_rate"]["latest_sample"]["rate"])
+            self.assertEqual(anomaly.history_checks(root,now+181)["adsb_rate"]["latest_sample"]["state"],"stale")
+
+    def test_episode_confirmation_unknown_hysteresis_clear(self):
+        state=anomaly.defaults()
+        streak={}
+        for i in range(2):
+            self.assertEqual(anomaly.advance(state,streak,{"ram":anomaly.result("bad","1 GiB")},100+i),[])
+        events=anomaly.advance(state,streak,{"ram":anomaly.result("bad","1 GiB")},102)
+        self.assertEqual(len(events),1)
+        self.assertEqual(events[0]["transition"],"opened")
+        first=events[0]["id"]
+        for i in range(6):
+            self.assertEqual(anomaly.advance(state,streak,{},103+i),[])
+        self.assertIn("ram",state["active"])
+        for i in range(2):
+            self.assertEqual(anomaly.advance(state,streak,{"ram":anomaly.result("ok","4 GiB")},110+i),[])
+        self.assertEqual(anomaly.advance(state,streak,{"ram":anomaly.result("hold","2.5 GiB")},112),[])
+        for i in range(2):
+            self.assertEqual(anomaly.advance(state,streak,{"ram":anomaly.result("ok","4 GiB")},120+i),[])
+        event=anomaly.advance(state,streak,{"ram":anomaly.result("ok","4 GiB")},122)[0]
+        self.assertEqual(event["transition"],"cleared")
+        self.assertEqual(event["id"],first)
+        self.assertNotIn("ram",state["active"])
+        self.assertEqual(len(state["outbox"]),2)
+
+    def test_worker_persistence_memory_and_pause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            bad={"ram":anomaly.result("bad","1 GiB")}
+            with patch.object(anomaly,"collect",return_value=bad) as collect:
+                monitor.tick(lambda:False,now=100)
+                collect.assert_not_called()
+                self.assertEqual(list(root.iterdir()),[])
+                for i in range(5):
+                    monitor.tick(lambda:True,now=100+i*60)
+            self.assertEqual(len(monitor.snapshot()["active"]),1)
+            self.assertEqual(memory.snapshot(root)["total"],1)
+            self.assertEqual(monitor.snapshot()["memory_pending"],0)
+            again=anomaly.Monitor(root)
+            with patch.object(anomaly,"collect",return_value=bad):
+                for i in range(3):
+                    again.tick(lambda:True,now=500+i*60)
+            self.assertEqual(memory.snapshot(root)["total"],1)
+            again.configure(False,False)
+            with patch.object(anomaly,"collect") as collect:
+                again.tick(lambda:True,now=800)
+                collect.assert_not_called()
+            self.assertEqual(again.snapshot()["status"],"paused")
+            self.assertEqual(len(again.snapshot()["active"]),1)
+            again.configure(True,False)
+            with patch.object(anomaly,"collect",return_value={"ram":anomaly.result("ok","4 GiB")}):
+                for i in range(3):
+                    again.tick(lambda:True,now=900+i*60)
+            self.assertEqual(again.snapshot()["active"],[])
+            self.assertEqual(memory.snapshot(root)["total"],2)
+
+    def test_outbox_retries_and_gap_resets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            with patch.object(anomaly,"collect",return_value={"ram":anomaly.result("bad","1 GiB")}):
+                monitor.tick(lambda:True,now=100)
+                monitor.tick(lambda:True,now=160)
+                monitor.tick(lambda:True,now=400)
+                self.assertFalse(monitor.snapshot()["active"])
+                monitor.tick(lambda:True,now=460)
+                with patch.object(anomaly,"persist_memory",side_effect=ValueError("full")):
+                    monitor.tick(lambda:True,now=520)
+                self.assertEqual(monitor.snapshot()["memory_pending"],1)
+                self.assertEqual(monitor.snapshot()["memory_error"],"full")
+                again=anomaly.Monitor(root)
+                again.tick(lambda:True,now=580)
+                self.assertEqual(again.snapshot()["memory_pending"],0)
+                self.assertEqual(memory.snapshot(root)["total"],1)
+                self.assertEqual(len(again.snapshot()["active"]),1)
+
+    def test_mqtt_only_opted_in_and_only_transitions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            with patch.object(anomaly,"collect",return_value={"ram":anomaly.result("bad","1 GiB")}),patch("core.emergency_monitor.publish_station_anomaly",return_value="Queued") as send:
+                monitor.configure(True,True)
+                for i in range(6):
+                    monitor.tick(lambda:True,now=100+i*60)
+                send.assert_called_once()
+                self.assertEqual(send.call_args.args[0]["transition"],"opened")
+                self.assertEqual(monitor.snapshot()["mqtt_result"],"Queued")
+
+    def test_rate_requires_five_and_reset_preserves_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            bad={"adsb_rate":anomaly.result("bad","Rate low")}
+            with patch.object(anomaly,"collect",return_value=bad):
+                for i in range(4):
+                    monitor.tick(lambda:True,now=100+i*60)
+                self.assertFalse(monitor.snapshot()["active"])
+                monitor.tick(lambda:True,now=340)
+                event=monitor.snapshot()["active"][0]
+                monitor.alert_action("acknowledge","adsb_rate",event["id"],now=341)
+                self.assertTrue(monitor.snapshot()["active"][0]["acknowledged_at"])
+                again=anomaly.Monitor(root)
+                self.assertTrue(again.snapshot()["active"][0]["acknowledged_at"])
+                with self.assertRaises(ValueError):
+                    monitor.alert_action("reset","adsb_rate","wrong",now=342)
+                monitor.alert_action("reset","adsb_rate",event["id"],now=342)
+                self.assertFalse(monitor.snapshot()["active"])
+                self.assertEqual(monitor.snapshot()["history"][0]["transition"],"reset")
+                for i in range(4):
+                    monitor.tick(lambda:True,now=400+i*60)
+                self.assertFalse(monitor.snapshot()["active"])
+                monitor.tick(lambda:True,now=640)
+                self.assertNotEqual(monitor.snapshot()["active"][0]["id"],event["id"])
+                self.assertEqual(memory.snapshot(root)["total"],4)
+
+    def test_recheck_does_not_advance_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            monitor=anomaly.Monitor(Path(tmp))
+            with patch.object(anomaly,"collect",return_value={"ram":anomaly.result("bad","1 GiB")}):
+                monitor.tick(lambda:True,now=100)
+                data=monitor.recheck(lambda:True,now=101)
+                self.assertEqual(data["checks"]["ram"]["consecutive"],1)
+                self.assertEqual(data["recheck"]["checks"]["ram"]["state"],"bad")
+                self.assertFalse(data["active"])
+
+    def test_mqtt_separate_topic(self):
+        from core import emergency_monitor
+        from unittest.mock import MagicMock
+        client=MagicMock()
+        client.publish.return_value.rc=0
+        event={"id":"123","rule":"ram","title":"RAM","transition":"opened","timestamp":"2026-01-01T00:00:00+00:00","detail":"1 GiB"}
+        with patch.object(emergency_monitor,"_mqtt_client",client),patch.object(emergency_monitor,"_mqtt_ha_active",True),patch.dict(emergency_monitor._runtime,{"mqtt":"CONNECTED"}):
+            self.assertIn("Queued",emergency_monitor.publish_station_anomaly(event))
+            self.assertEqual(client.publish.call_args.args[0],"sdrcc/intelligence/anomalies")
+            self.assertFalse(client.publish.call_args.kwargs["retain"])

@@ -23,7 +23,7 @@ const runner = new Function(
     "document", "window", "fetch",
     stubbed.replace("(async () => {", "return (async () => {"));
 
-const fixture = mock => {
+const fixture = (mock, bridge = false) => {
     const nodes = {};
     const element = id => nodes[id] ||= {
         textContent: "", checked: true, setAttribute() {}, addEventListener() {},
@@ -32,7 +32,7 @@ const fixture = mock => {
     return {
         nodes,
         run: () => runner(
-            {getElementById: element, hidden: false},
+            {getElementById: element, hidden: false, body:{dataset:bridge ? {bridgeView:'1',bridgeEnabled:'1'} : {}}},
             {__maplibreMock: mock, setInterval() {}},
             async () => ({ok: true, json: async () => ({})}),
         ),
@@ -56,6 +56,16 @@ const fixture = mock => {
     const normal = fixture(v6);
     await normal.run();
     assert.equal(constructed, 1, "MapLibre 6 Map constructor must run");
+
+    const readOnly = fixture({
+        ...v6,
+        Map: class {
+            constructor(options) {assert.equal(options.interactive, false);}
+            addControl(control) {assert(control instanceof v6.ScaleControl);}
+            on() {}
+        },
+    }, true);
+    await readOnly.run();
 
     const noGpu = fixture({
         Map: class {constructor() {throw new Error("WebGL unavailable");}},

@@ -1,0 +1,1612 @@
+"""Low-cost observer: persistent alert episodes, no model or receiver actions."""
+from contextlib import closing
+from copy import deepcopy
+from datetime import datetime, timedelta
+import json
+import logging
+import math
+import os
+import sqlite3
+import statistics
+import tempfile
+import threading
+import time
+from uuid import uuid4
+
+from core import local_ai_health as health, local_ai_reception as reception, local_ai_memory as memory
+
+INTERVAL=60
+CONFIRM=3
+RATE_CONFIRM=5
+CLEAR=3
+HISTORY=40
+MAX_PENDING=80
+INCIDENT_LIMIT=10
+INCIDENT_COOLDOWN=900
+INCIDENT_MAX_AGE=3600
+INCIDENT_TEXT_LIMIT=1200
+RECOVERY_COOLDOWN=900
+SOURCE="data/state/anomaly_monitor.json"
+UPDATE="data/state/update_service_state.json"
+LOG=logging.getLogger(__name__)
+RULES={
+    "ais_service":"AIS service failure / recovery exhausted",
+    "ais_input":"AIS raw input flow",
+    "adsb_service":"ADS-B service failure / recovery exhausted",
+    "usb_identity":"Configured USB identity",
+    "analytics":"Reception history freshness",
+    "ais_rate":"AIS message rate",
+    "adsb_rate":"ADS-B message rate",
+    "adsb_density":"ADS-B received traffic density",
+    "adsb_samples":"ADS-B raw sample flow",
+    "adsb_drops":"ADS-B dropped samples",
+    "adsb_fields":"ADS-B reported field quality",
+    "ais_density":"AIS received traffic density",
+    "ais_motion":"AIS abrupt reported speed drop",
+    "ais_course":"AIS abrupt reported course change",
+    "ais_loop":"AIS possible circular movement",
+    "ais_consistency":"AIS inconsistent speed / position reports",
+    "ram":"Available RAM",
+    "disk":"Free disk space",
+    "temperature":"CPU temperature",
+    "load":"CPU load per logical CPU",
+}
+
+
+def result(state, detail, **metrics):
+    return {"state":state,"detail":detail,**metrics}
+
+
+def check_presentation(rule, row, checks, monitor_status="monitoring"):
+    """Explain a check without changing its state, confirmation or alert rules.
+
+    Conservative fallback for missing diagnostics. Never turn unknown into ok.
+    """
+    if monitor_status == "unavailable":
+        return "unavailable"
+    if monitor_status != "monitoring":
+        return "standby"
+    state=row.get("state","unknown")
+    if state in ("ok","bad","hold"):
+        return {"ok":"normal","bad":"threshold","hold":"watch"}[state]
+    detail=str(row.get("detail","")).lower()
+    service=rule.split("_",1)[0] if rule.startswith(("ais_","adsb_")) else None
+    if service:
+        service_row=checks.get(service+"_service",{})
+        service_detail=str(service_row.get("detail","")).lower()
+        if service_row.get("state")=="unknown" and service_detail.startswith("service: inactive;"):
+            return "standby"
+        if rule!=service+"_service" and service_row.get("state") not in (None,"ok"):
+            return "unavailable"
+    if rule in ("ais_rate","adsb_rate","ais_density","adsb_density"):
+        if detail.startswith("baseline below"):
+            return "insufficient"
+        count,active,valid=(row.get(k) for k in ("window_samples","active_samples","valid_samples"))
+        if row.get("current") is None and all(type(v) is int for v in (count,active,valid)):
+            if count<10 or (10<=count<=20 and active!=count):
+                return "collecting"
+            return "unavailable"
+        if row.get("current") is not None and row.get("baseline_mode")=="insufficient":
+            return "learning"
+    if detail=="not observed" or detail.startswith((
+        "waiting for a second native ais input counter",
+        "waiting for distinct native ais counters",
+        "ais input counters reset; waiting for a new baseline",
+        "waiting for distinct fresh speed reports",
+        "waiting for sufficient distinct fresh reports",
+        "waiting for a distinct fresh readsb statistics interval",
+        "waiting for a distinct fresh aircraft snapshot",
+        "insufficient comparable reports",
+        "no eligible fresh commercial ais speed observations",
+        "no eligible fresh commercial ais navigation reports",
+    )):
+        return "collecting"
+    return "unavailable"
+
+
+def confirmation_count(key):
+    # Navigation checks already require distinct same-vessel reports.
+    return 1 if key in ("ais_motion","ais_course","ais_loop","ais_consistency") else RATE_CONFIRM if key in ("ais_rate","adsb_rate","ais_density","adsb_density") else CONFIRM
+
+
+def severity(key):
+    return "critical" if key in ("ais_service","adsb_service","usb_identity") else "warning"
+
+
+ADVICE = {
+    "ais_input":"Check native AIS raw-input diagnostics and receiver connection. No messages alone is not an input failure.",
+    "ais_rate":"Compare vessel activity and reception statistics; check antenna and RF path if the decrease persists.",
+    "adsb_rate":"Compare aircraft activity and reception statistics; check antenna and RF path if the decrease persists.",
+    "adsb_density":"Compare receiver availability and normal aviation traffic. Received counts are not total traffic or unique flights.",
+    "adsb_samples":"Check readsb raw sample counters, receiver connection and service logs. Zero aircraft alone is not a sample-flow failure.",
+    "adsb_drops":"Review readsb statistics and CPU/USB load. Dropped samples are a decoder observation, not proof of the underlying cause.",
+    "adsb_fields":"Check readsb data quality and decoder logs. Local plausibility bounds are not flight safety limits; missing or asynchronous fields are not proof of a fault.",
+    "ais_density":"Compare reception coverage and normal port traffic patterns. This is a received-count anomaly, not proof of congestion or a fault.",
+    "ais_motion":"Check ordinary vessel observations in AIS-Catcher. Port manoeuvres and stale or incorrect AIS fields can explain a speed change; this is not a distress alert.",
+    "ais_course":"Review unexpected course reports and local vessel evidence. Slow turns with corroborated departure or reverse-motion context are informational, not verified normal harbour operations.",
+    "ais_loop":"Review the quality and coverage of received tracks. Circular manoeuvres may be normal; no intent is inferred.",
+    "ais_consistency":"Check AIS report freshness, decoder data quality and RF reception. Inconsistent fields are not proof of spoofing or interference.",
+    "ais_service":"Check AIS service logs and receiver recovery history. Use existing recovery controls only when safe.",
+    "adsb_service":"Check ADS-B service logs and receiver recovery history. Use existing recovery controls only when safe.",
+    "usb_identity":"Check receiver presence, USB connection and binding; do not change bindings during a mission.",
+    "analytics":"Check Reception Analytics sample freshness and the collector.",
+    "ram":"Check memory usage and whether other workloads are active.",
+    "disk":"Check free storage and recording retention.",
+    "temperature":"Check cooling and ventilation.",
+    "load":"Check running workloads and reception performance.",
+}
+
+
+
+def model_evidence(data):
+    """Bound model input; only actual open episodes carry alert severity."""
+    checks = data.get("checks", {})
+    active = data.get("active", [])
+    groups = {key: [] for key in ("ok", "unknown", "hold", "bad")}
+    for rule, row in checks.items():
+        state = row.get("state", "unknown")
+        item = {"check": row.get("title", RULES.get(rule, rule)), "observation": row.get("detail"),
+                "presentation": check_presentation(rule,row,checks,data.get("status","unavailable"))}
+        if state == "bad":
+            item["consecutive"] = row.get("consecutive")
+            item["confirm_required"] = row.get("confirm_required")
+        groups.get(state, groups["unknown"]).append(item)
+    episodes = [
+        {"check": row.get("title", RULES.get(row.get("rule"), row.get("rule"))),
+         "current_state": checks.get(row.get("rule"), {}).get("state", "unknown"),
+         "severity": severity(row.get("rule")), "opened_utc": row.get("timestamp"),
+         "acknowledged": bool(row.get("acknowledged_at"))}
+        for row in active
+    ]
+    history = [
+        {"check": row.get("title", RULES.get(row.get("rule"), row.get("rule"))),
+         "event": row.get("transition"), "utc": row.get("timestamp")}
+        for row in data.get("history", [])[:4]
+    ]
+    return {"kind": "anomaly_detection", "observed_utc": data.get("observed_utc"),
+            "monitor_status": data.get("status"), "reason": data.get("reason"),
+            "open_alert_count": None if data.get("status") == "unavailable" else len(episodes), "open_alerts": episodes,
+            "checks_by_state": groups, "recent_past_events": history,
+            "history_excerpt_count": len(history),
+            "reception": {name: {"latest_sample": checks.get(name+"_rate", {}).get("latest_sample"),
+                                  "comparison_state": checks.get(name+"_rate", {}).get("state", "unknown"),
+                                  "comparison_reason": checks.get(name+"_rate", {}).get("detail"),
+                                  "prior_days": checks.get(name+"_rate", {}).get("prior_days")}
+                          for name in ("ais", "adsb")}}
+
+
+def window_stats(db, service, end):
+    # Fixed column names; only active, numeric samples count. Do not mix
+    # receiver switches with continuous reception when evaluating alarms.
+    if service not in ("ais", "adsb"):
+        raise ValueError("Unknown reception service")
+    on=service+"_on"
+    rate=service+"_rate"
+    extra=" AND typeof(ais_fresh) IN ('integer','real') AND ais_fresh>=0" if service=="ais" else ""
+    count, active, n, avg = db.execute(
+        f"SELECT COUNT(*), SUM(CASE WHEN {on}=1 THEN 1 ELSE 0 END), "
+        f"COUNT(CASE WHEN {on}=1 AND typeof({rate}) IN ('integer','real') AND {rate} BETWEEN 0 AND 1e12{extra} THEN 1 END), "
+        f"AVG(CASE WHEN {on}=1 AND typeof({rate}) IN ('integer','real') AND {rate} BETWEEN 0 AND 1e12{extra} THEN {rate} END) "
+        "FROM samples WHERE ts>? AND ts<=?",(end-900,end)).fetchone()
+    active=active or 0
+    eligible=10<=count<=20 and active==count and n>=10 and n>=count*.8
+    return {"count":count,"active":active,"valid":n,"mean":avg if eligible else None}
+
+
+def rate_window(db, service, end):
+    return window_stats(db,service,end)["mean"]
+
+
+def latest_rate(db, service, now):
+    """Newest collector sample, not a second poll of decoder counters."""
+    if service not in ("ais", "adsb"):
+        raise ValueError("Unknown reception service")
+    on=service+"_on"
+    rate=service+"_rate"
+    extra=" AND typeof(ais_fresh) IN ('integer','real') AND ais_fresh>=0" if service=="ais" else ""
+    row=db.execute(
+        f"SELECT ts, {on}, CASE WHEN {on}=1 AND typeof({rate}) IN ('integer','real') "
+        f"AND {rate} BETWEEN 0 AND 1e12{extra} THEN {rate} END "
+        "FROM samples WHERE ts<=? ORDER BY ts DESC LIMIT 1",(now,)).fetchone()
+    if row is None:
+        return {"rate":None,"state":"unavailable","reason":"No reception sample"}
+    stamp,active,value=row
+    age=max(0,int(now-stamp))
+    sample={"rate":None,"sample_utc":reception.utc(stamp),"age_seconds":age}
+    if age>180:
+        return dict(sample,state="stale",reason="Latest reception sample older than 180 seconds")
+    if active!=1:
+        return dict(sample,state="inactive" if active==0 else "unavailable",reason="Decoder not active in latest sample" if active==0 else "Decoder activity unavailable")
+    if value is None:
+        return dict(sample,state="unavailable",reason="Latest active sample has no valid message rate")
+    return dict(sample,state="receiving" if value>0 else "zero",rate=round(value,2),
+                reason="Latest active reception sample")
+
+
+def density_window_stats(db, end, service="ais"):
+    """Mean and coverage of simultaneous received targets, active minutes only."""
+    fields={"ais":("ais_on","ais_fresh"),"adsb":("adsb_on","adsb_targets")}
+    if service not in fields:
+        raise ValueError("Unknown traffic density service")
+    on,col=fields[service]
+    count, active, valid, avg = db.execute(
+        f"SELECT COUNT(*), SUM(CASE WHEN {on}=1 THEN 1 ELSE 0 END), "
+        f"COUNT(CASE WHEN {on}=1 AND typeof({col}) IN ('integer','real') AND {col} BETWEEN 0 AND 1000000 THEN 1 END), "
+        f"AVG(CASE WHEN {on}=1 AND typeof({col}) IN ('integer','real') AND {col} BETWEEN 0 AND 1000000 THEN {col} END) "
+        "FROM samples WHERE ts>? AND ts<=?", (end-900,end)).fetchone()
+    return {"count":count,"active":active or 0,"valid":valid,
+            "mean":avg if 10<=count<=20 and active==count and valid>=10 and valid>=count*.8 else None}
+
+
+def density_window(db, end, service="ais"):
+    return density_window_stats(db,end,service)["mean"]
+
+
+PATTERN_MIN_DAYS=3
+PATTERN_WEEKDAY_WEEKS=8
+PATTERN_DAYTYPE_DAYS=28
+WEEKDAYS=("Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday")
+
+
+def _unambiguous_epoch(wall):
+    """Round-trip local wall time; skip DST gaps and repeated clock times."""
+    matches=set()
+    for fold in (0,1):
+        try:
+            stamp=wall.replace(fold=fold).timestamp()
+            if datetime.fromtimestamp(stamp)==wall:
+                matches.add(stamp)
+        except (OSError,ValueError,OverflowError):
+            continue
+    return next(iter(matches)) if len(matches)==1 else None
+
+
+def _day_type(wall):
+    return "weekend" if wall.weekday()>=5 else "weekday"
+
+
+def comparable_windows(now):
+    """Same local clock, entire 15-min window; no mixed weekend/workday baseline."""
+    now=int(now)
+    end=datetime.fromtimestamp(now)
+    start=datetime.fromtimestamp(now-900)
+    context={"local_weekday":WEEKDAYS[end.weekday()],"local_time":end.strftime("%H:%M"),
+             "local_timezone":time.strftime("%Z",time.localtime(now)),
+             "day_type":_day_type(end)}
+    same_weekday=[]
+    same_daytype=[]
+    if (_unambiguous_epoch(end)!=now or _unambiguous_epoch(start)!=now-900
+            or end-start!=timedelta(seconds=900)):
+        return context,same_weekday,same_daytype
+    day_types=(_day_type(start),_day_type(end))
+    for day in range(1,7*PATTERN_WEEKDAY_WEEKS+1):
+        if day%7 and day>PATTERN_DAYTYPE_DAYS:
+            continue
+        past_end=end-timedelta(days=day)
+        past_start=start-timedelta(days=day)
+        if (_day_type(past_start),_day_type(past_end))!=day_types:
+            continue
+        epoch=_unambiguous_epoch(past_end)
+        first=_unambiguous_epoch(past_start)
+        if epoch is None or first is None or epoch-first!=900:
+            continue
+        if day%7==0:
+            same_weekday.append(epoch)
+        if day<=PATTERN_DAYTYPE_DAYS:
+            same_daytype.append(epoch)
+    return context,same_weekday,same_daytype
+
+
+def pattern_baseline(now, read_window, windows=None):
+    """Deterministic adaptive median of valid active history, not LLM training."""
+    context,weekday,daytype=windows if windows is not None else comparable_windows(now)
+    cache={}
+    def values(epochs):
+        found=[]
+        for epoch in epochs:
+            if epoch not in cache:
+                cache[epoch]=read_window(epoch)
+            if cache[epoch] is not None:
+                found.append(cache[epoch])
+        return found
+    preferred=values(weekday)
+    mode="same_weekday"
+    prior=preferred
+    if len(preferred)<PATTERN_MIN_DAYS:
+        prior=values(daytype)
+        mode="same_daytype"
+    sufficient=len(prior)>=PATTERN_MIN_DAYS
+    meta=dict(context,baseline_mode=mode if sufficient else "insufficient",
+              prior_days=len(prior),same_weekday_days=len(preferred),
+              min_prior_days=PATTERN_MIN_DAYS,
+              baseline_min=round(min(prior),2) if sufficient else None,
+              baseline_max=round(max(prior),2) if sufficient else None)
+    if not sufficient:
+        return None,meta
+    return statistics.median(prior),meta
+
+
+def pattern_label(meta):
+    if meta["baseline_mode"]=="same_weekday":
+        return f"{meta['local_weekday']} at {meta['local_time']} local; {meta['prior_days']} comparable days / up to 8 weeks"
+    if meta["baseline_mode"]=="same_daytype":
+        return f"{meta['day_type']} at {meta['local_time']} local; {meta['prior_days']} comparable days / prior 28 days"
+    return f"{meta['day_type']} at {meta['local_time']} local; {meta['prior_days']}/3 required; {meta['same_weekday_days']} same-weekday days"
+
+
+def density_check(db, now, service="ais", *, windows=None):
+    window=density_window_stats(db,now,service)
+    current=window["mean"]
+    baseline,meta=pattern_baseline(now,lambda end:density_window(db,end,service),windows)
+    meta.update(window_samples=window["count"],active_samples=window["active"],valid_samples=window["valid"])
+    label="AIS" if service=="ais" else "ADS-B"
+    if current is None or baseline is None:
+        detail=f"Comparable active {label} target windows: {pattern_label(meta)}; current {'available' if current is not None else 'unavailable'}"
+        if current is None:
+            detail+=f"; current 15-min window: {window['count']} samples, {window['active']} active, {window['valid']} valid (need 10-20 samples, continuously active, >=10 and >=80% valid)"
+        return result("unknown",detail,current=current,baseline=baseline,**meta)
+    if baseline<10:
+        return result("unknown",f"Baseline below 10 simultaneous {label} targets; {pattern_label(meta)}",current=current,baseline=baseline,**meta)
+    ratio=current/baseline
+    delta=current-baseline
+    # Require both a substantial absolute and relative change.
+    bad=abs(delta)>=10 and (ratio<=.5 or ratio>=2)
+    normal=.7<=ratio<=1.5 or abs(delta)<5
+    return result("bad" if bad else "ok" if normal else "hold",
+                  f"15-min mean {current:.1f} simultaneous targets; baseline {baseline:.1f} ({pattern_label(meta)}); {100*(ratio-1):+.1f}%",
+                  current=current,baseline=baseline,change_pct=round(100*(ratio-1),1),**meta)
+
+
+def history_checks(root, now):
+    checks={key:result("unknown","Reception history unavailable") for key in ("analytics","ais_rate","adsb_rate","ais_density","adsb_density")}
+    path=root/reception.SOURCE
+    if not path.is_file():
+        return checks
+    deadline=time.monotonic()+1
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=.3)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.set_progress_handler(lambda:int(time.monotonic()>=deadline),1000)
+            db.execute("BEGIN")
+            newest=db.execute("SELECT MAX(ts) FROM samples WHERE ts<=?",(now,)).fetchone()[0]
+            if newest is None:
+                return checks
+            age=now-newest
+            checks["analytics"]=result("bad" if age>180 else "ok",f"Latest sample age: {int(age)} s")
+            cols={r[1] for r in db.execute("PRAGMA table_info(samples)")}
+            windows=comparable_windows(now) if age<=180 else None
+            if age<=180 and {"ais_on","ais_fresh"}<=cols:
+                checks["ais_density"]=density_check(db,now,windows=windows)
+            elif age>180:
+                checks["ais_density"]=result("unknown","Reception history is stale")
+            if age<=180 and {"adsb_on","adsb_targets"}<=cols:
+                checks["adsb_density"]=density_check(db,now,"adsb",windows=windows)
+            elif age>180:
+                checks["adsb_density"]=result("unknown","Reception history is stale")
+            for service in ("ais","adsb"):
+                key=service+"_rate"
+                required={service+"_on",key}|({"ais_fresh"} if service=="ais" else set())
+                if not required<=cols:
+                    checks[key]=result("unknown","Reception sample columns unavailable")
+                    continue
+                sample=latest_rate(db,service,now)
+                if age>180:
+                    checks[key]=result("unknown","Reception history is stale",latest_sample=sample)
+                    continue
+                window=window_stats(db,service,now)
+                current=window["mean"]
+                baseline,pattern=pattern_baseline(now,lambda end:rate_window(db,service,end),windows)
+                meta={"latest_sample":sample,"current":current,**pattern,
+                      "window_samples":window["count"],"active_samples":window["active"],"valid_samples":window["valid"]}
+                if current is None or baseline is None:
+                    reasons=[]
+                    if current is None:
+                        if not 10<=window["count"]<=20:
+                            reasons.append(f"Current window: {window['count']} samples (need 10-20)")
+                        if window["active"]!=window["count"]:
+                            reasons.append(f"Decoder not continuously active ({window['active']}/{window['count']} active)")
+                        if window["valid"]<10 or window["valid"]<window["count"]*.8:
+                            reasons.append(f"Only {window['valid']} valid rate samples (need >=10 and >=80%)")
+                    reasons.append("Historical pattern: "+pattern_label(pattern))
+                    checks[key]=result("unknown","; ".join(reasons),baseline=baseline,**meta)
+                    continue
+                if baseline<1:
+                    checks[key]=result("unknown","Baseline below 1 message/sec; "+pattern_label(pattern),baseline=baseline,**meta)
+                    continue
+                ratio=current/baseline
+                detail=f"15-min mean {current:.2f} msg/s; baseline {baseline:.2f} msg/s ({pattern_label(pattern)}); {100*(ratio-1):+.1f}%"
+                # Hysteresis remains unchanged: warning <=40%; clear >=60%.
+                checks[key]=result("bad" if ratio<=.4 else "ok" if ratio>=.6 else "hold",detail,baseline=baseline,change_pct=round(100*(ratio-1),1),**meta)
+    except (OSError,sqlite3.Error,ValueError,TypeError):
+        return checks
+    return checks
+
+
+# Keep only clearly categorized ordinary cargo/passenger traffic for movement
+# observations. Only bounded ordinary-vessel evidence is stored locally for navigation alerts; no coordinates or tracks in alert persistence.
+MOTION_PROFILES=frozenset({"cargo","container","tanker","chemical_tanker","powder_tanker","gas_tanker",
+                          "passenger","ferry","cruise","convoy_cargo","convoy_tanker"})
+MOTION_MAX_AGE=60
+MOTION_EVENT_SECONDS=600
+
+
+def motion_observations(payload, now, *, navigation=False):
+    from core import traffic_map, receiver_monitor
+    from core.local_ai_maritime import finite, MAX_INPUT
+    rows=receiver_monitor._extract_list(payload,("ships","vessels","targets","data"))
+    if not (isinstance(payload,list) or isinstance(payload,dict) and
+            (bool(rows) or any(isinstance(payload.get(k),(list,dict)) for k in ("ships","vessels","targets","data")))):
+        return None
+    if len(rows)>MAX_INPUT:
+        return None
+    selected={}
+    for row in rows:
+        ident=receiver_monitor._valid_mmsi(row.get("mmsi"))
+        age=receiver_monitor._first_number(row,("last_signal","last_signal_seconds","age"))
+        if not ident or age is None or not 0<=age<=MOTION_MAX_AGE or finite(row.get("validated"))!=1:
+            continue
+        if ident not in selected or age<selected[ident][0]:
+            selected[ident]=(age,row)
+    if len(selected)>traffic_map.MAX_TARGETS:
+        return None
+    observations={}
+    for vessel in traffic_map.vessels([row for _,row in selected.values()]):
+        ident=vessel["id"]
+        speed=vessel.get("speed_knots")
+        if (vessel.get("render_profile") not in MOTION_PROFILES or vessel.get("shipclass") in (9,10,11,12)
+                or vessel.get("shiptype") in (35,51,55,8442) or vessel.get("validation_state")!="verified"
+                or vessel.get("is_offshore_structure") or ident.startswith("99") or speed is None
+                or (vessel["lat"]==0 and vessel["lon"]==0)):
+            continue
+        stamp=now-selected[ident][0]
+        if navigation:
+            # COG only: true heading is not a substitute. Report age is the
+            # feed's last-signal estimate, not guaranteed position-field age.
+            raw=selected[ident][1]
+            course=next((v for key in ("cog","course") if (v:=finite(raw.get(key))) is not None),None)
+            if course is not None and not 0<=course<360:
+                course=None
+            name=str(vessel.get("name") or "")
+            name=" ".join("".join(c for c in name if 32<=ord(c)<=126).split())[:40]
+            heading=finite(raw.get("heading"))
+            if heading is not None and not 0<=heading<360:
+                heading=None
+            observations[ident]=(stamp,speed,course,vessel["lat"],vessel["lon"],name if name!=ident else "",heading,vessel["render_profile"])
+        else:
+            observations[ident]=(stamp,speed)
+    return observations
+
+
+def motion_check(previous, pending, observations, now):
+    """Pure bounded state: compare fresh reports; require same-vessel confirmation."""
+    if not observations:
+        return result("unknown","No eligible fresh commercial AIS speed observations"),{},{}
+    next_pending={}
+    comparable=confirmed=waiting=0
+    examples=[]
+    for ident,point in observations.items():
+        stamp,speed=point[:2]
+        old=previous.get(ident)
+        candidate=pending.get(ident)
+        # A fresh-looking cached report must not advance confirmation.
+        if old is None or not 5<=stamp-old[0]<=150:
+            if old is not None and 0<=stamp-old[0]<5 and candidate and now-candidate[0]<=MOTION_EVENT_SECONDS:
+                next_pending[ident]=candidate
+                waiting+=1
+            continue
+        comparable+=1
+        if speed>.5:
+            continue
+        if candidate and now-candidate[0]<=MOTION_EVENT_SECONDS:
+            first,count,underway,first_low=candidate
+            count=min(3,count+1)
+        elif old[1]>=6:
+            first,count,underway,first_low=stamp,1,old,point
+        else:
+            continue
+        next_pending[ident]=(first,count,underway,first_low)
+        if count>=3 and stamp-first>=90:
+            confirmed+=1
+            if len(examples)<LOCAL_VESSEL_LIMIT:
+                reduction=(1-speed/underway[1])*100
+                detail=(f"SOG {underway[1]:.1f} -> {first_low[1]:.1f} -> {speed:.1f} kn; "
+                        f"speed reduction {reduction:.1f}%")
+                evidence=local_vessel_evidence(ident,underway,point,detail)
+                if not evidence["name"]:
+                    evidence["name"]=next((p[5] for p in (first_low,underway) if len(p)>5 and p[5]),None)
+                examples.append(evidence)
+        else:
+            waiting+=1
+    if confirmed:
+        check=result("bad",f"{confirmed} ordinary commercial vessel(s) reported a drop from >=6 kn to <=0.5 kn, confirmed by three distinct fresh reports. Manoeuvres or AIS errors may explain this.",
+                     confirmed_count=confirmed,pending_count=waiting,
+                     local_vessels=examples,local_vessels_omitted=confirmed-len(examples))
+    elif waiting:
+        check=result("hold",f"{waiting} possible reported speed drop(s); awaiting fresh same-vessel confirmation",pending_count=waiting)
+    elif comparable:
+        check=result("ok",f"{comparable} comparable fresh commercial vessel reports; no confirmed abrupt speed drop in the recent observation window")
+    else:
+        check=result("unknown","Waiting for distinct fresh speed reports from the same vessels")
+    # Keep only last observation per identity, never write this state to disk.
+    return check,observations,next_pending
+
+
+NAV_RULES=("ais_course","ais_loop","ais_consistency")
+VESSEL_EVIDENCE_RULES=("ais_motion",*NAV_RULES)
+NAV_WINDOW_SECONDS=1200
+NAV_MAX_POINTS=24
+NAV_EVENT_SECONDS=600
+
+
+def course_delta(a,b):
+    """Signed shortest angular difference, including 359/0 wrap."""
+    return (b-a+180)%360-180
+
+
+def navigation_interval(a,b):
+    from core.local_ai_maritime import distance_km
+    dt=b[0]-a[0]
+    distance=distance_km(a[3],a[4],b[3],b[4])
+    implied=distance*3600/(1.852*dt)
+    # Large disagreement with BOTH reported speeds; not proof of bad RF or
+    # spoofing. Field ages may differ in the compact AIS feed.
+    conflict=implied>70 and implied>3*max(a[1],b[1])+20
+    return distance,conflict
+
+
+# Conservative first-stage context. This is not a port map or an inference
+# of the master's intention. Keep the existing warning for unknown context.
+MANOEUVRE_MAX_SPEED=6.0
+MANOEUVRE_CONTEXT_SECONDS=300
+
+
+def reported_heading(point):
+    from core.local_ai_maritime import finite
+    value=finite(point[6]) if len(point)>6 else None
+    return value if value is not None and 0<=value<360 else None
+
+
+def position_bearing(a,b):
+    """Initial bearing from two distinct reported positions, not hull heading."""
+    lat1,lat2=math.radians(a[3]),math.radians(b[3])
+    lon_delta=math.radians(b[4]-a[4])
+    x=math.sin(lon_delta)*math.cos(lat2)
+    y=math.cos(lat1)*math.sin(lat2)-math.sin(lat1)*math.cos(lat2)*math.cos(lon_delta)
+    return math.degrees(math.atan2(x,y))%360
+
+
+def course_context(points,index):
+    """Return possible manoeuvre context, never a verified safe/normal label."""
+    from core.local_ai_maritime import distance_km
+    a,b,c=points[index:index+3]
+    if max(p[1] for p in (a,b,c))>MANOEUVRE_MAX_SPEED:
+        return None
+    if abs(course_delta(position_bearing(b,c),c[2]))>35:
+        return None
+    hb,hc=reported_heading(b),reported_heading(c)
+    if hb is not None and hc is not None and abs(course_delta(hb,hc))<=30:
+        if all(abs(course_delta(h,p[2]))>=150 for h,p in ((hb,b),(hc,c))):
+            return "possible_reverse"
+    # Two distinct consecutive near-stationary reports preceding departure,
+    # near the turn itself. No inference of a berth or port.
+    for i in range(index-1,0,-1):
+        first,last=points[i-1:i+1]
+        if a[0]-first[0]>MANOEUVRE_CONTEXT_SECONDS:
+            break
+        if max(first[1],last[1])>.5:
+            continue
+        if distance_km(first[3],first[4],last[3],last[4])>.08:
+            continue
+        if all(distance_km(last[3],last[4],p[3],p[4])<=.5 for p in (a,b,c)):
+            return "possible_departure"
+    return None
+
+
+LOCAL_VESSEL_LIMIT=3
+MANOEUVRE_FEEDBACK_RULES=("ais_motion","ais_course","ais_loop")
+MANOEUVRE_GRID=200  # 0.005-degree cells; no exact location or track persisted.
+
+
+def manoeuvre_sample(point,turn,speed):
+    profile=point[7] if len(point)>7 and point[7] in MOTION_PROFILES else "unknown"
+    return {"cell":[math.floor(point[3]*MANOEUVRE_GRID),math.floor(point[4]*MANOEUVRE_GRID)],
+            "profile":profile,"turn_deg":round(turn),"max_sog_tenths":round(speed*10)}
+
+
+def valid_manoeuvre_sample(sample):
+    if not isinstance(sample,dict) or set(sample)!={"cell","profile","turn_deg","max_sog_tenths"}:
+        return False
+    cell=sample["cell"]
+    return (isinstance(cell,list) and len(cell)==2 and all(type(v) is int for v in cell)
+            and -90*MANOEUVRE_GRID<=cell[0]<=90*MANOEUVRE_GRID
+            and -180*MANOEUVRE_GRID<=cell[1]<=180*MANOEUVRE_GRID
+            and isinstance(sample["profile"],str) and sample["profile"] in MOTION_PROFILES|{"unknown"}
+            and type(sample["turn_deg"]) is int and -2880<=sample["turn_deg"]<=2880
+            and type(sample["max_sog_tenths"]) is int and 0<=sample["max_sog_tenths"]<=1023)
+
+
+def store_manoeuvre_feedback(root,event,index,stamp):
+    """Durable, idempotent operator note; no identity or exact track in notebook."""
+    vessel=event["local_vessels"][index]
+    sample=vessel.get("manoeuvre_sample")
+    details="Operator classified the retained opening example as a normal manoeuvre. "
+    if valid_manoeuvre_sample(sample):
+        # Stable, machine-readable cell and motion summary for later learning.
+        details+="Sample v1: "+json.dumps(sample,separators=(",",":"),sort_keys=True)+". "
+    elif event["rule"]=="ais_motion":
+        details+="Speed-drop sample; no turn or location context retained. "
+    else:
+        details+="Location context unavailable (older alert). "
+    details+=vessel["measurement"]
+    key="manoeuvre:"+event["id"]+":"+str(index)
+    with closing(memory.connect_write(root)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM entries WHERE event_key=?",(key,)).fetchone():
+            return
+        memory.insert(db,(stamp,"note","Normal manoeuvre: "+event["title"],details[:500],
+                          "Operator feedback only; not a verified safe manoeuvre or a learned exclusion.","operator",key),
+                      now=stamp,pinned=True)
+
+
+def local_vessel_evidence(ident,first,last,detail):
+    """Bounded local evidence, separate from model and MQTT summaries."""
+    name=last[5] if len(last)>5 else ""
+    return {"mmsi":ident,"name":name or None,
+            "first_report_utc":reception.utc(int(first[0])),
+            "confirm_report_utc":reception.utc(int(last[0])),
+            "measurement":detail}
+
+
+def navigation_checks(previous, observations, now):
+    """Bounded in-memory history and limited local evidence for verification."""
+    titles={
+        "ais_course":"abrupt course change confirmed by a following report",
+        "ais_loop":"possible circular movement in recent reported positions",
+        "ais_consistency":"two consecutive inconsistent speed/position intervals",
+    }
+    if not observations:
+        return {key:result("unknown","No eligible fresh commercial AIS navigation reports") for key in NAV_RULES},{}
+    history={}
+    eligible={key:0 for key in NAV_RULES}
+    hits={key:0 for key in NAV_RULES}
+    examples={key:[] for key in NAV_RULES}
+    manoeuvres={"possible_departure":0,"possible_reverse":0}
+    manoeuvre_examples=[]
+    for ident,point in observations.items():
+        old=[p for p in previous.get(ident,[]) if 0<=now-p[0]<=NAV_WINDOW_SECONDS]
+        if old:
+            delta=point[0]-old[-1][0]
+            if delta<0 or delta>150:
+                old=[]
+            elif delta<15:
+                # Duplicate/cached report never advances or replaces evidence.
+                history[ident]=old
+                continue
+        points=(old+[point])[-NAV_MAX_POINTS:]
+        history[ident]=points
+        if len(points)<3:
+            continue
+        intervals=[navigation_interval(a,b) for a,b in zip(points,points[1:])]
+        # Check recent triples; do not combine different vessels or windows.
+        course_possible=consistency_hit=course_hit=False
+        course_example=consistency_example=None
+        contextual_example=None
+        contextual_kind=None
+        for i in range(len(points)-2):
+            a,b,c=points[i:i+3]
+            if now-c[0]>NAV_EVENT_SECONDS:
+                continue
+            if intervals[i][1] and intervals[i+1][1]:
+                consistency_hit=True
+                implied1=intervals[i][0]*3600/(1.852*(b[0]-a[0]))
+                implied2=intervals[i+1][0]*3600/(1.852*(c[0]-b[0]))
+                consistency_example=local_vessel_evidence(ident,a,c,
+                    f"Reported SOG {a[1]:.1f}/{b[1]:.1f}/{c[1]:.1f} kn; position-implied {implied1:.1f}/{implied2:.1f} kn")
+            if (min(a[1],b[1],c[1])>=3 and all(p[2] is not None for p in (a,b,c))
+                    and not intervals[i][1] and not intervals[i+1][1]
+                    and min(intervals[i][0],intervals[i+1][0])>=.02):
+                course_possible=True
+                if abs(course_delta(a[2],b[2]))>=90 and abs(course_delta(b[2],c[2]))<=30:
+                    measurement=f"COG {a[2]:.1f} -> {b[2]:.1f} -> {c[2]:.1f} deg; change {abs(course_delta(a[2],b[2])):.1f} deg; SOG {a[1]:.1f}/{b[1]:.1f}/{c[1]:.1f} kn"
+                    context=course_context(points,i)
+                    if context is None:
+                        course_hit=True
+                        course_example=local_vessel_evidence(ident,a,c,measurement+"; no corroborated manoeuvre context")
+                        course_example["manoeuvre_sample"]=manoeuvre_sample(b,course_delta(a[2],b[2]),max(a[1],b[1],c[1]))
+                    else:
+                        contextual_kind=context
+                        contextual_example=local_vessel_evidence(ident,a,c,measurement)
+                        if context=="possible_reverse":
+                            contextual_example["measurement"]+=f"; reported heading {reported_heading(b):.1f}/{reported_heading(c):.1f} deg"
+                        else:
+                            contextual_example["measurement"]+="; two recent nearby stationary reports"
+        # An unexplained course candidate on the same vessel takes precedence.
+        if contextual_kind and not course_hit:
+            manoeuvres[contextual_kind]+=1
+            if len(manoeuvre_examples)<LOCAL_VESSEL_LIMIT:
+                manoeuvre_examples.append(dict(contextual_example,classification=contextual_kind))
+        for key,example in (("ais_course",course_example),("ais_consistency",consistency_example)):
+            if example is not None and len(examples[key])<LOCAL_VESSEL_LIMIT:
+                examples[key].append(example)
+        eligible["ais_consistency"]+=1
+        hits["ais_consistency"]+=int(consistency_hit)
+        eligible["ais_course"]+=int(course_possible)
+        hits["ais_course"]+=int(course_hit)
+        # Possible loop: contiguous track, at least seven fresh moving COG
+        # reports, coherent turn direction, plausible positions, and near
+        # return relative to path length. Never claim a completed circle.
+        loop_possible=loop_hit=False
+        from core.local_ai_maritime import distance_km
+        for start in range(max(0,len(points)-NAV_MAX_POINTS),len(points)-6):
+            segment=points[start:]
+            legs=intervals[start:]
+            if (segment[-1][0]-segment[0][0]<300 or
+                    any(p[1]<3 or p[2] is None for p in segment) or
+                    any(bad or dist<.02 for dist,bad in legs)):
+                continue
+            loop_possible=True
+            turns=[course_delta(a[2],b[2]) for a,b in zip(segment,segment[1:])]
+            total=sum(turns)
+            absolute=sum(abs(v) for v in turns)
+            path=sum(dist for dist,_ in legs)
+            displacement=distance_km(segment[0][3],segment[0][4],segment[-1][3],segment[-1][4])
+            if (abs(total)>=300 and absolute and abs(total)/absolute>=.8 and
+                    all(abs(v)<=120 for v in turns) and path>=.5 and displacement<=.35*path):
+                loop_hit=True
+                if len(examples["ais_loop"])<LOCAL_VESSEL_LIMIT:
+                    example=local_vessel_evidence(ident,segment[0],segment[-1],
+                        f"{len(segment)} reports; signed COG turn {total:.1f} deg; sampled path {path:.2f} km; displacement {displacement:.2f} km")
+                    example["manoeuvre_sample"]=manoeuvre_sample(segment[-1],total,max(p[1] for p in segment))
+                    examples["ais_loop"].append(example)
+                break
+        eligible["ais_loop"]+=int(loop_possible)
+        hits["ais_loop"]+=int(loop_hit)
+    checks={}
+    for key in NAV_RULES:
+        if hits[key]:
+            checks[key]=result("bad",f"{hits[key]} eligible ordinary vessel(s): {titles[key]}. Normal manoeuvres or AIS data quality may explain this.",
+                               confirmed_count=hits[key],comparable_count=eligible[key],
+                               local_vessels=examples[key],local_vessels_omitted=hits[key]-len(examples[key]))
+        elif eligible[key]:
+            checks[key]=result("ok",f"{eligible[key]} comparable vessel observation sequence(s); no confirmed pattern in the retained window",
+                               comparable_count=eligible[key])
+        else:
+            checks[key]=result("unknown","Waiting for sufficient distinct fresh reports and required AIS fields")
+    if eligible["ais_course"]:
+        course=checks["ais_course"]
+        total=sum(manoeuvres.values())
+        course["manoeuvre_counts"]=manoeuvres
+        course["manoeuvre_examples"]=manoeuvre_examples
+        if total:
+            if not hits["ais_course"]:
+                course["detail"]="No unexplained confirmed course change in the retained window."
+            course["detail"]+=f" Informational context: {manoeuvres['possible_departure']} possible departure / turning, {manoeuvres['possible_reverse']} possible reverse motion; not verified normal or safe."
+    return checks,history
+
+
+ADSB_WINDOW_RULES=("adsb_samples","adsb_drops")
+
+
+def adsb_window_checks(window):
+    if window.get("status")!="ok":
+        return {key:result("unknown",window.get("reason","readsb interval unavailable")) for key in ADSB_WINDOW_RULES}
+    processed=window["samples_processed"]
+    dropped=window["samples_dropped"]
+    lost=window["samples_lost"]
+    messages=window["messages"]
+    stamp=window["end_utc"]
+    counters=(f"{processed:,} processed; dropped {dropped if dropped is not None else 'unavailable'}; "
+              f"lost {lost if lost is not None else 'unavailable'}; messages {messages if messages is not None else 'unavailable'}; "
+              f"interval end {stamp}")
+    metrics={"window_start_epoch":window["start_epoch"],"window_end_epoch":window["end_epoch"],
+             "samples_processed":processed,"samples_dropped":dropped,"samples_lost":lost,"messages":messages}
+    if processed>0:
+        flow=result("ok","Raw samples processing: "+counters,**metrics)
+    elif messages==0:
+        flow=result("bad","Zero raw samples and zero decoded messages: "+counters,**metrics)
+    else:
+        flow=result("unknown","Zero processed samples without consistent zero-message evidence: "+counters,**metrics)
+    if processed<=0 or dropped is None:
+        quality=result("unknown","Drop ratio unavailable: "+counters,**metrics)
+    else:
+        # Explicit denominator: dropped per processed count, not a fraction
+        # of total RF input. Do not combine potentially overlapping counters.
+        pct=100*dropped/processed
+        quality=result("bad" if pct>=5 else "ok" if pct<=1 else "hold",
+                       f"Dropped / processed {pct:.2f}%; "+counters,drop_ratio_pct=round(pct,2),**metrics)
+    return {"adsb_samples":flow,"adsb_drops":quality}
+
+
+def adsb_field_check(data):
+    if data.get("status")!="ok":
+        return result("unknown",data.get("reason","Fresh aircraft fields unavailable"))
+    n=data["comparable"]
+    bad=data["outside_rows"]
+    detail=f"{bad}/{n} reports outside local diagnostic field bounds; {data['eligible']} eligible reports; station-wide"
+    if n<10:
+        return result("unknown","Insufficient comparable reports; "+detail)
+    ratio=bad/n
+    state="bad" if bad>=5 and ratio>=.2 else "ok" if ratio<=.05 else "hold"
+    return result(state,detail,snapshot_epoch=data["snapshot_epoch"],
+                  comparable_count=n,outside_count=bad,outside_pct=round(100*ratio,2))
+
+
+def ais_input_check(previous,current):
+    """One distinct interval of raw input, not a received-vessel rate."""
+    if not isinstance(current,dict) or current.get("status")!="ok":
+        return result("unknown",(current or {}).get("reason","Native AIS diagnostics unavailable"))
+    if not previous or previous.get("status")!="ok":
+        return result("unknown","Waiting for a second native AIS input counter")
+    def same_runtime(x,y):
+        a,b=x.get("engine_started_epoch"),y.get("engine_started_epoch")
+        return (x["main_pid"]==y["main_pid"] and x["source"]==y["source"]
+                and abs(x["started_epoch"]-y["started_epoch"])<=2
+                and ((a is None and b is None) or (a is not None and b is not None and abs(a-b)<=5)))
+    if not same_runtime(previous,current) or not 45<=current["observed_epoch"]-previous["observed_epoch"]<=150:
+        return result("unknown","Waiting for distinct native AIS counters from the same runtime")
+    raw=current["raw_bytes"]-previous["raw_bytes"]
+    messages=current["messages"]-previous["messages"]
+    metrics={"window_start_epoch":previous["observed_epoch"],"window_end_epoch":current["observed_epoch"],
+             "input_sample":current,"raw_delta":raw,"message_delta":messages}
+    if raw<0 or messages<0:
+        return result("unknown","AIS input counters reset; waiting for a new baseline")
+    if raw>0:
+        return result("ok",f"{raw:,} raw input bytes received; {messages:,} decoded messages",**metrics)
+    if messages==0 and current["raw_bytes"]>0:
+        return result("bad","Native AIS raw input and decoded-message counters unchanged",**metrics)
+    return result("unknown","No verified previous input or inconsistent native AIS counters",**metrics)
+
+
+def collect(root, now):
+    checks=history_checks(root,now)
+    checks["_ais_input_sample"]={"status":"unavailable","reason":"AIS not verified active; observation paused"}
+    checks["ais_input"]=result("unknown","Native AIS input comparison requires scheduled observations")
+    checks["adsb_fields"]=result("unknown","ADS-B not verified active; observation paused")
+    checks.update({key:result("unknown","ADS-B not verified active; observation paused") for key in ADSB_WINDOW_RULES})
+    from core import receiver_manager
+    for label,key in (("AIS","ais"),("ADS-B","adsb")):
+        service=health.observe_service(label)
+        exhausted=receiver_manager.crash_recovery_exhausted(health.UNITS[label])
+        checks[key+"_service"]=result("bad" if exhausted or service["status"]=="attention" else
+                                      "ok" if service["state"]=="active" and service["status"]=="ok" else "unknown",
+                                      "Recovery budget exhausted" if exhausted else "Service: "+service["state"]+"; idle may be intentional")
+        if service["state"]!="active":
+            checks[key+"_rate"]=result("unknown","Service not active; reception comparison paused",
+                                       latest_sample={"rate":None,"state":"inactive" if service["state"]=="inactive" else "unavailable",
+                                                      "reason":"Decoder is not currently verified active"})
+            checks[key+"_density"]=result("unknown",label+" not active; traffic comparison paused")
+        elif key=="adsb":
+            from core import local_ai_aviation, receiver_monitor
+            if service["status"]=="ok":
+                stats=local_ai_aviation.fresh_json(receiver_monitor.READSB_STATS_FILES,now,15)
+                checks.update(adsb_window_checks(local_ai_aviation.decoder_window(stats,now)))
+                aircraft=local_ai_aviation.fresh_json(receiver_monitor.READSB_AIRCRAFT_FILES,now,5)
+                checks["adsb_fields"]=adsb_field_check(local_ai_aviation.quality_snapshot(aircraft,now))
+        elif key=="ais":
+            from core import receiver_monitor
+            if service["status"]=="ok":
+                checks["_ais_input_sample"]=receiver_monitor.ais_input_snapshot(service,now=now)
+            try:
+                payload,_=receiver_monitor._read_ais_ships()
+                navigation=motion_observations(payload,now,navigation=True)
+                checks["_navigation_observations"]=navigation
+                checks["_motion_observations"]=navigation
+            except (OSError,ValueError,TypeError,KeyError,OverflowError):
+                checks["_motion_observations"]=None
+                checks["_navigation_observations"]=None
+    usb=health.usb_observation()
+    checks["usb_identity"]=result({"attention":"bad","ok":"ok"}.get(usb["status"],"unknown"),"Kernel USB identity: "+usb["status"])
+    resources=health.resources(root)
+    for key,field,bad,clear,low,unit in (
+        ("ram","available_ram_gib",2,3,True,"GiB"),
+        ("disk","disk_free_gib",2,3,True,"GiB"),
+        ("temperature","cpu_temperature_c",85,78,False,"°C"),
+        ("load","load_1m_per_cpu",1.5,1.0,False,""),
+    ):
+        value=resources.get(field)
+        if value is None or not math.isfinite(value):
+            checks[key]=result("unknown","Measurement unavailable")
+        else:
+            alarm=value<bad if low else value>=bad
+            normal=value>=clear if low else value<=clear
+            checks[key]=result("bad" if alarm else "ok" if normal else "hold",f"{value:g} {unit}".strip())
+    return checks
+
+
+def defaults():
+    return {"enabled":True,"mqtt":False,"active":{},"history":[],"outbox":[],
+            "auto_analysis":False,"incident_jobs":[],"incident_last_attempt":0,
+            "auto_recovery":False,"recovery_last_id":"","recovery_last_epoch":0,
+            "auto_ais_recovery":False,"ais_recovery_last_id":"","ais_recovery_last_epoch":0}
+
+
+def load(root):
+    path=root/SOURCE
+    if not path.exists():
+        return defaults()
+    with path.open("rb") as handle:
+        raw=handle.read(256*1024+1)
+    if len(raw)>256*1024:
+        raise ValueError("Anomaly state exceeds limit")
+    state=json.loads(raw)
+    if (not isinstance(state,dict) or type(state.get("enabled")) is not bool or type(state.get("mqtt")) is not bool
+            or not isinstance(state.get("active"),dict) or not set(state["active"])<=RULES.keys()
+            or not isinstance(state.get("history"),list) or len(state["history"])>HISTORY
+            or not isinstance(state.get("outbox"),list) or len(state["outbox"])>MAX_PENDING):
+        raise ValueError("Invalid anomaly state")
+    for event in [*state["active"].values(),*state["history"],*state["outbox"]]:
+        if (not isinstance(event,dict) or event.get("rule") not in RULES
+                or event.get("transition") not in ("opened","cleared","acknowledged","reset","normal_manoeuvre")
+                or not all(isinstance(event.get(k),str) for k in ("id","title","timestamp","detail"))):
+            raise ValueError("Invalid stored anomaly event")
+        datetime.fromisoformat(event["timestamp"])
+        if "local_vessels" in event:
+            examples=event["local_vessels"]
+            if (event["rule"] not in VESSEL_EVIDENCE_RULES or not isinstance(examples,list)
+                    or len(examples)>LOCAL_VESSEL_LIMIT
+                    or type(event.get("local_vessels_omitted")) is not int
+                    or not 0<=event["local_vessels_omitted"]<=2000):
+                raise ValueError("Invalid local vessel evidence")
+            for item in examples:
+                if (not isinstance(item,dict) or not isinstance(item.get("mmsi"),str)
+                        or len(item["mmsi"])!=9 or not item["mmsi"].isascii() or not item["mmsi"].isdigit()
+                        or (item.get("name") is not None and (not isinstance(item["name"],str) or len(item["name"])>40))
+                        or not isinstance(item.get("measurement"),str) or len(item["measurement"])>200
+                        or not all(isinstance(item.get(k),str) and len(item[k])<=40
+                                   for k in ("first_report_utc","confirm_report_utc"))):
+                    raise ValueError("Invalid local vessel evidence row")
+                if "manoeuvre_sample" in item and (event["rule"] not in ("ais_course","ais_loop") or not valid_manoeuvre_sample(item["manoeuvre_sample"])):
+                    raise ValueError("Invalid stored manoeuvre sample")
+                if "normal_manoeuvre_at" in item:
+                    if event["rule"] not in MANOEUVRE_FEEDBACK_RULES or not isinstance(item["normal_manoeuvre_at"],str) or len(item["normal_manoeuvre_at"])>40:
+                        raise ValueError("Invalid manoeuvre feedback timestamp")
+                    datetime.fromisoformat(item["normal_manoeuvre_at"])
+    if any(e["rule"]!=k or e["transition"]!="opened" for k,e in state["active"].items()):
+        raise ValueError("Invalid open anomaly episode")
+    state.setdefault("auto_analysis",False)
+    state.setdefault("incident_jobs",[])
+    state.setdefault("incident_last_attempt",0)
+    state.setdefault("auto_recovery",False)
+    state.setdefault("recovery_last_id","")
+    state.setdefault("recovery_last_epoch",0)
+    state.setdefault("auto_ais_recovery",False)
+    state.setdefault("ais_recovery_last_id","")
+    state.setdefault("ais_recovery_last_epoch",0)
+    if (type(state["auto_ais_recovery"]) is not bool
+            or not isinstance(state["ais_recovery_last_id"],str) or len(state["ais_recovery_last_id"])>64
+            or type(state["ais_recovery_last_epoch"]) not in (int,float)
+            or not math.isfinite(state["ais_recovery_last_epoch"]) or state["ais_recovery_last_epoch"]<0):
+        raise ValueError("Invalid automatic AIS recovery state")
+    if (type(state["auto_recovery"]) is not bool
+            or not isinstance(state["recovery_last_id"],str) or len(state["recovery_last_id"])>64
+            or type(state["recovery_last_epoch"]) not in (int,float)
+            or not math.isfinite(state["recovery_last_epoch"]) or state["recovery_last_epoch"]<0):
+        raise ValueError("Invalid automatic receiver recovery state")
+    if (type(state["auto_analysis"]) is not bool or not isinstance(state["incident_jobs"],list)
+            or len(state["incident_jobs"])>INCIDENT_LIMIT
+            or type(state["incident_last_attempt"]) not in (int,float)
+            or not math.isfinite(state["incident_last_attempt"]) or state["incident_last_attempt"]<0):
+        raise ValueError("Invalid automatic analysis settings")
+    ids=set()
+    for job in state["incident_jobs"]:
+        if (not isinstance(job,dict) or job.get("rule") not in RULES
+                or job.get("status") not in ("queued","interrupted","completed","failed","expired","cancelled")
+                or not all(isinstance(job.get(k),str) and len(job[k])<=n for k,n in
+                           (("id",64),("opened_utc",40),("observation",400),("answer",INCIDENT_TEXT_LIMIT)))
+                or job["id"] in ids):
+            raise ValueError("Invalid automatic analysis record")
+        datetime.fromisoformat(job["opened_utc"])
+        ids.add(job["id"])
+    return state
+
+
+def save(root,state):
+    path=root/SOURCE
+    path.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=path.parent,prefix=".anomaly-",delete=False) as f:
+        temp=type(path)(f.name)
+        try:
+            json.dump(state,f,allow_nan=False,separators=(",",":"))
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(temp,path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def advance(state, streak, checks, now):
+    """Rate warnings need five bad checks; other alerts and clearing need three."""
+    events=[]
+    for key,title in RULES.items():
+        reading=checks.get(key,result("unknown","Not observed"))
+        status=reading["state"]
+        old=streak.get(key,("unknown",0))
+        count=min(max(confirmation_count(key),CLEAR),old[1]+1) if old[0]==status else 1
+        streak[key]=(status,count)
+        if status=="bad" and count>=confirmation_count(key) and key not in state["active"]:
+            event={"id":uuid4().hex,"rule":key,"title":title,"transition":"opened",
+                   "timestamp":reception.utc(int(now)),"detail":reading["detail"]}
+            if key in VESSEL_EVIDENCE_RULES and reading.get("local_vessels"):
+                event["local_vessels"]=deepcopy(reading["local_vessels"][:LOCAL_VESSEL_LIMIT])
+                event["local_vessels_omitted"]=reading.get("local_vessels_omitted",0)
+            state["active"][key]=event
+            events.append(event)
+        elif status=="ok" and count>=CLEAR and key in state["active"]:
+            previous=state["active"].pop(key)
+            events.append(dict(previous,transition="cleared",timestamp=reception.utc(int(now)),
+                               detail=reading["detail"]))
+    for event in events:
+        record_transition(state,event)
+    return events
+
+
+def queue_incident(state,event):
+    # Only new confirmed opening events; no backlog from older releases.
+    if not state.get("auto_analysis") or event["transition"]!="opened":
+        return
+    jobs=state.setdefault("incident_jobs",[])
+    if any(job["id"]==event["id"] for job in jobs):
+        return
+    if len(jobs)>=INCIDENT_LIMIT:
+        old=next((i for i in range(len(jobs)-1,-1,-1) if jobs[i]["status"] not in ("queued","interrupted")),None)
+        if old is None:
+            # All slots reserved: retain alert normally, skip extra AI work.
+            state["incident_overflow"]=True
+            return
+        jobs.pop(old)
+    jobs.insert(0,{"id":event["id"],"rule":event["rule"],"opened_utc":event["timestamp"],
+                   "observation":event["detail"][:400],"status":"queued","answer":""})
+
+
+def record_transition(state,event):
+    queue_incident(state,event)
+    state["history"]=([event]+state["history"])[:HISTORY]
+    if len(state["outbox"])<MAX_PENDING:
+        # Station Memory and its model context retain aggregate text only.
+        state["outbox"].append({k:v for k,v in event.items() if k not in ("local_vessels","local_vessels_omitted")})
+    else:
+        state["memory_overflow"]=True
+
+
+def persist_memory(root,event):
+    # Same transaction as notebook insertion; deterministic idempotency key.
+    key="anomaly:"+event["id"]+":"+event["transition"]
+    stamp=datetime.fromisoformat(event["timestamp"]).timestamp()
+    with closing(memory.connect_write(root)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM entries WHERE event_key=?",(key,)).fetchone():
+            return
+        labels={"opened":"Alert: ","cleared":"Cleared: ","acknowledged":"Acknowledged: ","reset":"Operator reset: "}
+        outcomes={"cleared":"Threshold cleared; cause and lasting repair not verified.",
+                  "acknowledged":"Operator reviewed the alert; condition remains open.",
+                  "reset":"Operator reset the alert; no repair or normal measurement inferred."}
+        memory.insert(db,(stamp,"incident",labels[event["transition"]]+event["title"],
+                          event["detail"],outcomes.get(event["transition"],""),"anomaly_monitor",key))
+
+
+class Monitor:
+    def __init__(self,root):
+        self.root=root
+        self.lock=threading.RLock()
+        self.streak={}
+        self.checks={}
+        self.last=None
+        self.last_epoch=None
+        self.error=""
+        self.memory_error=""
+        self.mqtt_result="Not sent"
+        self.running=False
+        self.state=None
+        self.generation=0
+        self.motion_previous={}
+        self.motion_pending={}
+        self.navigation_history={}
+        self.incident_running=None
+        self.adsb_window_end=None
+        self.adsb_field_stamp=None
+        self.ais_input_previous=None
+
+    def reset_motion(self):
+        self.motion_previous={}
+        self.motion_pending={}
+        self.navigation_history={}
+        self.adsb_window_end=None
+        self.adsb_field_stamp=None
+        self.ais_input_previous=None
+
+    def get_state(self):
+        if self.state is None:
+            self.state=load(self.root)
+        return self.state
+
+    def configure(self,enabled,mqtt,auto_analysis=None,auto_recovery=None,auto_ais_recovery=None):
+        if (type(enabled) is not bool or type(mqtt) is not bool
+                or (auto_analysis is not None and type(auto_analysis) is not bool)
+                or (auto_recovery is not None and type(auto_recovery) is not bool)
+                or (auto_ais_recovery is not None and type(auto_ais_recovery) is not bool)):
+            raise ValueError("Invalid monitoring settings")
+        with self.lock:
+            state=deepcopy(self.get_state())
+            state.update(enabled=enabled,mqtt=mqtt)
+            if auto_analysis is not None:
+                state["auto_analysis"]=auto_analysis
+            if auto_recovery is not None:
+                state["auto_recovery"]=auto_recovery
+            if auto_ais_recovery is not None:
+                state["auto_ais_recovery"]=auto_ais_recovery
+            if not enabled or not state.get("auto_analysis"):
+                for job in state.get("incident_jobs",[]):
+                    if job["status"]=="queued" or job["id"]==self.incident_running:
+                        job["status"]="cancelled"
+            save(self.root,state)
+            self.state=state
+            self.generation+=1
+            self.streak.clear()
+            self.reset_motion()
+            self.running=False
+            return self.snapshot()
+
+    def _recovery_candidate(self,now,plugin="adsb"):
+        state=self.get_state()
+        if plugin=="ais":
+            event=state["active"].get("ais_input")
+            reading=self.checks.get("ais_input",{})
+            sample=reading.get("input_sample",{})
+            start,end=reading.get("window_start_epoch"),reading.get("window_end_epoch")
+            if (not self.running or not state["enabled"] or not state.get("auto_ais_recovery")
+                    or not event or event["id"]==state.get("ais_recovery_last_id")
+                    or now-state.get("ais_recovery_last_epoch",0)<RECOVERY_COOLDOWN
+                    or self.streak.get("ais_input",("",0))[0]!="bad"
+                    or self.streak.get("ais_input",("",0))[1]<CONFIRM
+                    or reading.get("state")!="bad" or reading.get("raw_delta")!=0
+                    or reading.get("message_delta")!=0 or start is None or end is None
+                    or sample.get("status")!="ok" or not 0<=now-end<=20):
+                return None
+            return {"id":event["id"],"window_start_epoch":start,"window_end_epoch":end,"input_sample":sample}
+        if plugin!="adsb":
+            return None
+        event=state["active"].get("adsb_samples")
+        reading=self.checks.get("adsb_samples",{})
+        start,end=reading.get("window_start_epoch"),reading.get("window_end_epoch")
+        if (not self.running or not state["enabled"] or not state.get("auto_recovery")
+                or not event or event["id"]==state.get("recovery_last_id")
+                or now-state.get("recovery_last_epoch",0)<RECOVERY_COOLDOWN
+                or self.streak.get("adsb_samples",("",0))[0]!="bad"
+                or self.streak.get("adsb_samples",("",0))[1]<CONFIRM
+                or reading.get("state")!="bad" or reading.get("samples_processed")!=0
+                or reading.get("messages")!=0 or start is None or end is None
+                or not 0<=now-end<=20):
+            return None
+        return {"id":event["id"],"window_start_epoch":start,"window_end_epoch":end}
+
+    def recovery_candidate(self,*,now=None,plugin="adsb"):
+        # The manager and observer must not wait on one another.
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            return self._recovery_candidate(time.time() if now is None else now,plugin)
+        except (OSError,ValueError):
+            return None
+        finally:
+            self.lock.release()
+
+    def claim_recovery(self,event_id,*,now=None,plugin="adsb"):
+        """Consume this episode durably before any external service action."""
+        now=time.time() if now is None else now
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            candidate=self._recovery_candidate(now,plugin)
+            if not candidate or candidate["id"]!=event_id:
+                return False
+            state=deepcopy(self.get_state())
+            if plugin=="ais":
+                state.update(ais_recovery_last_id=event_id,ais_recovery_last_epoch=now)
+            else:
+                state.update(recovery_last_id=event_id,recovery_last_epoch=now)
+            save(self.root,state)
+            self.state=state
+            return True
+        except (OSError,ValueError):
+            return False
+        finally:
+            self.lock.release()
+
+    def normal_manoeuvre(self,rule,event_id,index,*,now=None):
+        """Review one retained opening sample, without suppressing new alerts."""
+        if rule not in MANOEUVRE_FEEDBACK_RULES or not isinstance(event_id,str) or type(index) is not int or index<0:
+            raise ValueError("Invalid manoeuvre feedback.")
+        now=time.time() if now is None else now
+        with self.lock:
+            candidate=deepcopy(self.get_state())
+            previous=candidate["active"].get(rule)
+            if not previous or previous["id"]!=event_id:
+                raise ValueError("Alert has changed; refresh before retrying.")
+            vessels=previous.get("local_vessels",[])
+            if index>=len(vessels):
+                raise ValueError("No retained vessel evidence for this selection.")
+            if vessels[index].get("normal_manoeuvre_at"):
+                return self.snapshot()
+            stamp=reception.utc(int(now))
+            # Persist first. A full/busy notebook fails visibly, and a retry
+            # after an anomaly state write failure cannot duplicate the note.
+            store_manoeuvre_feedback(self.root,previous,index,now)
+            vessels[index]["normal_manoeuvre_at"]=stamp
+            event=dict(previous,transition="normal_manoeuvre",timestamp=stamp,
+                       detail="Operator marked a retained opening vessel example as a normal manoeuvre. Monitoring continues; no automatic exclusion.")
+            candidate["history"]=([event]+candidate["history"])[:HISTORY]
+            save(self.root,candidate)
+            self.state=candidate
+            return self.snapshot()
+
+    def alert_action(self,action,rule,event_id,*,now=None):
+        if action not in ("acknowledge","reset") or rule not in RULES or not isinstance(event_id,str):
+            raise ValueError("Invalid alert action.")
+        now=time.time() if now is None else now
+        with self.lock:
+            candidate=deepcopy(self.get_state())
+            previous=candidate["active"].get(rule)
+            if not previous or previous["id"]!=event_id:
+                raise ValueError("Alert has changed; refresh before retrying.")
+            if action=="acknowledge" and previous.get("acknowledged_at"):
+                return self.snapshot()
+            transition="acknowledged" if action=="acknowledge" else "reset"
+            stamp=reception.utc(int(now))
+            event=dict(previous,transition=transition,timestamp=stamp)
+            if action=="acknowledge":
+                previous["acknowledged_at"]=stamp
+            else:
+                candidate["active"].pop(rule)
+            record_transition(candidate,event)
+            save(self.root,candidate)
+            self.state=candidate
+            if action=="reset":
+                self.streak.pop(rule,None)
+                if rule=="ais_motion" or rule in NAV_RULES:
+                    self.reset_motion()
+                self.generation+=1
+            return self.snapshot()
+
+    def recheck(self,permitted,*,now=None):
+        # A fresh diagnostic sample is not a scheduled confirmation.
+        now=time.time() if now is None else now
+        with self.lock:
+            if not permitted() or not self.get_state()["enabled"]:
+                raise ValueError("Monitoring is paused.")
+            generation=self.generation
+        checks=dict(collect(self.root,now))
+        checks.pop("_motion_observations",None)
+        checks.pop("_navigation_observations",None)
+        checks.pop("_ais_input_sample",None)
+        checks["ais_input"]=result("unknown","Raw input confirmation only advances during scheduled observations")
+        for key in ("ais_motion",*NAV_RULES):
+            checks[key]=result("unknown","Movement confirmation only advances during scheduled observations")
+        with self.lock:
+            if generation!=self.generation or not permitted():
+                raise ValueError("Monitor changed; retry the recheck.")
+            data=self.snapshot()
+            data["recheck"]={"observed_utc":reception.utc(int(now)),"checks":checks}
+            return data
+
+    def snapshot(self, *, history_limit=12):
+        with self.lock:
+            try:
+                state=self.get_state()
+            except (OSError,ValueError) as exc:
+                return {"kind":"anomaly_detection","status":"unavailable","reason":str(exc)[:160],
+                        "enabled":False,"mqtt":False,"active":[],"history":[],"checks":{}}
+            monitor_status="monitoring" if self.running and state["enabled"] else "paused"
+            checks={key:dict(self.checks.get(key,result("unknown","Not observed")),title=title,
+                             consecutive=self.streak.get(key,("",0))[1],
+                             confirm_required=confirmation_count(key),clear_required=CLEAR,
+                             severity=severity(key),advice=ADVICE[key]) for key,title in RULES.items()}
+            for key,row in checks.items():
+                row["presentation"]=check_presentation(key,row,checks,monitor_status)
+            return {"kind":"anomaly_detection","status":monitor_status,
+                    "enabled":state["enabled"],"mqtt":state["mqtt"],"observed_utc":self.last,
+                    "auto_analysis":state.get("auto_analysis",False),
+                    "auto_recovery":state.get("auto_recovery",False),
+                    "auto_ais_recovery":state.get("auto_ais_recovery",False),
+                    "ais_recovery_last_utc":reception.utc(int(state["ais_recovery_last_epoch"])) if state.get("ais_recovery_last_epoch") else None,
+                    "recovery_last_utc":reception.utc(int(state["recovery_last_epoch"])) if state.get("recovery_last_epoch") else None,
+                    "incident_overflow":state.get("incident_overflow",False),
+                    "incident_jobs":[dict(job,title=RULES[job["rule"]],
+                        status="running" if job["id"]==self.incident_running and job["status"]=="interrupted" else job["status"])
+                        for job in state.get("incident_jobs",[])],
+                    "active":list(state["active"].values()),"history":state["history"][:history_limit],
+                    "checks":checks,
+                    "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
+                    "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. At <=6 kn, corroborated recent nearby stationary reports or opposing stable reported heading plus aligned ground displacement are informational, not proof of normal harbour manoeuvres. Unexplained changes still warn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. AIS raw input checks require distinct native byte and message counters from the same runtime; three unchanged intervals after previous input confirm an observation, missing diagnostics never trigger restart. Optional confirmed AIS and ADS-B flow restarts use existing Receiver Manager authority, one attempt per episode and independent 15-minute cooldowns; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair; optional guarded decoder restarts only."}
+
+    def tick(self, permitted, *, now=None):
+        now=time.time() if now is None else now
+        with self.lock:
+            state=self.get_state()
+            if not permitted() or not state["enabled"]:
+                self.running=False
+                self.streak.clear()
+                self.reset_motion()
+                return
+            generation=self.generation
+        checks=dict(collect(self.root,now))
+        observations=checks.pop("_motion_observations",None)
+        navigation=checks.pop("_navigation_observations",None)
+        ais_sample=checks.pop("_ais_input_sample",None)
+        with self.lock:
+            if generation!=self.generation:
+                return
+            if not permitted() or not self.get_state()["enabled"]:
+                self.running=False
+                self.streak.clear()
+                self.reset_motion()
+                return
+            candidate=deepcopy(self.get_state())
+            streak=deepcopy(self.streak)
+            if self.last_epoch is None or not 0<now-self.last_epoch<=150:
+                streak.clear()
+                self.reset_motion()
+            checks["ais_input"]=ais_input_check(self.ais_input_previous,ais_sample)
+            self.ais_input_previous=ais_sample if isinstance(ais_sample,dict) and ais_sample.get("status")=="ok" else None
+            checks["ais_motion"], self.motion_previous, self.motion_pending=motion_check(
+                self.motion_previous,self.motion_pending,observations,now)
+            nav_checks,self.navigation_history=navigation_checks(self.navigation_history,navigation,now)
+            checks.update(nav_checks)
+            # Do not let a cached or overlapping statistics interval count
+            # as a new independent scheduled observation.
+            row=checks.get("adsb_samples",{})
+            end=row.get("window_end_epoch")
+            start=row.get("window_start_epoch")
+            if end is not None and start is not None:
+                if self.adsb_window_end is not None and (end-self.adsb_window_end<45 or start<self.adsb_window_end-10):
+                    for key in ADSB_WINDOW_RULES:
+                        checks[key]=result("unknown","Waiting for a distinct fresh readsb statistics interval")
+                else:
+                    self.adsb_window_end=end
+            stamp=checks.get("adsb_fields",{}).get("snapshot_epoch")
+            if stamp is not None:
+                if self.adsb_field_stamp is not None and stamp-self.adsb_field_stamp<30:
+                    checks["adsb_fields"]=result("unknown","Waiting for a distinct fresh aircraft snapshot")
+                else:
+                    self.adsb_field_stamp=stamp
+            events=advance(candidate,streak,checks,now)
+            if events:
+                save(self.root,candidate)
+                self.state=candidate
+            self.streak=streak
+            self.checks=checks
+            self.last=reception.utc(int(now))
+            self.last_epoch=now
+            self.running=True
+            self.error=""
+            # Retry durable local memory outbox, bounded work per tick.
+            for event in self.get_state()["outbox"][:5]:
+                try:
+                    persist_memory(self.root,event)
+                    candidate=deepcopy(self.get_state())
+                    candidate["outbox"].pop(0)
+                    save(self.root,candidate)
+                    self.state=candidate
+                    self.memory_error=""
+                except (OSError,sqlite3.Error,ValueError) as exc:
+                    self.memory_error=str(exc)[:160]
+                    break
+            if self.get_state()["mqtt"]:
+                from core import emergency_monitor
+                for event in events:
+                    self.mqtt_result=emergency_monitor.publish_station_anomaly(event)
+
+    def incident_tick(self,permitted,*,now=None):
+        """One low-priority job; never hold the monitor lock during model inference."""
+        from core import local_ai
+        now=time.time() if now is None else now
+        with self.lock:
+            state=self.get_state()
+            if not permitted() or not state["enabled"] or not state.get("auto_analysis") or not self.running:
+                return
+            candidate=deepcopy(state)
+            changed=False
+            for job in candidate["incident_jobs"]:
+                age=now-datetime.fromisoformat(job["opened_utc"]).timestamp()
+                if job["status"]=="queued" and not 0<=age<=INCIDENT_MAX_AGE:
+                    job["status"]="expired"
+                    changed=True
+                elif job["status"]=="interrupted" and job["id"]!=self.incident_running:
+                    job["status"]="failed"
+                    job["answer"]="Previous automatic analysis was interrupted; not retried."
+                    changed=True
+            if changed:
+                save(self.root,candidate)
+                self.state=candidate
+            if now-self.get_state()["incident_last_attempt"]<INCIDENT_COOLDOWN or self.incident_running is not None:
+                return
+            if not any(j["status"]=="queued" for j in self.get_state()["incident_jobs"]):
+                return
+        # Manual requests already using the shared engine win; no blocking wait.
+        if not local_ai.LOCK.acquire(blocking=False):
+            return
+        try:
+            if not permitted():
+                return
+            try:
+                local_ai.preflight()
+            except (OSError,RuntimeError):
+                return
+            with self.lock:
+                candidate=deepcopy(self.get_state())
+                if (not permitted() or not candidate["enabled"] or not candidate["auto_analysis"]
+                        or not self.running or now-candidate["incident_last_attempt"]<INCIDENT_COOLDOWN):
+                    return
+                queued=[j for j in candidate["incident_jobs"] if j["status"]=="queued"
+                        and 0<=now-datetime.fromisoformat(j["opened_utc"]).timestamp()<=INCIDENT_MAX_AGE]
+                if not queued:
+                    return
+                # Critical technical alerts before warnings; oldest first within priority.
+                job=min(queued,key=lambda j:(severity(j["rule"])!="critical",j["opened_utc"]))
+                job["status"]="interrupted"
+                candidate["incident_last_attempt"]=now
+                save(self.root,candidate)
+                self.state=candidate
+                self.incident_running=job["id"]
+                evidence={"kind":"incident_analysis","title":RULES[job["rule"]],
+                          "opened_utc":job["opened_utc"],"observation":job["observation"],
+                          "scope":"Historical alert at opening, not current station status. Aggregate evidence only."}
+            try:
+                answer=local_ai.infer("Explain this alert in English: observation, plausible explanations, and one safe manual check.",evidence=evidence)
+                status="completed"
+                if not isinstance(answer,str) or not answer.strip():
+                    raise RuntimeError("Empty incident assessment")
+                answer=answer.strip()
+                if len(answer)>INCIDENT_TEXT_LIMIT or (local_ai._last_inference or {}).get("truncated"):
+                    answer=answer[:INCIDENT_TEXT_LIMIT-24]+" [Answer limited]"
+            except (OSError,RuntimeError,ValueError,TypeError,KeyError,IndexError) as exc:
+                LOG.warning("Automatic incident analysis failed: %s",type(exc).__name__)
+                status,answer="failed","Local AI could not complete this assessment. Use Analyze with AI for a manual assessment."
+            with self.lock:
+                candidate=deepcopy(self.get_state())
+                row=next((j for j in candidate["incident_jobs"] if j["id"]==job["id"]),None)
+                if row is not None and row["status"]=="interrupted":
+                    if permitted() and candidate["enabled"] and candidate["auto_analysis"]:
+                        row.update(status=status,answer=answer)
+                    else:
+                        row.update(status="cancelled",answer="")
+                    save(self.root,candidate)
+                    self.state=candidate
+        finally:
+            with self.lock:
+                self.incident_running=None
+            local_ai._progress=""
+            local_ai.LOCK.release()
+
+    def incident_worker(self,permitted):
+        while True:
+            try:
+                self.incident_tick(permitted)
+            except Exception as exc:
+                LOG.warning("Automatic incident observer failed: %s",type(exc).__name__)
+            time.sleep(15)
+
+    def worker(self, permitted):
+        while True:
+            try:
+                self.tick(permitted)
+            except Exception as exc:
+                with self.lock:
+                    self.error=f"{type(exc).__name__}: {exc}"[:160]
+                    self.running=False
+                    self.streak.clear()
+                    self.reset_motion()
+                LOG.warning("Anomaly monitor observation failed: %s",exc)
+            time.sleep(INTERVAL)
+
+
+FEED_CATEGORIES=("all","maritime","aviation","station","recovery","open")
+FEED_LIMIT=40
+
+
+def feed_category(rule):
+    if rule.startswith("ais_") and rule not in ("ais_service","ais_input"):
+        return "maritime"
+    if rule.startswith("adsb_") and rule!="adsb_service":
+        return "aviation"
+    return "station"
+
+
+def feed_snapshot(root, category="all", *, now=None):
+    """Merge existing read-only retained incidents; never start an observer or model."""
+    from core import local_ai_recovery as recovery
+    if category not in FEED_CATEGORIES:
+        raise ValueError("Invalid Intelligence Feed filter.")
+    now=time.time() if now is None else now
+    observed=instance(root).snapshot(history_limit=HISTORY)
+    recovered=recovery.snapshot(root,now=now)
+    available=observed["status"]!="unavailable"
+    active={e["id"]:e for e in observed.get("active",[])}
+    jobs={j["id"]:j for j in observed.get("incident_jobs",[])}
+    episodes={}
+    for event in observed.get("history",[]):
+        episodes.setdefault(event["id"],[]).append(event)
+    for ident,event in active.items():
+        episodes.setdefault(ident,[event])
+    for ident in jobs:
+        episodes.setdefault(ident,[])
+    entries=[]
+    for ident,events in episodes.items():
+        current=active.get(ident)
+        job=jobs.get(ident)
+        latest=events[0] if events else current
+        opening=next((e for e in events if e["transition"]=="opened"),None) or current
+        rule=(latest or job)["rule"]
+        transition=latest["transition"] if latest else "not_retained"
+        state=("open" if current else "cleared" if transition=="cleared" else
+               "reset" if transition=="reset" else "not_open" if available and latest else "unknown")
+        source=opening or latest or {}
+        row={"id":ident,"category":feed_category(rule),"source":"Anomaly Detection","rule":rule,
+             "title":RULES[rule],"time_utc":latest["timestamp"] if latest else job["opened_utc"],
+             "opened_utc":opening["timestamp"] if opening else job["opened_utc"] if job else None,
+             "state":state,"severity":severity(rule),"transition":transition,
+             "acknowledged":bool(current and current.get("acknowledged_at")),
+             "observation":opening["detail"] if opening else job["observation"] if job else latest["detail"],
+             "opening_retained":bool(opening or job),
+             "latest_detail":latest["detail"] if latest else None,
+             "local_vessels":(current or latest or source).get("local_vessels",source.get("local_vessels",[])),
+             "local_vessels_omitted":source.get("local_vessels_omitted",0),
+             "analysis":({"status":job["status"],"answer":job["answer"]} if job else None)}
+        entries.append(row)
+    for item in recovered.get("recent",[]):
+        outcome=item["outcome"]
+        entries.append({"category":"recovery","source":"Receiver recovery history","rule":"receiver_recovery",
+                        "title":item["receiver"]+" receiver recovery","time_utc":item["time_utc"],
+                        "opened_utc":None,"state":outcome,"severity":None,"transition":outcome,
+                        "acknowledged":False,"observation":recovery.outcome_text(outcome),
+                        "opening_retained":False,"latest_detail":None,"analysis":None,
+                        "service":item.get("service"),"attempts":item.get("attempts"),
+                        "duration_seconds":item.get("seconds")})
+    entries.sort(key=lambda e:datetime.fromisoformat(e["time_utc"]).timestamp(),reverse=True)
+    matched=[e for e in entries if category=="all" or (category=="open" and e["state"]=="open")
+             or e["category"]==category]
+    shown=matched[:FEED_LIMIT]
+    return {"kind":"intelligence_feed","observed_utc":reception.utc(int(now)),
+            "status":"ok" if available and recovered["status"]=="observed" else "partial" if available or recovered["status"]!="unavailable" else "unavailable",
+            "filter":category,"entries":shown,"matched":len(matched),"retained_total":len(entries),
+            "open_alert_count":len(active) if available else None,
+            "analysis_count":sum(j["status"]=="completed" for j in jobs.values()) if available else None,
+            "monitor_status":observed["status"],"monitor_observed_utc":observed.get("observed_utc"),
+            "recovery_status":recovered["status"],"recovery_scan_utc":recovered.get("last_scan_utc"),
+            "incident_overflow":observed.get("incident_overflow",False),
+            "scope":"Recent retained episodes: up to 40 alert transitions, all open alerts, 10 AI assessments and 10 receiver episodes (last 30 days). One row per alert identity, sorted by latest retained alert transition or receiver episode start, not AI completion time. Filter applies to retained entries only. Missing history does not prove no events. Closed/reset is not proof of repair; receiver verification is not proof of lasting repair. Read-only."}
+
+
+def feed_model_evidence(data):
+    """Bounded aggregate excerpt; local vessel identifiers and generated text stay out."""
+    rows=data["entries"][:8]
+    return {k:data[k] for k in ("kind","observed_utc","status","filter","matched","open_alert_count",
+                                "monitor_status","recovery_status","scope")}|{
+        "excerpt_count":len(rows),"entries":[{k:e.get(k) for k in
+            ("category","title","time_utc","state","transition","opening_retained","acknowledged")}|
+            {"observation":e["observation"][:180],"analysis_status":(e.get("analysis") or {}).get("status")}
+            for e in rows]}
+
+
+_instance=None
+_start_lock=threading.Lock()
+_started=False
+
+
+def instance(root):
+    global _instance
+    with _start_lock:
+        if _instance is None or _instance.root!=root:
+            _instance=Monitor(root)
+        return _instance
+
+
+def start_worker(root,permitted):
+    global _started
+    monitor=instance(root)
+    with _start_lock:
+        if _started:
+            return
+        _started=True
+        threading.Thread(target=monitor.worker,args=(permitted,),name="sdrcc-anomaly-monitor",daemon=True).start()
+        threading.Thread(target=monitor.incident_worker,args=(permitted,),name="sdrcc-incident-assessment",daemon=True).start()

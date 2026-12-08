@@ -36,15 +36,28 @@ jobs:
         python-version: ['3.12', '3.14']
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout exact currently released main version for upgrade fixture
+        uses: actions/checkout@v4
+        with:
+          ref: d223a13e1fe1a1ad627d3e6378283bdc35fa0fc0
+          path: .legacy-main
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install isolated test dependency
-        run: python -m pip install --disable-pip-version-check PyYAML
+        run: python -m pip install --disable-pip-version-check PyYAML Jinja2
       - name: Compile all deployed Python and update scripts
         run: python -m compileall -q core dashboard scripts
       - name: Verify receiver UI JavaScript syntax
         run: node --check dashboard/static/js/receiver_inventory.js
+      - name: Validate optional dashboard combinations and control ownership
+        run: |
+          python -m unittest discover -s tests -p test_dashboard_feature_layout.py -v
+          node --check dashboard/static/js/radio.js
+          node --check dashboard/static/js/radio_view.js
+          node --check dashboard/static/js/reception_analytics.js
+          node scripts/validate_dashboard_optional_ui.cjs
       - name: Existing receiver and update preflight (36 cases)
         run: python scripts/validate_receiver_flexibility_v0560q.py
       - name: Guarded manual and automatic receiver recovery tests
@@ -59,6 +72,9 @@ jobs:
           node scripts/validate_map_lab_symbols.cjs
       - name: Validate updater manifest against the complete source
         run: python scripts/install/check_update.py . .
+      - name: Actual main 0.70.15 updater compatibility and AIS version-change regression
+        run: |
+          SDRCC_LEGACY_MAIN="$PWD/.legacy-main" python -m unittest discover -s tests -p test_main_upgrade.py -v
       - name: Validate historical compatibility, mission recovery and update freshness
         run: |
           python scripts/validate_update_manifest_scope.py

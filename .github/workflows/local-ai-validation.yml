@@ -1,0 +1,84 @@
+name: Local AI foundation validation
+on:
+  push:
+    branches: [local-ai-0800-validation, develop]
+    paths:
+      - 'core/local_ai*.py'
+      - 'dashboard/**'
+      - 'scripts/install/**'
+      - 'tests/test_local_ai*.py'
+      - '.github/workflows/local-ai-validation.yml'
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - 'core/local_ai*.py'
+      - 'core/features.py'
+      - 'dashboard/**'
+      - 'install.sh'
+      - 'scripts/install/**'
+      - 'tests/test_local_ai*.py'
+      - '.github/workflows/local-ai-validation.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ['3.12', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install Flask PyYAML
+      - name: Validate Python, shell and JavaScript
+        run: |
+          python -m py_compile core/local_ai.py core/features.py dashboard/app.py scripts/install/gui_installer.py tests/test_local_ai.py
+          bash -n install.sh
+          node --check dashboard/static/js/local_ai.js
+      - name: AI dashboard controls regression
+        run: node scripts/validate_local_ai_controls.cjs
+      - name: Intelligence browser layout (headless)
+        if: matrix.python == '3.12'
+        run: python scripts/validate_local_ai_layout.py
+      - name: Mobile navigation and UI regression
+        if: matrix.python == '3.12'
+        run: python scripts/validate_mobile_ui.py
+      - name: Local AI tests (offline)
+        run: python -m unittest discover -s tests -p 'test_local_ai*.py' -v
+      - name: Optional installer and GUI regressions
+        run: |
+          bash -n scripts/install/provision_external.sh
+          python -m unittest discover -s scripts/install -p 'test_gui_installer.py'
+          python scripts/validate_installer_step1.py
+          python scripts/validate_receiver_flexibility_v0560q.py
+          python -m scripts.validate_receiver_authority_v0540a
+      - name: Receiver recovery regressions (offline)
+        run: |
+          python -m unittest discover -s tests -p 'test_receiver*.py' -v
+          python -m unittest discover -s tests -p 'test_update_receiver_gate.py' -v
+          python -m py_compile core/receiver_usb_reset.py core/receiver_manager.py
+      - name: Map regressions (offline)
+        run: |
+          node scripts/validate_map_lab_boot.cjs
+          node scripts/validate_map_lab_symbols.cjs
+      - name: Validate every deployed source hash
+        run: |
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          path = Path("scripts/install/update_manifest.json")
+          manifest = json.loads(path.read_text())
+          errors = []
+          for name, allowed in manifest.items():
+              if name == path.as_posix():
+                  continue
+              file = Path(name)
+              if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() not in allowed:
+                  errors.append(name)
+          assert not errors, f"Unapproved or missing source: {errors}"
+          print(f"PASS: {len(manifest)-1} deployment files verified")
+          PY
+          python scripts/validate_update_manifest_scope.py

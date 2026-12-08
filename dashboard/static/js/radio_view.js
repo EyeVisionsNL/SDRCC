@@ -26,9 +26,11 @@
     function buildViewerUrls() {
         const hostname = window.location.hostname;
         const protocol = window.location.protocol === "https:" ? "https:" : "http:";
+        const savedPort=Number(document.body?.dataset?.aisViewerPort);
+        const aisPort=Number.isInteger(savedPort)&&savedPort>=8120&&savedPort<=8129?savedPort:8119;
         return {
             adsb: `${protocol}//${hostname}/tar1090/`,
-            ais: `${protocol}//${hostname}:8119/`,
+            ais: `${protocol}//${hostname}:${aisPort}/`,
         };
     }
 
@@ -360,6 +362,7 @@
         const badge = byId("radio-view-satellite-state");
         const overallStatus = byId("radio-view-status");
         const errorPanel = byId("radio-view-satellite-error");
+        if (!badge || !overallStatus) return;
         try {
             const [tracking, mission, queue] = await Promise.all([
                 fetchJson("/api/satellite-view"),

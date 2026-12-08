@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="/static/css/base.css">
     <link rel="stylesheet" href="/static/css/layout.css">
     <link rel="stylesheet" href="/static/css/cards.css">
-    <link rel="stylesheet" href="/static/css/system.css?v=0.63.0">
+    <link rel="stylesheet" href="/static/css/system.css?v={{ asset_version }}">
     <link rel="stylesheet" href="/static/css/receiver_inventory.css?v=0.70.8">
     <link rel="stylesheet" href="/static/css/capture.css">
     <link rel="stylesheet" href="/static/css/log.css?v=0.54.0t-r1">
@@ -20,7 +20,7 @@
     <link rel="stylesheet" href="/static/css/runtime_diagnostics.css?v=0.54.0g">
     <link rel="stylesheet" href="/static/css/history.css?v=0.56.0x-r9">
     <link rel="stylesheet" href="/static/css/mission_sounds.css?v=0.68.0">
-    <link rel="stylesheet" href="/static/css/radio_view.css?v=0.68.44">
+    <link rel="stylesheet" href="/static/css/radio_view.css?v={{ asset_version }}">
     <link rel="stylesheet" href="/static/css/mission_planner.css?v=0.65.1">
     <link rel="stylesheet" href="/static/css/mission_analytics.css?v=0.54.0k-r1">
     <link rel="stylesheet" href="/static/css/mission_control_v034.css?v=0.54.0e">
@@ -33,14 +33,20 @@
     <link rel="stylesheet" href="/static/css/mission_recordings.css?v=0.56.0x-r9">
     <link rel="stylesheet" href="/static/css/navigation_theme.css?v=0.56.0b">
     <link rel="stylesheet" href="/static/css/header_theme.css?v=0.65.25">
-    <link rel="stylesheet" href="/static/css/banner_scenes.css?v=0.64.21">
+    <link rel="stylesheet" href="/static/css/banner_scenes.css?v={{ asset_version }}">
     <link rel="stylesheet" href="/static/css/traffic_voice.css?v=0.69.1">
     <link rel="stylesheet" href="/static/css/reception_history.css?v={{ asset_version }}">
     <link rel="stylesheet" href="/static/css/hf_monitor.css?v=0.56.0-radio-r2">
-    <link rel="stylesheet" href="/static/css/dashboard_polish.css?v=0.65.8">
+    <link rel="stylesheet" href="/static/css/dashboard_polish.css?v={{ asset_version }}">
+    <link rel="stylesheet" href="/static/css/local_ai.css?v={{ asset_version }}">
     <link rel="stylesheet" href="/static/css/emergency_monitor.css?v=0.67.25">
+    <link rel="stylesheet" href="/static/css/bridge_display.css?v={{ asset_version }}">
 </head>
-<body>
+<body data-ais-viewer-port="{{ ais_viewer_port|default(8119) }}">
+{% set mobile_intelligence = request.args.get('mobile_intelligence') == '1' %}
+{% if mobile_intelligence %}
+<main class="mobile-intelligence-embed">
+{% else %}
 <div
     id="sdrcc-startup-splash"
     class="startup-splash"
@@ -97,10 +103,17 @@
     <div class="brand-block"><img class="brand-logo" src="/static/assets/sdrcc.png?v=0.56.0x-r3" alt="SDRCC logo"><div class="brand-copy"><div class="brand-title-row"><h1>SDRCC <span aria-hidden="true">–</span> SDR Control Center</h1></div><p>Listen · Decode · Analyze · Share</p><div class="topbar-status" aria-label="Dashboard live status"><span class="status-dot"></span><span>LIVE</span></div></div></div>
 </header>
 
+{% set has_ais = features.ais|default(true) %}
+{% set has_adsb = features.adsb|default(true) %}
+{% set has_satellite = features.satellite|default(false) %}
+{% set has_voice = features.traffic_voice|default(false) %}
+{% set has_radio = features.radio_receiver|default(false) %}
+{% set has_view = has_ais or has_adsb or has_satellite %}
+{% set has_activity = has_view or has_voice or has_radio %}
 <nav class="tabs">
     <button class="tab-button active" data-tab="system">🖥 System</button>
     <button class="tab-button" data-tab="radio">📻 Radio Control</button>
-    <button class="tab-button" data-tab="radio-view">🌐 Radio View</button>
+{% if has_view %}    <button class="tab-button" data-tab="radio-view">🌐 Radio View</button>{% endif %}
 {% if features.traffic_voice %}    <button class="tab-button" data-tab="traffic-voice">🎙 Traffic Voice</button>{% endif %}
 {% if features.radio_receiver %}    <button class="tab-button" data-tab="hf-monitor">〰 Radio Receiver</button>{% endif %}
 {% if features.satellite %}    <button class="tab-button" data-tab="mission">🛰 Mission Control</button>{% endif %}
@@ -108,7 +121,8 @@
 {% if features.satellite %}    <button class="tab-button" data-tab="images">🛰️ Mission Operations</button>{% endif %}
 {% if features.satellite %}    <button class="tab-button" data-tab="history">🗂 Mission History</button>{% endif %}
 {% if features.satellite %}    <button class="tab-button" data-tab="mission-analytics">📊 Mission Analytics</button>{% endif %}
-    <button class="tab-button" data-tab="reception-analytics">📈 Reception Analytics</button>
+    <button class="tab-button" data-tab="intelligence">🧠 Intelligence <span id="local-ai-anomaly-count" class="ai-alert-count" hidden></span></button>
+{% if has_activity %}    <button class="tab-button" data-tab="reception-analytics">📈 Reception Analytics</button>{% endif %}
     <button class="tab-button" data-tab="logs">📜 Logs</button>
 </nav>
 
@@ -297,6 +311,7 @@
             <div id="receiver-inventory" class="receiver-inventory-grid" aria-live="polite"><div class="receiver-inventory-empty">Loading Receiver Inventory...</div></div>
             <p id="receiver-inventory-status" class="muted receiver-inventory-status">Source: Receiver Registry and Receiver Runtime.</p>
         </section>
+{% if has_ais or has_adsb %}
         <section class="card system-service-control-card compact-card" aria-labelledby="system-service-control-title">
             <div class="section-heading-row system-section-heading-v0540f">
                 <div>
@@ -306,6 +321,7 @@
                 <span class="system-section-badge-v0540f">MANUAL CONTROL</span>
             </div>
             <div class="system-service-controls">
+{% if has_ais %}
                 <article class="system-service-row is-loading" id="system-service-ais">
                     <div class="system-service-copy">
                         <div class="system-service-label">
@@ -319,6 +335,8 @@
                         <button type="button" class="control-button" data-action="stop_ais">■ Stop</button>
                     </div>
                 </article>
+{% endif %}
+{% if has_adsb %}
                 <article class="system-service-row is-loading" id="system-service-adsb">
                     <div class="system-service-copy">
                         <div class="system-service-label">
@@ -332,8 +350,10 @@
                         <button type="button" class="control-button" data-action="stop_adsb">■ Stop</button>
                     </div>
                 </article>
+{% endif %}
             </div>
         </section>
+{% endif %}
         <details class="card system-maintenance-card-v0540f" data-control-scope="system">
             <summary class="system-maintenance-summary-v0540f">
                 <span class="system-maintenance-copy-v0540f">
@@ -458,6 +478,49 @@
                         </div>
                     </form>
                 </section>
+                <details class="system-maintenance-group-v0540f bridge-display-panel" id="bridge-display" aria-labelledby="bridge-display-title">
+                    <summary class="bridge-display-summary">
+                        <span class="system-maintenance-copy-v0540f">
+                            <strong id="bridge-display-title">▣ Bridge Display</strong>
+                            <small>Read-only synchronized traffic map for an additional display.</small>
+                        </span>
+                        <span id="bridge-display-badge" class="bridge-display-badge" data-state="unknown" role="status">CHECKING</span>
+                    </summary>
+                    <div class="bridge-display-content">
+                        <div class="bridge-display-grid">
+                            <div class="bridge-display-tile"><span>Operator access</span><strong id="bridge-display-auth">Checking…</strong></div>
+                            <div class="bridge-display-tile"><span>Map synchronization</span><strong id="bridge-display-sync">Checking…</strong></div>
+                        </div>
+                        <div class="bridge-display-url-block" id="bridge-display-viewer" hidden>
+                            <label for="bridge-display-url">Bridge View URL</label>
+                            <div class="bridge-display-url-row">
+                                <input id="bridge-display-url" readonly aria-label="Bridge View URL">
+                                <button type="button" class="control-button" id="bridge-display-copy">Copy URL</button>
+                                <button type="button" class="control-button" id="bridge-display-open">Open Bridge View ↗</button>
+                            </div>
+                            <p class="muted" id="bridge-display-url-note">Use a separate browser profile on the display. Never sign in as operator there.</p>
+                            <p class="muted">Use Share to bridge in the 2D/3D map to choose the shared position, zoom and layers.</p>
+                        </div>
+                        <form id="bridge-display-form" class="bridge-display-form" hidden>
+                            <div class="bridge-display-fields">
+                                <label id="bridge-display-current-row" hidden><span>Current operator password</span>
+                                    <input id="bridge-display-current" type="password" maxlength="256" autocomplete="current-password"></label>
+                                <label><span>New operator password (min. 14 characters)</span>
+                                    <input id="bridge-display-password" type="password" minlength="14" maxlength="256" autocomplete="new-password"></label>
+                                <label><span>Confirm new password</span>
+                                    <input id="bridge-display-confirm" type="password" minlength="14" maxlength="256" autocomplete="new-password"></label>
+                            </div>
+                            <div class="bridge-display-actions">
+                                <button type="submit" class="control-button" id="bridge-display-save">Enable Bridge Display</button>
+                                <button type="button" class="control-button danger" id="bridge-display-disable" hidden>Disable Bridge Display</button>
+                                <button type="button" class="control-button" id="bridge-display-logout" hidden>Sign out</button>
+                            </div>
+                        </form>
+                        <p id="bridge-display-setup-note" class="muted" hidden>First activation is only available from a browser on the SDRCC host (http://127.0.0.1:8080). Once enabled, sign in to manage it remotely.</p>
+                        <p class="bridge-display-warning">Use HTTPS or a trusted encrypted network for operator access. Restrict separate AIS-Catcher, readsb and other service ports from the viewer network. The Android app does not yet support operator login.</p>
+                        <p class="control-result" id="bridge-display-result" role="status" aria-live="polite">Reading Bridge Display configuration…</p>
+                    </div>
+                </details>
                 <section class="system-maintenance-group-v0540f" data-control-scope="sdrcc-update" aria-labelledby="sdrcc-update-title">
                     <div class="system-maintenance-heading-v0540f">
                         <div>
@@ -498,23 +561,6 @@
                     </div>
                     <p class="control-result" id="ais-autostart-result">No AIS autostart action started.</p>
                 </section>
-                <details class="system-maintenance-group-v0540f" id="external-updates" data-control-scope="external-updates">
-                    <summary class="system-maintenance-summary-v0540f">
-                        <span class="system-maintenance-copy-v0540f">
-                            <strong>📦 External Software · Versions</strong>
-                            <small id="external-update-summary-detail">Installed versions and local diagnostics; no separate update actions.</small>
-                        </span>
-                        <span class="external-update-summary-state" id="external-update-badge" role="status" aria-live="polite">CHECKING</span>
-                    </summary>
-                    <div class="system-maintenance-body-v0540f">
-                        <p class="external-update-intro">Read-only overview. Third-party software is installed during setup and updated only by a tested SDRCC release when needed.</p>
-                        <div class="external-update-list" id="external-update-list"></div>
-                        <div class="external-update-toolbar">
-                            <button type="button" class="control-button" id="external-update-check">↻ Refresh versions</button>
-                            <p class="control-result" id="external-update-result" role="status" aria-live="polite">Reading installed external software…</p>
-                        </div>
-                    </div>
-                </details>
                 <details class="system-maintenance-group-v0540f mission-sounds-panel" id="mission-sounds-panel" aria-labelledby="mission-sounds-title">
                     <summary class="mission-sounds-summary">
                         <div class="mission-sounds-heading">
@@ -576,41 +622,50 @@
             </div>
         </section>
 
+{% if has_view %}
         <section class="card radio-card assignment-preview-card mission-assignment-card radio-panel-v0540g is-authority">
             <div class="section-heading-row radio-heading-v0540g">
                 <div>
                     <h2>🔀 Receiver Assignments</h2>
-                    <p class="muted">One Assignment Authority for mission roles and continuous services.</p>
+                    <p class="muted">Choose reception roles for SDR1 / SDR2. AIS-Catcher and readsb serials are synchronized automatically. For replacing a physical USB dongle, use System → Receiver hardware bindings.</p>
                 </div>
                 <span id="assignment-authority-status" class="assignment-authority-status">Loading...</span>
             </div>
             <form id="receiver-assignments-form" class="assignment-policy-form receiver-assignments-form">
                 <fieldset>
                     <legend>Configured receiver</legend>
+{% if has_satellite %}
                     <label>Weather / METEOR
                         <select id="receiver-assignment-weather">
                             <option value="sdr1">SDR1</option>
                             <option value="sdr2">SDR2</option>
                         </select>
                     </label>
+{% endif %}
+{% if has_ais %}
                     <label>AIS
-                        <select id="receiver-assignment-ais">
+                        <select {% if not features.ais|default(true) %}disabled{% endif %} data-decoder-selected="{{ 'true' if features.ais|default(true) else 'false' }}" id="receiver-assignment-ais">
                             <option value="sdr1">SDR1</option>
                             <option value="sdr2">SDR2</option>
                         </select>
                     </label>
+{% endif %}
+{% if has_adsb %}
                     <label>ADS-B
-                        <select id="receiver-assignment-adsb">
+                        <select {% if not features.adsb|default(true) %}disabled{% endif %} data-decoder-selected="{{ 'true' if features.adsb|default(true) else 'false' }}" id="receiver-assignment-adsb">
                             <option value="sdr1">SDR1</option>
                             <option value="sdr2">SDR2</option>
                         </select>
                     </label>
+{% endif %}
+{% if has_satellite %}
                     <label>ISS Voice
                         <select id="receiver-assignment-iss-voice">
                             <option value="sdr1">SDR1</option>
                             <option value="sdr2">SDR2</option>
                         </select>
                     </label>
+{% endif %}
                     <button type="submit" class="control-button">Apply assignments</button>
                 </fieldset>
             </form>
@@ -618,7 +673,9 @@
             <div id="assignment-authority-drift" class="assignment-authority-drift" hidden aria-live="polite"></div>
             <div id="assignment-policy-runtime" class="assignment-policy-runtime" aria-live="polite"></div>
         </section>
+{% endif %}
 
+{% if has_satellite %}
         <div class="radio-settings-grid-v0540g">
             <section class="card radio-card rf-settings-card radio-panel-v0540g is-weather">
                 <div class="section-heading-row radio-heading-v0540g">
@@ -699,20 +756,23 @@
                 <p id="iss-voice-settings-result" class="radio-settings-result-v0540g">Smart measures the 50 kHz ISS channel before recording and holds one gain for the full pass, bounded to 25.4 dB. The configured fallback is used if the probe cannot find a clear signal or fails; overload caps the selected gain at that fallback. Automatic uses the RTL-SDR's built-in gain control.</p>
             </section>
         </div>
+{% endif %}
     </div>
 </section>
 
+{% if has_view %}
 <section class="tab-page" id="tab-radio-view">
     <section class="radio-view-header card">
         <div>
             <h2>🌐 Radio View</h2>
             <p class="muted">Live overview of aviation, maritime traffic and satellite reception.</p>
         </div>
-        <a href="/map-lab" class="radio-view-open-button radio-view-map-link" target="_blank" rel="noopener noreferrer">🌐 2D/3D Map ↗</a>
+{% if has_ais or has_adsb %}        <a href="/map-lab" class="radio-view-open-button radio-view-map-link" target="_blank" rel="noopener noreferrer">🌐 2D/3D Map ↗</a>{% endif %}
         <span id="radio-view-status" class="radio-view-status">Live overview</span>
     </section>
 
-    <div class="radio-view-grid{% if not features.satellite %} without-satellite{% endif %}">
+    <div class="radio-view-grid{% if not features.satellite %} without-satellite{% endif %}" data-panel-count="{{ (has_ais|int) + (has_adsb|int) + (has_satellite|int) }}">
+{% if has_adsb %}
         <article class="card radio-view-panel is-adsb">
             <div class="radio-view-panel-heading">
                 <div>
@@ -727,7 +787,9 @@
             </div>
             <a id="radio-view-adsb-open" class="radio-view-open-button" target="_blank" rel="noopener noreferrer">Open full ADS-B Viewer ↗</a>
         </article>
+{% endif %}
 
+{% if has_ais %}
         <article class="card radio-view-panel is-ais">
             <div class="radio-view-panel-heading">
                 <div>
@@ -742,6 +804,7 @@
             </div>
             <a id="radio-view-ais-open" class="radio-view-open-button" target="_blank" rel="noopener noreferrer">Open full AIS Viewer ↗</a>
         </article>
+{% endif %}
 
 {% if features.satellite %}
         <article class="card radio-view-panel radio-view-satellite-panel is-satellite">
@@ -792,6 +855,7 @@
     </div>
 </section>
 
+{% endif %}
 <section class="tab-page" id="tab-traffic-voice">
     <div class="traffic-voice-page">
         <section class="card traffic-voice-header">
@@ -1285,6 +1349,7 @@
 </section>
 
 
+{% if has_activity %}
 <section class="tab-page" id="tab-reception-analytics">
 <div class="rx-page">
 <header class="card rx-header"><div><span class="rx-eyebrow">RECEIVER PERFORMANCE · LOCAL HISTORY</span>
@@ -1293,9 +1358,11 @@
 <option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option></select>
 <button type="button" class="control-button" id="analytics-refresh">↻ Refresh</button>
 <button type="button" class="control-button rx-reset-all" id="analytics-reset-all"
-    title="Clear Reception Analytics and Marine ATIS statistics"
+    title="Clear all stored Reception Analytics and ATIS history, including hidden features"
     aria-label="Reset all Reception Analytics statistics">↺ Reset All Stats</button></div></header>
-<div class="rx-columns">
+{% if has_adsb or has_ais %}
+<div class="rx-columns" data-panel-count="{{ (has_adsb|int) + (has_ais|int) }}">
+{% if has_adsb %}
 <section class="card rx-panel rx-panel--adsb">
 <div class="rx-panel-title"><div><h3>✈ ADS-B Reception</h3><p>readsb · aircraft seen in the last 60 seconds</p></div><span class="rx-status">AVIATION</span></div>
 <div class="rx-metrics">
@@ -1305,6 +1372,8 @@
 <div class="rx-plot"><h4>Aircraft in range</h4><p>Mean number of aircraft per time interval</p><svg id="rx-adsb-count"></svg></div>
 <div class="rx-plot"><h4>Received messages</h4><p>Messages per second</p><svg id="rx-adsb-messages"></svg></div>
 </section>
+{% endif %}
+{% if has_ais %}
 <section class="card rx-panel rx-panel--ais">
 <div class="rx-panel-title"><div><h3>🚢 AIS Reception</h3><p>AIS-Catcher targets versus recently verified vessel positions</p></div><span class="rx-status" id="rx-ais-status">VERIFYING</span></div>
 <div class="rx-metrics rx-metrics--four">
@@ -1318,7 +1387,11 @@
 <svg id="rx-ais-count"></svg>
 <p id="rx-ais-coverage" class="rx-history-coverage">Checking historical coverage and gaps between receiver versions…</p></div>
 <div class="rx-plot"><h4>Received messages</h4><p>Messages per second</p><svg id="rx-ais-messages"></svg></div>
-</section></div>
+</section>
+{% endif %}
+</div>
+{% endif %}
+{% if has_voice and has_ais %}
 <section class="card rx-panel rx-panel--atis" aria-label="Marine Traffic ATIS statistics">
 <div class="rx-panel-title"><div><h3>🎙 Marine Traffic · ATIS Statistics</h3>
 <p>Detected ATIS signals, decoded identities and automatically found vessel photographs</p></div>
@@ -1333,22 +1406,24 @@
 <span>Photo match rate: <strong id="rx-atis-photo-rate">—</strong></span></div>
 <p class="rx-note" id="rx-atis-note">ATIS reception is measured by the decoder. From v0.69.23 SDRCC looks up credited vessel photos automatically after a validated ATIS/AIS match, even while a 3D map or another tab is open. A found photo means a credited source returned an image, not that a browser displayed it. Earlier browser-only photo counts are excluded.</p>
 </section>
+{% endif %}
 <section class="card rx-panel rx-panel--activity">
 <div class="rx-panel-title"><div><h3>◷ Receiver activity timeline</h3><p>Understand when other SDRCC functions were running</p></div><span class="rx-status">ACTIVITY CONTEXT</span></div>
 <div class="rx-activity-meta">
-<span class="rx-key"><span class="rx-dot" style="--key-color:#a78bfa"></span>Satellite mission <strong id="rx-mission-minutes">—</strong> min</span>
-<span class="rx-key"><span class="rx-dot" style="--key-color:#2dd4bf"></span>Marine Traffic <strong id="rx-marine-minutes">—</strong> min</span>
-<span class="rx-key"><span class="rx-dot" style="--key-color:#fb7185"></span>Airband Voice <strong id="rx-airband-minutes">—</strong> min</span>
-<span class="rx-key"><span class="rx-dot" style="--key-color:#a3e635"></span>Radio Receiver <strong id="rx-radio-minutes">—</strong> min</span>
-<span class="rx-key"><span class="rx-dot" style="--key-color:#fbbf24"></span>ADS-B decoder</span>
-<span class="rx-key"><span class="rx-dot" style="--key-color:#38bdf8"></span>AIS receiver</span></div>
+{% if has_satellite %}<span class="rx-key" data-activity-key="mission_on"><span class="rx-dot" style="--key-color:#a78bfa"></span>Satellite mission <strong id="rx-mission-minutes">—</strong> min</span>{% endif %}
+{% if has_voice %}<span class="rx-key" data-activity-key="marine_on"><span class="rx-dot" style="--key-color:#2dd4bf"></span>Marine Traffic <strong id="rx-marine-minutes">—</strong> min</span>{% endif %}
+{% if has_voice %}<span class="rx-key" data-activity-key="airband_on"><span class="rx-dot" style="--key-color:#fb7185"></span>Airband Voice <strong id="rx-airband-minutes">—</strong> min</span>{% endif %}
+{% if has_radio %}<span class="rx-key" data-activity-key="radio_receiver_on"><span class="rx-dot" style="--key-color:#a3e635"></span>Radio Receiver <strong id="rx-radio-minutes">—</strong> min</span>{% endif %}
+{% if has_adsb %}<span class="rx-key" data-activity-key="adsb_on"><span class="rx-dot" style="--key-color:#fbbf24"></span>ADS-B decoder</span>{% endif %}
+{% if has_ais %}<span class="rx-key" data-activity-key="ais_on"><span class="rx-dot" style="--key-color:#38bdf8"></span>AIS receiver</span>{% endif %}</div>
 <svg id="rx-activity-chart"></svg>
 <p class="rx-note">Bright = active · muted = inactive · deep blue = no sample. Hover a segment to see its status. Radio Receiver lights up only while its HF backend is receiving live IQ data.</p>
-<p class="rx-note" id="rx-radio-coverage">Radio Receiver history starts with v0.69.22; earlier periods remain unmeasured.</p>
+{% if has_radio %}<p class="rx-note" id="rx-radio-coverage">Radio Receiver history starts with v0.69.22; earlier periods remain unmeasured.</p>{% endif %}
 </section>
 <p id="analytics-updated" class="rx-note">Loading history…</p>
-<p class="rx-note">History retention: 90 days. The two vessel counts use different rules. AIS-Catcher includes all ships in its list; verified AIS requires valid coordinates received within five minutes. The 24h/7d/30d plots show the complete selected time window, and breaks indicate genuinely unrecorded values. The previous all-target collection stopped when verified collection started and resumes only from v0.69.19. Historical data is never inferred or backfilled.</p>
+<p class="rx-note">History retention: 90 days. {% if has_ais %}The two vessel counts use different rules. AIS-Catcher includes all ships in its list; verified AIS requires valid coordinates received within five minutes. The 24h/7d/30d plots show the complete selected time window, and breaks indicate genuinely unrecorded values. The previous all-target collection stopped when verified collection started and resumes only from v0.69.19. {% endif %} Historical data is never inferred or backfilled.</p>
 </div></section>
+{% endif %}
 <section class="tab-page" id="tab-mission-analytics">
     <div class="mission-analytics-layout">
         <section class="card mission-analytics-header">
@@ -1691,6 +1766,341 @@
     </div>
 </section>
 
+{% endif %}
+<section class="tab-page" id="tab-intelligence">
+    <div class="ai-page">
+        <section class="ai-card ai-status-card" id="local-ai-panel" data-adsb-available="{{ 'true' if ai_adsb_available|default(true) else 'false' }}" data-ais-available="{{ 'true' if ai_ais_available|default(true) else 'false' }}" data-satellite-available="{{ 'true' if features.satellite|default(true) else 'false' }}" data-traffic-voice-available="{{ 'true' if features.traffic_voice|default(true) else 'false' }}" aria-labelledby="local-ai-title">
+            <div class="ai-status-row">
+                <div class="ai-title">
+                    <h2 id="local-ai-title">🧠 Local AI Intelligence</h2>
+                    <span class="ai-subtitle">Qwen3-4B · Local CPU · No cloud</span>
+                </div>
+                <span class="ai-badge" id="local-ai-badge">OPTIONAL</span>
+
+            </div>
+            <p id="local-ai-status" role="status" aria-live="polite">Open to check status.</p>
+            <div id="local-ai-transfer" hidden>
+                <progress id="local-ai-progress" max="100" aria-label="Local AI download progress"></progress>
+                <p id="local-ai-transfer-text" class="muted"></p>
+                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-cancel" disabled>Cancel download</button>
+            </div>
+            <p id="local-ai-install-error" role="status" aria-live="polite"></p>
+        </section>
+        <nav class="ai-subnav" aria-label="Intelligence views">
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="overview" aria-pressed="true">Overview</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="ask" aria-pressed="false">Ask AI</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="intelligence_feed" aria-pressed="false">Activity</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="station_memory" aria-pressed="false">Station Memory</button>
+            <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="settings" aria-pressed="false">Settings</button>
+        </nav>
+        <section class="ai-card ai-overview" id="local-ai-overview" aria-labelledby="local-ai-overview-title">
+            <div class="ai-heading"><h3 id="local-ai-overview-title">Intelligence overview</h3><span class="ai-subtitle" id="local-ai-overview-time">Waiting for observations</span></div>
+            <div class="ai-overview-hero" id="local-ai-overview-hero" data-state="unavailable">
+                <strong id="local-ai-overview-state">Checking station</strong>
+                <span id="local-ai-overview-summary" role="status">Reading the latest scheduled observations.</span>
+                <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="anomaly_detection">View checks &amp; alerts</button>
+            </div>
+            <p class="ai-subtitle" id="local-ai-overview-action-status" role="status" hidden></p>
+            <div id="local-ai-overview-alerts" hidden></div>
+            <div class="ai-overview-columns">
+                <section class="ai-overview-group" aria-label="Station intelligence">
+                    <h4>Station intelligence</h4>
+                    <button type="button" class="ai-overview-row" data-local-ai-control data-ai-view="station_health"><span>Station Health</span><strong data-ai-overview-status="station">Checking</strong><span aria-hidden="true">›</span></button>
+                    <button type="button" class="ai-overview-row" data-local-ai-control data-ai-view="maritime" data-ai-requires="ais"><span>Maritime Intelligence</span><strong data-ai-overview-status="maritime">Checking</strong><span aria-hidden="true">›</span></button>
+                    <button type="button" class="ai-overview-row" data-local-ai-control data-ai-view="aviation" data-ai-requires-adsb><span>Aviation Intelligence</span><strong data-ai-overview-status="aviation">Checking</strong><span aria-hidden="true">›</span></button>
+                    <button type="button" class="ai-overview-row" data-local-ai-control data-ai-view="reception_performance" data-ai-requires="rf_reception"><span>Reception Performance</span><strong data-ai-overview-status="reception">Checking</strong><span aria-hidden="true">›</span></button>
+                    <button type="button" class="ai-overview-row" data-local-ai-control data-ai-view="mission_analyst" data-ai-requires="satellite"><span>Mission Intelligence</span><strong>View analysis</strong><span aria-hidden="true">›</span></button>
+                </section>
+                <section class="ai-overview-group" aria-label="Recent activity">
+                    <div class="ai-overview-group-head"><h4>Recent activity</h4><button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="intelligence_feed">All activity</button></div>
+                    <div id="local-ai-overview-activity" class="ai-overview-activity">Waiting for retained observations.</div>
+                    <p class="ai-subtitle" id="local-ai-overview-voice">Voice alerts · off in this tab</p>
+                </section>
+            </div>
+            <details class="ai-more-analyses"><summary>More analyses</summary>
+                <div class="ai-overview-links">
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="daily_briefing">Daily Briefing</button>
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="rf_optimization" data-ai-requires="rf_reception">RF Optimization</button>
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control data-ai-view="mission_advisor" data-ai-requires="satellite">Mission Advisor</button>
+                </div>
+            </details>
+        </section>
+        <div class="ai-workspace" id="local-ai-ask-view" hidden>
+            <section class="ai-card ai-chat" aria-labelledby="local-ai-chat-title">
+                <div class="ai-heading">
+                    <h3 id="local-ai-chat-title">Ask SDRCC</h3>
+                    <span class="ai-subtitle" data-ai-no-adsb-text="Application Knowledge · Live AIS · Vessel History · Reception history">Application Knowledge · Live AIS / ADS-B · Vessel History · Reception history</span>
+                </div>
+                <label class="ai-field ai-question-field" for="local-ai-question">
+                    <span>Ask Local AI in your own language</span>
+                    <textarea id="local-ai-question" rows="2" maxlength="2000" disabled placeholder="Ask about SDRCC, its controls or reception..."></textarea>
+                </label>
+                <div class="ai-query-toolbar">
+                    <label class="ai-field" for="local-ai-period">
+                        <span>Data source</span>
+                        <select id="local-ai-period" disabled>
+                            <option value="auto" selected data-ai-no-adsb-text="Auto (live AIS / ATIS / history)">Auto (live AIS / ADS-B / ATIS / history)</option>
+                            <option value="live_ais" data-ai-requires="ais">Live AIS</option>
+                            <option value="live_adsb" data-ai-requires-adsb>Live ADS-B</option>
+                            <option value="adsb_compare" data-ai-requires-adsb>ADS-B Traffic Comparison</option>
+                            <option value="vessel" data-ai-requires="ais">Vessel Search &amp; History</option>
+                            <option value="atis_24h" data-ai-requires="atis">ATIS / AIS Correlation (24h)</option>
+                            <option value="atis_7d" data-ai-requires="atis">ATIS / AIS Correlation (7 days)</option>
+                            <option value="atis_30d" data-ai-requires="atis">ATIS / AIS Correlation (30 days)</option>
+                            <option value="24h">Last 24 hours</option>
+                            <option value="7d">Last 7 days</option>
+                            <option value="30d">Last 30 days</option>
+                            <option value="none">No reception data</option>
+                        </select>
+                    </label>
+                    <label class="ai-field" id="local-ai-chat-maritime-field" for="local-ai-chat-maritime-radius" hidden>
+                        <span>AIS radius from Home</span>
+                        <select id="local-ai-chat-maritime-radius" disabled>
+                            <option value="10">10 km</option><option value="25" selected>25 km</option>
+                            <option value="50">50 km</option><option value="100">100 km</option>
+                        </select>
+                    </label>
+                    <label class="ai-field" id="local-ai-chat-aviation-field" for="local-ai-chat-aviation-radius" hidden>
+                        <span>ADS-B radius from Home</span>
+                        <select id="local-ai-chat-aviation-radius" disabled>
+                            <option value="10">10 km</option><option value="25" selected>25 km</option>
+                            <option value="50">50 km</option><option value="100">100 km</option><option value="200">200 km</option>
+                        </select>
+                    </label>
+                    <label class="ai-field" id="local-ai-vessel-field" for="local-ai-vessel-query" hidden>
+                        <span>Vessel name or MMSI</span>
+                        <input id="local-ai-vessel-query" maxlength="70" placeholder="Name or 9-digit MMSI" disabled>
+                    </label>
+                    <label class="ai-field" id="local-ai-vessel-period-field" for="local-ai-vessel-period" hidden>
+                        <span>Native history window</span>
+                        <select id="local-ai-vessel-period" disabled>
+                            <option value="1h" selected>Last hour</option><option value="6h">Last 6 hours</option>
+                            <option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option>
+                        </select>
+                    </label>
+                    <button type="button" class="control-button ai-primary" data-local-ai-control id="local-ai-send" disabled>Ask AI</button>
+                    <span class="ai-subtitle ai-scope" title="Auto live: 25 km. Historical counts are station-wide simultaneous samples, not unique targets."> <span id="local-ai-conversation-status">Conversation: new</span> · tab only</span>
+                </div>
+                <div class="ai-answer-panel">
+                    <div class="ai-answer-heading">
+                        <h4>AI Answer</h4>
+                        <button type="button" class="control-button ai-secondary ai-new-chat" data-local-ai-control id="local-ai-new-chat" disabled>New Chat</button>
+                        <p id="local-ai-chat-progress" role="status" aria-live="polite"></p>
+                    </div>
+                    <div id="local-ai-answer" role="status" aria-live="polite" tabindex="0"></div>
+                </div>
+                <details id="local-ai-conversation" hidden>
+                    <summary>Recent conversation · unverified previous answers</summary>
+                    <p class="ai-subtitle">Auto mode retains the active live AIS / ADS-B filters separately from the last three displayed turns. New Chat or a different source clears the selection. No counts are remembered.</p>
+                    <div id="local-ai-conversation-text"></div>
+                </details>
+                <details id="local-ai-evidence" hidden>
+                    <summary>Reception Analytics · verified source data</summary>
+                    <div id="local-ai-evidence-text" aria-live="polite"></div>
+                </details>
+            </section>
+
+        </div>
+        <div class="ai-settings-page" id="local-ai-settings-view" hidden>
+            <div class="ai-settings-column">
+                <section class="ai-card ai-management-card"><div class="ai-heading"><h3>Local AI management</h3></div>
+                    <div class="ai-actions">
+                        <button type="button" class="control-button" data-local-ai-control id="local-ai-install" hidden disabled>Install AI (~2.5 GB)</button>
+                        <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-toggle" disabled>Enable Local AI</button>
+                        <button type="button" class="control-button ai-danger" data-local-ai-control id="local-ai-remove" disabled>Remove Local AI</button>
+                    </div>
+                    <p class="ai-note">The local model is optional. Reception always has priority.</p>
+                </section>
+                <section class="ai-card ai-monitor-card"><div class="ai-heading"><h3>Monitoring &amp; recovery</h3></div>
+                <div class="ai-anomaly-settings" id="local-ai-anomaly-settings">
+                    <label><input type="checkbox" id="local-ai-anomaly-enabled"> Monitor every minute</label>
+                    <label><input type="checkbox" id="local-ai-anomaly-mqtt" title="MQTT technical / maritime alerts"> MQTT alerts</label>
+                    <label><input type="checkbox" id="local-ai-anomaly-auto" title="Automatic AI incident analysis"> Auto AI analysis</label>
+                    <label data-ai-requires-adsb><input type="checkbox" id="local-ai-anomaly-recovery" title="Automatic ADS-B sample-flow restart"> Auto ADS-B restart</label>
+                    <label data-ai-requires="ais"><input type="checkbox" id="local-ai-anomaly-ais-recovery" title="Automatic AIS restart only when native raw-input flow is confirmed stalled"> Auto AIS restart</label>
+                    <div class="ai-monitor-save-row"><button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-anomaly-save">Save</button>
+                    <span class="ai-subtitle" title="MQTT uses the existing Emergency Monitor broker on a separate topic. Auto AI: new alerts only, max one per 15 min. Receiver ownership and update guards apply to automatic restarts.">Auto restart: confirmed raw input stall only, once per incident, 15 min cooldown per decoder.</span></div>
+                </div>
+    
+                    <p class="ai-subtitle" id="local-ai-monitor-settings-status" role="status">Reading saved monitoring preferences.</p>
+                </section>
+                <section class="ai-card ai-voice-card"><div class="ai-heading"><h3>Voice alerts</h3></div>
+                <div class="ai-anomaly-settings" id="local-ai-voice-settings">
+                    <label class="ai-field"><span>Speech engine</span><select id="local-ai-voice-engine"><option value="basic">Basic TTS</option><option value="piper">Piper Neural TTS</option></select></label>
+                    <label class="ai-field"><span>Language</span><select id="local-ai-voice-language"><option value="en">English</option><option value="nl">Nederlands</option></select></label>
+                    <label class="ai-field" id="local-ai-voice-choice-field" hidden><span>Voice</span><select id="local-ai-voice-choice"></select></label>
+                    <label class="ai-voice-volume"><span>Volume</span><input type="range" id="local-ai-voice-volume" min="0" max="100" step="5" value="80"><span id="local-ai-voice-volume-value">80%</span></label>
+                    <div class="ai-voice-actions">
+                    <label><input type="checkbox" id="local-ai-voice-technical" checked> Technical alerts</label>
+                    <label><input type="checkbox" id="local-ai-voice-recovery" checked> Automatic recovery</label>
+                    <label data-ai-requires="ais"><input type="checkbox" id="local-ai-voice-maritime" checked> Maritime anomalies</label>
+                    <label data-ai-requires-adsb><input type="checkbox" id="local-ai-voice-aviation" checked> Aviation anomalies</label>
+                    <label><input type="checkbox" id="local-ai-voice-reception"> Reception / traffic changes</label>
+                    <label><input type="checkbox" id="local-ai-voice-cleared"> Return to normal</label>
+                    <label><input type="checkbox" id="local-ai-voice-remember" checked> Restore voice alerts after reload</label>
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-prepare" hidden>Prepare voice</button>
+                    <span class="ai-subtitle" id="local-ai-voice-prepare-status" role="status"></span>
+                    <a class="ai-subtitle" id="local-ai-voice-credit" href="https://github.com/OHF-Voice/piper1-gpl" target="_blank" rel="noopener noreferrer" hidden>Piper · voice model credit</a>
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-toggle">Enable voice alerts</button>
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-voice-test">Test voice</button>
+                    </div>
+                    <span class="ai-subtitle" id="local-ai-voice-status" role="status">Off · local speech for selected new alerts. Browser playback may require a click after reload.</span>
+                </div>
+    
+                </section>
+            </div>
+            <section class="ai-card ai-settings" aria-labelledby="local-ai-settings-title">
+                <div class="ai-heading">
+                    <h3 id="local-ai-settings-title">AI Settings</h3>
+                </div>
+                <div class="ai-metrics">
+                    <div class="ai-metric"><span>Model</span><strong>Qwen3-4B Q4_K_M</strong></div>
+                    <div class="ai-metric"><span>Engine</span><strong>llama.cpp · CPU</strong></div>
+                    <div class="ai-metric"><span>Context</span><strong>4096 tokens</strong></div>
+                    <div class="ai-metric"><span>Inference</span><strong>On demand</strong></div>
+                </div>
+                <div class="ai-settings-fields">
+                    <label class="ai-field" for="local-ai-threads"><span>CPU threads</span>
+                        <select id="local-ai-threads" disabled>
+                            <option value="1">1</option><option value="2" selected>2</option>
+                            <option value="3">3</option><option value="4">4</option>
+                        </select>
+                    </label>
+                    <label class="ai-field" for="local-ai-tokens"><span>Answer length</span>
+                        <select id="local-ai-tokens" disabled>
+                            <option value="128">128 tokens</option><option value="256">256 tokens</option>
+                            <option value="384" selected>384 tokens</option><option value="512">512 tokens</option>
+                        </select>
+                    </label>
+                    <label class="ai-field ai-wide" for="local-ai-memory"><span>Address space limit (not physical RAM)</span>
+                        <select id="local-ai-memory" disabled>
+                            <option value="5">5 GiB</option><option value="6">6 GiB</option>
+                            <option value="7" selected>7 GiB (recommended)</option><option value="8">8 GiB</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="ai-settings-footer">
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-save" disabled>Save settings</button>
+                    <p id="local-ai-settings-result" role="status" aria-live="polite"></p>
+                </div>
+                <p class="ai-note">Optional AI · Thinking off · Reception always has priority. No live data or receiver controls.</p>
+            </section>
+        </div>
+        <section class="ai-card ai-observer" id="local-ai-inspect-view" hidden aria-labelledby="local-ai-inspect-title">
+            <div class="ai-heading">
+                <h3 id="local-ai-inspect-title">Station Health</h3>
+                <div class="ai-observer-actions">
+                    <label class="ai-field" id="local-ai-detail-field"><span>Analysis</span><select id="local-ai-detail-select">
+                        <option value="intelligence_feed">Activity</option><option value="anomaly_detection">Anomaly Detection</option>
+                        <option value="station_health">Station Health</option><option value="maritime" data-ai-requires="ais">Maritime Intelligence</option>
+                        <option value="aviation" data-ai-requires-adsb>Aviation Intelligence</option>
+                        <option value="reception_performance" data-ai-requires="rf_reception">Reception Performance</option>
+                        <option value="rf_optimization" data-ai-requires="rf_reception">RF Optimization</option>
+                        <option value="mission_analyst" data-ai-requires="satellite">Mission Analyst</option><option value="mission_advisor" data-ai-requires="satellite">Mission Advisor</option>
+                        <option value="daily_briefing">Daily Briefing</option><option value="station_memory">Station Memory</option>
+                    </select></label>
+                    <label class="ai-field" id="local-ai-feed-category-field" hidden><span>Category</span>
+                        <select id="local-ai-feed-category"><option value="all" selected>All incidents</option><option value="open">Open alerts</option><option value="maritime" data-ai-requires="ais">Maritime</option><option value="aviation" data-ai-requires-adsb>Aviation</option><option value="station">Station Health</option><option value="recovery">Receiver Recovery</option></select>
+                    </label>
+                    <label class="ai-field" id="local-ai-radius-field" hidden><span>Radius from Home Position</span>
+                        <select id="local-ai-radius"><option value="10">10 km</option><option value="25" selected>25 km</option><option value="50">50 km</option><option value="100">100 km</option><option value="200" id="local-ai-radius-200" hidden disabled>200 km</option></select>
+                    </label>
+                    <label class="ai-field" id="local-ai-mission-period-field" hidden><span>Mission history</span>
+                        <select id="local-ai-mission-period"><option value="all" selected>All retained missions</option><option value="30d">Last 30 days</option><option value="7d">Last 7 days</option></select>
+                    </label>
+                    <label class="ai-field" id="local-ai-briefing-date-field" hidden><span>Briefing period (UTC)</span>
+                        <select id="local-ai-briefing-date"><option value="rolling">Last 24 hours</option><option value="rolling_week">Last 7 days · Weekly Report</option></select>
+                    </label>
+                    <label class="ai-field" id="local-ai-advisor-hours-field" hidden><span>Planning horizon</span>
+                        <select id="local-ai-advisor-hours"><option value="24">Next 24 hours</option><option value="48">Next 48 hours</option></select>
+                    </label>
+                    <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-inspect-refresh">Refresh</button>
+                    <button type="button" class="control-button ai-primary" data-local-ai-control id="local-ai-inspect-analyze">Analyze with AI</button>
+                </div>
+            </div>
+            <p class="ai-subtitle" id="local-ai-inspect-status" role="status" aria-live="polite">Read-only observations.</p>
+            <div class="ai-observer-grid" id="local-ai-inspect-metrics"></div>
+            <div class="ai-observer-workspace">
+                <div class="ai-answer-panel">
+                    <div class="ai-answer-heading"><h4 id="local-ai-inspect-data-title">Observed data</h4></div>
+                    <div id="local-ai-memory-tools" hidden>
+                        <div class="ai-memory-toolbar">
+                            <label class="ai-field"><span>Search memory</span><input id="local-ai-memory-query" maxlength="100" placeholder="USB, antenna, gain..."></label>
+                            <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-memory-search">Search</button>
+                            <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-memory-import">Import recent logs</button>
+                        </div>
+                        <details id="local-ai-memory-management">
+                            <summary>Manage memory</summary>
+                            <div class="ai-memory-toolbar">
+                                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-memory-export">Export memory</button>
+                                <label class="ai-field"><span>Delete unprotected entries older than</span><select id="local-ai-memory-age"><option value="30">30 days</option><option value="60">60 days</option><option value="90">90 days</option></select></label>
+                                <button type="button" class="control-button ai-danger" data-local-ai-control id="local-ai-memory-cleanup">Delete old entries</button>
+                            </div>
+                            <div class="ai-memory-toolbar">
+                                <label class="ai-field"><span>Automatic retention</span><select id="local-ai-memory-retention"><option value="0">Off</option><option value="30">30 days</option><option value="60">60 days</option><option value="90">90 days</option></select></label>
+                                <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-memory-retention-save">Save retention</button>
+                                <button type="button" class="control-button ai-danger" data-local-ai-control id="local-ai-memory-clear">Clear all memory</button>
+                            </div>
+                            <p class="ai-subtitle" id="local-ai-memory-management-status">Protected entries survive age-based cleanup. Clear all removes even protected notes, after explicit confirmation. Export first if needed.</p>
+                        </details>
+                        <details id="local-ai-memory-form">
+                            <summary>Add technical note</summary>
+                            <div class="ai-memory-fields">
+                                <label class="ai-field"><span>Category</span><select id="local-ai-memory-kind"><option value="incident">Incident</option><option value="hardware">Hardware</option><option value="configuration">Configuration</option><option value="note">Note</option></select></label>
+                                <label class="ai-field"><span>Title</span><input id="local-ai-memory-title" maxlength="100"></label>
+                                <label class="ai-field ai-memory-wide"><span>Details</span><textarea id="local-ai-memory-details" maxlength="500" rows="2"></textarea></label>
+                                <label class="ai-field ai-memory-wide"><span>Outcome / recovery</span><textarea id="local-ai-memory-outcome" maxlength="300" rows="2"></textarea></label>
+                            </div>
+                            <label><input type="checkbox" id="local-ai-memory-protect" checked> Keep important note (protected)</label>
+                            <button type="button" class="control-button ai-primary" data-local-ai-control id="local-ai-memory-add">Save note</button>
+                        </details>
+                        <div class="ai-memory-toolbar">
+                            <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-memory-prev" disabled>Previous</button>
+                            <span id="local-ai-memory-page">Page 1</span>
+                            <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-memory-next" disabled>Next</button>
+                            <span class="ai-subtitle" id="local-ai-memory-result" role="status"></span>
+                        </div>
+                    </div>
+                    <div id="local-ai-rf-tools" hidden>
+                        <div class="ai-memory-toolbar">
+                            <label class="ai-field"><span>RF experiment</span><select id="local-ai-rf-select"><option value="0">Latest experiment</option></select></label>
+                            <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-rf-finalize" disabled>Save result</button>
+                            <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-rf-delete" disabled>Delete</button>
+                        </div>
+                        <details id="local-ai-rf-form">
+                            <summary>Record RF change</summary>
+                            <div class="ai-memory-fields">
+                                <label class="ai-field"><span>Reception</span><select id="local-ai-rf-service"><option value="ais" data-ai-requires="ais">AIS</option><option value="adsb" data-ai-requires-adsb>ADS-B</option></select></label>
+                                <label class="ai-field"><span>Change type</span><select id="local-ai-rf-category"><option value="antenna">Antenna</option><option value="lna">LNA</option><option value="splitter">Splitter</option><option value="gain">Gain</option><option value="filter">Filter</option><option value="cable">Cable</option><option value="other">Other</option></select></label>
+                                <label class="ai-field"><span>Measurement window (each side)</span><select id="local-ai-rf-period"><option value="24h">24 hours</option><option value="7d">7 days</option></select></label>
+                                <label class="ai-field"><span>Title</span><input id="local-ai-rf-title" maxlength="80" placeholder="New 1090 MHz LNA"></label>
+                                <label class="ai-field ai-memory-wide"><span>Before / after configuration</span><textarea id="local-ai-rf-details" maxlength="350" rows="2" placeholder="Previous and new hardware or gain settings"></textarea></label>
+                            </div>
+                            <p class="ai-note">Record immediately after the physical change. Baseline ends 15 min before now; after window starts 15 min later. Record each affected service separately.</p>
+                            <button type="button" class="control-button ai-primary" data-local-ai-control id="local-ai-rf-record">Record change now</button>
+                        </details>
+                        <p class="ai-subtitle" id="local-ai-rf-result" role="status"></p>
+                    </div>
+                    <div class="ai-observer-data" id="local-ai-inspect-data" tabindex="0"></div>
+                </div>
+                <details class="ai-answer-panel ai-assessment-panel" id="local-ai-assessment-panel">
+                    <summary>AI Assessment · optional</summary>
+                    <label class="ai-field" for="local-ai-inspect-question"><span>Optional question (your own language)</span>
+                        <textarea rows="2" maxlength="1000" id="local-ai-inspect-question" placeholder="Ask about these observations..."></textarea>
+                    </label>
+                    <div class="ai-observer-data" id="local-ai-inspect-answer" role="status" aria-live="polite" tabindex="0"></div>
+                </details>
+            </div>
+            <p class="ai-note">AI assessments are advisory. Automatic receiver recovery uses separate confirmed technical rules and the existing receiver manager.</p>
+        </section>
+    </div>
+</section>
+<script defer src="{{ url_for('static', filename='js/local_ai.js') }}?v={{ asset_version }}"></script>
+{% if mobile_intelligence %}
+<script>document.getElementById("tab-intelligence").classList.add("active");</script>
+</main>
+{% else %}
+
 <section class="tab-page" id="tab-logs">
     <section class="card log-workspace">
         <header class="log-heading">
@@ -1730,24 +2140,25 @@
 </footer>
 
 <script src="/static/js/startup_splash.js?v=0.65.26"></script>
-<script src="/static/dashboard.js?v=0.65.9"></script>
+<script src="/static/dashboard.js?v={{ asset_version }}"></script>
 <script src="/static/js/receiver_inventory.js?v={{ asset_version }}"></script>
 <script src="/static/js/home_position.js?v=0.56.0m"></script>
 <script src="/static/js/emergency_monitor.js?v=0.67.18"></script>
 <script src="/static/js/update_manager.js?v={{ asset_version }}"></script>
-<script src="/static/js/external_updates.js?v={{ asset_version }}"></script>
+<script src="/static/js/bridge_display.js?v={{ asset_version }}"></script>
 <script src="/static/js/mission_recordings.js?v=0.63.5"></script>
-<script src="/static/js/radio.js?v=0.63.11"></script>
+<script src="/static/js/radio.js?v={{ asset_version }}"></script>
 <script src="/static/js/runtime_diagnostics.js?v=0.54.0g"></script>
 <script src="/static/js/mission_state.js"></script>
 <script src="/static/js/mission_sounds.js?v=0.65.23"></script>
 <script src="/static/js/iss_voice_sounds.js?v=0.48.0e"></script>
 <script src="/static/js/mission_briefing.js?v=0.35.0a"></script>
-<script src="/static/js/radio_view.js?v=0.67.8"></script>
+<script src="/static/js/radio_view.js?v={{ asset_version }}"></script>
 <script src="/static/js/mission_planner.js?v=0.65.1"></script>
 <script src="/static/js/vessel_camera.js?v=0.69.1"></script>
 <script src="/static/js/traffic_voice.js?v={{ asset_version }}"></script>
 <script defer src="/static/js/reception_analytics.js?v={{ asset_version }}"></script>
 <script src="/static/js/hf_monitor.js?v=0.56.0-radio-r2"></script>
+{% endif %}
 </body>
 </html>

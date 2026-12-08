@@ -101,10 +101,11 @@ class HardwareTickTests(unittest.TestCase):
     def tick_missing(self):
         with (
             patch.object(receiver_manager, "STATE_FILE", self.state),
-            patch("core.receiver_hardware.scan", return_value={"ok": True, "ambiguous": False}),
+            patch("core.receiver_hardware.scan", return_value={"ok": True, "ambiguous": False, "receivers": [], "error": ""}),
             patch.object(receiver_manager, "get_devices", return_value=[
                 {"registry_id": "receiver02", "presence": "MISSING"}
             ]),
+            patch.object(receiver_manager, "get_device", return_value={"registry_id": "receiver02", "present": False}),
             patch("core.device_manager.get_conflicting_services", return_value=["readsb.service"]),
             patch.object(receiver_manager, "bind_hardware", return_value={"ok": True}),
         ):
@@ -145,6 +146,173 @@ class HardwareTickTests(unittest.TestCase):
         self.assertTrue(receiver_manager.has_pending_hardware_recovery({
             "receiver02": {"services": [], "status": "ACTION_REQUIRED"}
         }))
+
+
+class AISPluginViewerTests(unittest.TestCase):
+    def setUp(self):
+        import runpy
+        self.helper = runpy.run_path(str(ROOT/"scripts/install/install_ais_mobile_plugin.py"))
+        self.plan = self.helper["viewer_config_plan"]
+
+    def test_additive_migration_and_idempotence(self):
+        config={"control":{"viewer":{"plugin_dir":"/custom/plugins","about":"/custom/about","share_loc":False,
+                                     "plugin":"/custom/example.pjs","context":"existing"}},
+                "receiver":[{"serial":"abc"}],"output":[{"host":"private"}],
+                "tracking":{"track_time":3600},"services":[{"port":8200,"keys":[{"name":"existing"}]}]}
+        updated,changed=self.plan(config)
+        self.assertTrue(changed)
+        self.assertEqual({k:v for k,v in updated.items() if k!="services"},{k:v for k,v in config.items() if k!="services"})
+        self.assertEqual(updated["services"][:-1],config["services"])
+        entry=updated["services"][-1]
+        self.assertEqual(entry["port"],8120)
+        self.assertIn("/custom/plugins",entry["plugin_dir"])
+        self.assertIn("/etc/AIS-catcher/plugins",entry["plugin_dir"])
+        self.assertEqual(entry["plugin"],"/custom/example.pjs")
+        self.assertFalse(entry["share_loc"])
+        self.assertTrue(entry["ui"] and entry["replay"])
+        self.assertFalse(entry["system"] or entry["api"] or entry["mcp"])
+        self.assertNotIn("keys",entry)
+        self.assertEqual(self.plan(updated),(updated,False))
+        self.assertEqual(len(config["services"]),1)
+
+    def test_collision_and_main_schema(self):
+        for config in ({"control":{},"services":[{"port":"8120"}]},
+                       {"control":{},"server":{"port":8120}},
+                       {"control":{"viewer":{"tls":{"cert":"test"}}}}):
+            with self.assertRaises(ValueError):
+                self.plan(config)
+        config={"control":{},"services":[{"main":True,"plugin_dir":"/etc/AIS-catcher/plugins","replay":True}]}
+        result,changed=self.plan(config)
+        self.assertTrue(changed)
+        self.assertEqual(result["services"][0],config["services"][0])
+        self.assertEqual(result["services"][1]["plugin_dir"],"/etc/AIS-catcher/plugins")
+
+    def test_dynamic_port_selection_and_reuse(self):
+        select=self.helper["select_viewer_port"]
+        namespace=select.__globals__
+        config={"control":{},"services":[{"port":8121,"active":False}],
+                "server":{"port":"8122"}}
+        with patch.dict(namespace, {"port_free":lambda port: port!=8120}):
+            port=select(config)
+            self.assertEqual(port,8123)
+            updated,changed=self.plan(config,port=port)
+            self.assertTrue(changed)
+            self.assertEqual(updated["services"][:-1],config["services"])
+            self.assertEqual(updated["server"],config["server"])
+            self.assertEqual(updated["services"][-1]["port"],8123)
+        with patch.dict(namespace, {"port_free":lambda port:True}):
+            self.assertEqual(select(updated),8123)
+            self.assertEqual(self.plan(updated,port=8123),(updated,False))
+            with self.assertRaises(ValueError):
+                self.plan(updated,port=8120)
+        with patch.dict(namespace, {"port_free":lambda port:port!=8123}):
+            with self.assertRaisesRegex(ValueError,"Existing SDRCC viewer port 8123"):
+                select(updated)
+        with patch.dict(namespace, {"port_free":lambda port:False}):
+            with self.assertRaisesRegex(ValueError,"No free"):
+                select(config)
+
+    def test_selected_port_persistence_and_verification(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+        from core import update_manager
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"aiscatcher.json"; status=Path(temp)/"status.json"
+            path.write_text('{"control":{}}')
+            namespace=self.helper["configure_viewer"].__globals__
+            with patch.dict(namespace, {"port_free":lambda port:port!=8120}):
+                result,change=self.helper["configure_viewer"](config=path,status_file=status,check_runtime=False)
+            self.assertEqual(result["port"],8121)
+            self.assertIsNotNone(change)
+            self.assertEqual(json.loads(path.read_text())["services"][0]["port"],8121)
+            calls=[]
+            def fetch(url,timeout):
+                calls.append(url)
+                return BytesIO(b"SDRCC-ATIS-MOBILE-BRIDGE sdrccReplayMmsi" if url.endswith("plugins.js") else b'{"oldest":123}')
+            with patch("urllib.request.build_opener",return_value=SimpleNamespace(open=fetch)):
+                verified=self.helper["verify_viewer"](status_file=status)
+            self.assertEqual(verified["state"],"verified")
+            self.assertEqual(verified["port"],8121)
+            self.assertTrue(all(url.startswith("http://127.0.0.1:8121/") for url in calls))
+            with patch.object(update_manager,"AIS_VIEWER_STATUS_FILE",status):
+                self.assertEqual(update_manager.ais_viewer_status()["port"],8121)
+                status.write_text('{"state":"verified","port":9999}')
+                self.assertEqual(update_manager.ais_viewer_status()["state"],"blocked")
+                self.assertEqual(update_manager.ais_viewer_status()["port"],8119)
+
+    def test_file_backup_and_rollback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"aiscatcher.json"; status=Path(temp)/"status.json"
+            original=b'{"control":{},"receiver":[{"serial":"secret"}]}'
+            path.write_bytes(original);path.chmod(0o640)
+            namespace=self.helper["configure_viewer"].__globals__
+            with patch.dict(namespace, {"port_free":lambda port:True}):
+                result,change=self.helper["configure_viewer"](config=path,status_file=status,check_runtime=False)
+                self.assertEqual(result["port"],8120)
+                self.assertIsNotNone(change)
+                backups=list((Path(temp)/"ais-viewer-backups").glob("*.json"))
+                self.assertEqual(len(backups),1)
+                self.assertEqual(backups[0].read_bytes(),original)
+                self.assertEqual(backups[0].stat().st_mode & 0o777,0o600)
+                self.assertEqual(path.stat().st_mode & 0o777,0o640)
+                self.helper["rollback_viewer"](change,config=path,status_file=status)
+                self.assertEqual(path.read_bytes(),original)
+                self.assertEqual(json.loads(status.read_text())["port"],8119)
+            with patch.dict(namespace, {"port_free":lambda port:False}):
+                result,change=self.helper["configure_viewer"](config=path,status_file=status,check_runtime=False)
+                self.assertEqual(result["state"],"blocked")
+                self.assertIsNone(change)
+                self.assertEqual(path.read_bytes(),original)
+
+
+class RWSRelayOriginTests(unittest.TestCase):
+    def setUp(self):
+        import runpy
+        self.helper = runpy.run_path(str(ROOT/"scripts/install/repair_rws_relay.py"))
+
+    def test_only_selected_port_and_legacy_allowed(self):
+        from io import BytesIO
+        from types import SimpleNamespace
+        import os
+        class StatusFile(BytesIO):
+            def fileno(self):
+                return 5
+        ns={"os":os,"json":json,"PORT":8120}
+        exec(self.helper["ORIGIN_FUNCTION"],ns)
+        for payload,owner,mode,expected in (
+            ({"state":"verified","port":8121},0,0o100644,{8119,8121}),
+            ({"state":"configured","port":8129},0,0o100644,{8119,8129}),
+            ({"state":"blocked","port":8121},0,0o100644,{8119}),
+            ({"state":"verified","port":8120},0,0o100644,{8119}),
+            ({"state":"verified","port":9999},0,0o100644,{8119}),
+            ({"state":"verified","port":8121},1000,0o100644,{8119}),
+            ({"state":"verified","port":8121},0,0o100666,{8119}),
+        ):
+            with patch("builtins.open",return_value=StatusFile(json.dumps(payload).encode())), \
+                 patch("os.fstat",return_value=SimpleNamespace(st_uid=owner,st_mode=mode)):
+                self.assertEqual(ns["allowed_viewer_ports"](),expected)
+        with patch("builtins.open",side_effect=FileNotFoundError):
+            self.assertEqual(ns["allowed_viewer_ports"](),{8119})
+
+    def test_unknown_relay_not_patched(self):
+        with self.assertRaisesRegex(ValueError,"Unrecognized"):
+            self.helper["patch_source"](b"foreign relay")
+
+    def test_local_preflight_selected_port(self):
+        from types import SimpleNamespace
+        from io import BytesIO
+        calls=[]
+        class Response(BytesIO):
+            status=204
+            headers={"Access-Control-Allow-Origin":"http://127.0.0.1:8121"}
+        def fetch(request,timeout):
+            calls.append(request)
+            return Response()
+        with patch("urllib.request.build_opener",return_value=SimpleNamespace(open=fetch)):
+            self.assertTrue(self.helper["verify"](8121))
+        self.assertEqual(calls[0].get_method(),"OPTIONS")
+        self.assertEqual(calls[0].get_header("Origin"),"http://127.0.0.1:8121")
+        self.assertTrue(calls[0].full_url.startswith("http://127.0.0.1:8120/"))
 
 
 if __name__ == "__main__":

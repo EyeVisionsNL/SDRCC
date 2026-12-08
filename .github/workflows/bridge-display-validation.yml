@@ -1,0 +1,56 @@
+name: Bridge Display access and map regression
+
+on:
+  push:
+    branches: [develop, 'feature/bridge-display-08077', 'feature/bridge-maintenance-08078', 'feature/bridge-overlays-08079']
+    paths:
+      - 'core/bridge_display.py'
+      - 'dashboard/app.py'
+      - 'dashboard/templates/bridge_display.html'
+      - 'dashboard/templates/index.html'
+      - 'dashboard/static/js/bridge_display.js'
+      - 'dashboard/static/css/bridge_display.css'
+      - 'tests/test_advanced_maintenance_layout.py'
+      - 'tests/validate_bridge_maintenance.cjs'
+      - 'dashboard/templates/traffic_map_lab.html'
+      - 'dashboard/static/js/traffic_map_lab.js'
+      - 'scripts/test_bridge_display.py'
+      - 'scripts/validate_map_lab_boot.cjs'
+      - 'scripts/install/update_manifest.json'
+      - '.github/workflows/bridge-display-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bridge-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Flask test dependencies
+        run: python -m pip install --disable-pip-version-check Flask
+      - name: Validate anonymous access, login, publishing and persisted state
+        run: |
+          python -m compileall -q core/bridge_display.py dashboard/app.py scripts/test_bridge_display.py
+          python -m unittest -v scripts.test_bridge_display
+          python -m unittest discover -s tests -p test_advanced_maintenance_layout.py
+          node --check dashboard/static/js/bridge_display.js
+          node tests/validate_bridge_maintenance.cjs
+      - name: Validate both map startup modes and existing vessel models
+        run: |
+          node --check dashboard/static/js/traffic_map_lab.js
+          node scripts/validate_map_lab_boot.cjs
+          node scripts/validate_map_lab_symbols.cjs
+          node scripts/validate_map_lab_symbols.cjs --bridge-view
+      - name: Validate managed updater hashes and scope
+        run: |
+          python scripts/install/check_update.py . .
+          python scripts/validate_update_manifest_scope.py

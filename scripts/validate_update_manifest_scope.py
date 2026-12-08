@@ -19,8 +19,8 @@ MANIFEST = ROOT / "scripts/install/update_manifest.json"
 
 def main() -> None:
     actual = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    forbidden = [p for p in actual if p == ".github" or p.startswith(".github/")]
-    assert not forbidden, f"CI-only paths accidentally added to update manifest: {forbidden}"
+    forbidden = [p for p in actual if Path(p).parts[0] in {".github", "docs"}]
+    assert not forbidden, f"Internal paths accidentally added to update manifest: {forbidden}"
 
     with tempfile.TemporaryDirectory() as temp:
         base = Path(temp)
@@ -62,6 +62,11 @@ def main() -> None:
         rejected = check()
         assert rejected.returncode != 0
         assert "CI-only path must not be deployed" in (rejected.stderr + rejected.stdout)
+        del manifest[".github/workflows/installer-step1.yml"]
+        manifest["docs/internal.md"] = [digest]
+        rejected = check()
+        assert rejected.returncode != 0
+        assert "internal documentation must not be deployed" in (rejected.stderr + rejected.stdout)
 
     print("PASS: old GitHub workflow ignored; runtime file protection preserved")
 

@@ -82,9 +82,14 @@ from core import hf_monitor as hf_monitor_core
 from core import hf_monitor_backend
 from core import hf_monitor_controller
 from core import update_manager
-from core import external_updates
 
 app = Flask(__name__)
+from core import bridge_display
+bridge_display.register(app, PROJECT_ROOT, update_manager.installed_version)
+
+# Optional AI: imports only; no model, download, database or worker at startup.
+from core.local_ai import bp as local_ai_blueprint
+app.register_blueprint(local_ai_blueprint)
 
 LOG_FILE = PROJECT_ROOT / "logs" / "sdrcc.log"
 SDRCC_SCRIPT = PROJECT_ROOT / "scripts" / "sdrcc.py"
@@ -2650,13 +2655,16 @@ def start_mission_autopilot():
 
 @app.route("/")
 def index():
-    return render_template("index.html", features=get_features(), asset_version=update_manager.installed_version())
+    from core.features import intelligence_features
+    caps=intelligence_features()
+    return render_template("index.html", features=get_features(), ai_adsb_available=caps["adsb"], ai_ais_available=caps["ais"], asset_version=update_manager.installed_version(), ais_viewer_port=update_manager.ais_viewer_status()["port"])
 
 
 @app.route("/map-lab")
 def traffic_map_lab():
     """Standalone, read-only ADS-B/AIS 2D/3D preview."""
-    return render_template("traffic_map_lab.html", asset_version=update_manager.installed_version())
+    return render_template("traffic_map_lab.html", asset_version=update_manager.installed_version(),
+                           bridge_view=False, bridge_enabled=app.config["BRIDGE_DISPLAY_ENABLED"])
 
 
 @app.route("/api/map-lab/traffic")
@@ -5044,12 +5052,6 @@ def _prepare_receiver_work_for_update():
         }
 
 
-@app.route("/api/external-updates", methods=["GET"])
-def api_external_updates():
-    """Read only locally installed versions; never download or install packages."""
-    return jsonify(external_updates.snapshot())
-
-
 @app.route("/api/update/install", methods=["POST"])
 @receiver_manager.service_control_serialized
 def api_update_install():
@@ -5062,7 +5064,7 @@ def api_update_install():
             "ok": False,
             "message": "Update check failed: " + str(status["check_error"]),
         }), 503
-    if not (status.get("update_available") or status.get("can_complete_audio_setup")):
+    if not (status.get("update_available") or status.get("can_complete_audio_setup") or status.get("can_repair_ais_map") or status.get("can_repair_rws_data")):
         message = (
             f"Installed {status.get('installed_version')} is already current."
             if status.get("same_version")
@@ -5284,9 +5286,72 @@ def stop_receiver_for_hardware_loss(receiver_id, reservation):
         raise RuntimeError('Receiver owner requires attention: ' + str(reservation.get('mission_key')))
 
 
+def reset_receiver_usb_for_recovery(device):
+    from core import receiver_usb_reset
+    if UPDATE_SERVICE_STATE_FILE.exists():
+        raise RuntimeError("USB reset blocked while SDRCC update is pending")
+    write_log(f"RECEIVER USB RESET: {device['number']} serial={device['serial']}")
+    try:
+        detail = receiver_usb_reset.reset_receiver(device)
+    except Exception as error:
+        write_log(f"RECEIVER USB RESET FAILED: {device['number']} {error}")
+        raise RuntimeError(f"USB reset failed: {error}") from error
+    write_log(f"RECEIVER USB RESET: {device['number']} {detail}")
+    return detail
+
+
+def recover_confirmed_adsb_sample_flow():
+    from core import local_ai, local_ai_anomaly, local_ai_aviation
+    def allowed():
+        return local_ai.enabled() and local_ai.installed() and not UPDATE_SERVICE_STATE_FILE.exists()
+    if not allowed():
+        return
+    monitor=local_ai_anomaly.instance(PROJECT_ROOT)
+    candidate=monitor.recovery_candidate()
+    if not candidate:
+        return
+    def read_window():
+        now=time.time()
+        payload=local_ai_aviation.fresh_json(receiver_monitor.READSB_STATS_FILES,now,15)
+        return local_ai_aviation.decoder_window(payload,now)
+    receiver_manager.recover_confirmed_adsb_stall(
+        candidate,service_state=service_state,service_action=run_systemctl,
+        observe=get_service_lifecycle_snapshot,verify=lambda plugin:_wait_for_plugin_lifecycle(plugin,"RUNNING"),
+        read_window=read_window,claim=monitor.claim_recovery,log=write_log,allowed=allowed)
+
+
+def recover_confirmed_ais_input_flow():
+    from core import local_ai, local_ai_anomaly
+    def allowed():
+        return local_ai.enabled() and local_ai.installed() and not UPDATE_SERVICE_STATE_FILE.exists()
+    if not allowed():
+        return
+    monitor=local_ai_anomaly.instance(PROJECT_ROOT)
+    candidate=monitor.recovery_candidate(plugin="ais")
+    if not candidate:
+        return
+    def read_window():
+        return receiver_monitor.ais_input_snapshot(service_state("ais-catcher.service"),min_age=0)
+    receiver_manager.recover_confirmed_ais_stall(
+        candidate,service_state=service_state,service_action=run_systemctl,
+        observe=get_service_lifecycle_snapshot,verify=lambda plugin:_wait_for_plugin_lifecycle(plugin,"RUNNING"),
+        read_window=read_window,claim=lambda ident:monitor.claim_recovery(ident,plugin="ais"),log=write_log,allowed=allowed)
+
+
 def receiver_hardware_worker():
+    next_access_check = 0.0
+    last_access_message = None
     while True:
         try:
+            if time.monotonic() >= next_access_check and not UPDATE_SERVICE_STATE_FILE.exists():
+                next_access_check = time.monotonic() + 60
+                try:
+                    message = receiver_manager.repair_ais_config_read_access(run_command, AIS_AUTOSTART_HELPER)
+                except (OSError, subprocess.SubprocessError) as error:
+                    message = "AIS config access repair unavailable: " + str(error)[:300]
+                if message and message != last_access_message:
+                    write_log(message)
+                last_access_message = message
             receiver_manager.hardware_tick(
                 service_state=service_state, service_action=run_systemctl,
                 wait_for_service=wait_for_service,
@@ -5298,8 +5363,11 @@ def receiver_hardware_worker():
                     wait_for_service=wait_for_service,
                     verify=lambda plugin: _wait_for_plugin_lifecycle(plugin, "RUNNING"),
                     observe=get_service_lifecycle_snapshot, log=write_log,
-                    allowed=lambda: not UPDATE_SERVICE_STATE_FILE.exists()
+                    allowed=lambda: not UPDATE_SERVICE_STATE_FILE.exists(),
+                    usb_reset=reset_receiver_usb_for_recovery,
                 )
+                recover_confirmed_adsb_sample_flow()
+                recover_confirmed_ais_input_flow()
         except Exception as error:
             receiver_manager._binding_message = str(error)
         time.sleep(3)
@@ -5319,6 +5387,8 @@ def api_receiver_recovery():
         return jsonify({"ok": False, "message": "Unknown receiver."}), 400
 
     try:
+        if UPDATE_SERVICE_STATE_FILE.exists():
+            raise RuntimeError("Receiver recovery blocked while SDRCC update is pending")
         # Inspect live work before changing the global scheduler mode.
         reconcile_idle_autopilot_runtime()
         mission = mission_engine_core.get_mission_status()
@@ -5367,6 +5437,7 @@ def api_receiver_recovery():
         result = receiver_manager.recover_idle_receiver(
             device["registry_id"], service_state=service_state,
             service_action=run_systemctl, wait_for_service=wait_for_service,
+            usb_reset=reset_receiver_usb_for_recovery,
         )
         receiver_authority.invalidate_cache()
         result["scheduler_mode"] = "MANUAL"
@@ -5423,12 +5494,13 @@ def api_emergency_monitor_map_highlights():
     """Moving KNRM and waterpolitie overlay; no control over AIS-Catcher."""
     result = jsonify(emergency_monitor.map_highlights())
     result.headers["Cache-Control"] = "no-store"
-    # Only the AIS-Catcher map on the same station's port 8119 may fetch
+    # Only AIS-Catcher on this station's configured viewer ports may fetch
     # this read-only overlay from a stand-alone viewer. Never allow generic
     # third-party origins to read the monitor's configured identities.
     origin = request.headers.get("Origin", "")
-    expected = f"{request.scheme}://{request.host.rsplit(':', 1)[0]}:8119"
-    if origin == expected:
+    ports = {8119, update_manager.ais_viewer_status()["port"]}
+    expected = {f"{request.scheme}://{request.host.rsplit(':', 1)[0]}:{port}" for port in ports}
+    if origin in expected:
         result.headers["Access-Control-Allow-Origin"] = origin
         result.headers["Vary"] = "Origin"
     return result
@@ -5454,7 +5526,19 @@ def run():
     threading.Thread(target=receiver_hardware_worker, name="receiver-hardware", daemon=True).start()
     start_mission_autopilot()
     reception_analytics.start_worker()
+    from core import local_ai, local_ai_anomaly, local_ai_briefing, local_ai_recovery
+    local_ai_recovery.start_worker(
+        PROJECT_ROOT, lambda: not UPDATE_SERVICE_STATE_FILE.exists(),
+        lambda: local_ai_anomaly.instance(PROJECT_ROOT).snapshot().get("enabled", False)
+        and local_ai_anomaly.instance(PROJECT_ROOT).snapshot().get("mqtt", False),
+    )
+    local_ai_anomaly.start_worker(
+        PROJECT_ROOT, lambda: local_ai.enabled() and local_ai.installed() and not UPDATE_SERVICE_STATE_FILE.exists()
+    )
     atis_statistics.start_worker()
+    local_ai_briefing.start_worker(
+        PROJECT_ROOT, lambda: local_ai.enabled() and local_ai.installed() and not UPDATE_SERVICE_STATE_FILE.exists()
+    )
     emergency_monitor.sync_worker()
     app.run(
         host="0.0.0.0",

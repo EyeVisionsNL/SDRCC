@@ -115,16 +115,12 @@ def _read_ais_config_serial() -> tuple[str | None, str | None]:
     for item in receivers:
         if not isinstance(item, dict):
             continue
-        if str(item.get("input") or "").strip().upper() != "RTLSDR":
+        if item.get("active") is False or str(item.get("active", "")).strip().lower() in {"off", "false"}:
             continue
-        if item.get("active") is False:
-            continue
-        serial = str(item.get("serial") or "").strip()
-        if serial:
-            candidates.append(serial)
-    if len(candidates) != 1:
-        return None, f"verwacht één actieve RTLSDR-configuratie, gevonden {len(candidates)}"
-    return candidates[0], None
+        candidates.append(item)
+    if len(candidates) != 1 or str(candidates[0].get("input") or "").strip().upper() != "RTLSDR":
+        return None, f"verwacht één actieve RTLSDR-configuratie, gevonden {len(candidates)} actieve inputs"
+    return str(candidates[0].get("serial") or "").strip(), None
 
 
 def _read_process_cmdline(pid: int) -> list[str]:
@@ -266,8 +262,17 @@ def _service_role(
     configured_receiver: str | None,
     service: dict[str, Any],
 ) -> dict[str, Any]:
+    from core.features import feature_enabled
     expected = _identity(configured_receiver)
     expected_serial = (expected or {}).get("serial")
+    if not feature_enabled(role) and not service.get("active"):
+        return {"role":role,"kind":"service","service":SERVICE_ROLES[role],
+                "configured_receiver":None,"configured_receiver_canonical":None,
+                "expected_serial":None,"service_state":service.get("state"),
+                "service_pid":service.get("pid"),"service_active":False,"runtime_active":False,
+                "service_config_serial":None,"service_config_error":None,"runtime_serial":None,
+                "runtime_error":None,"verified_runtime_receiver":None,"verified_runtime_receiver_canonical":None,
+                "runtime_verified":False,"verification":"DISABLED","configuration_drift":False,"drift":[]}
     if role == "adsb":
         configured_serial, config_error = _read_readsb_config_serial()
         runtime_serial, runtime_error = (
@@ -419,12 +424,16 @@ def get_snapshot(
 
 def service_serials(assignments: dict[str, str | None]) -> tuple[str, str]:
     serials = {}
+    from core.features import feature_enabled
     for role in ("ais", "adsb"):
+        if not feature_enabled(role):
+            serials[role]=""
+            continue
         identity = _identity(assignments.get(role))
         if not identity or not identity.get("serial"):
             raise ValueError(f"{role.upper()} heeft geen geldige receiver/serial")
         serials[role] = str(identity["serial"])
-    if serials["ais"] == serials["adsb"]:
+    if serials["ais"] and serials["ais"] == serials["adsb"]:
         raise ValueError("AIS en ADS-B kunnen niet dezelfde receiver gebruiken")
     return serials["ais"], serials["adsb"]
 

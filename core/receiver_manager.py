@@ -862,6 +862,30 @@ _previous_active = {}
 _hardware_recovery_generation = uuid4().hex
 _tick_lock = RLock()
 _crash_budgets = {}
+def repair_ais_config_read_access(run_command, helper):
+    """Recover only missing read access, using the existing narrow root adapter."""
+    from core.receiver_authority import AIS_CONFIG
+    try:
+        with AIS_CONFIG.open("rb"):
+            pass
+        return None
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        result = run_command(["sudo", "-n", str(helper),
+                              "--repair-config-access"], timeout=25)
+        if result.returncode:
+            return "AIS config access repair unavailable; check ACL package and installer: " + (result.stderr or result.stdout or "").strip()[:300]
+        try:
+            with AIS_CONFIG.open("rb"):
+                pass
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            return "AIS config access repair did not restore read access"
+        return "AIS configuration read access restored"
+
+
 _CRASH_SERVICES = {"ais": "ais-catcher.service", "adsb": "readsb.service"}
 
 
@@ -938,11 +962,115 @@ def reset_crash_recovery(plugin_id):
 
 
 @service_control_serialized
+def recover_confirmed_adsb_stall(candidate, *, service_state, service_action, observe, verify,
+                                 read_window, claim, log, allowed=lambda:True):
+    def matches(window, started, candidate):
+        return (window.get("status")=="ok" and window.get("samples_processed")==0 and window.get("messages")==0
+                and window.get("start_epoch",0)>=started and window.get("end_epoch",0)>=candidate["window_end_epoch"])
+    def verified(health, after):
+        metrics=health.get("metrics") or {}
+        return bool(metrics.get("runtime_files_fresh") and (metrics.get("samples_processed") or 0)>0)
+    return _recover_confirmed_stall("adsb",candidate,service_state=service_state,service_action=service_action,
+        observe=observe,verify=verify,read_window=read_window,claim=claim,log=log,allowed=allowed,
+        matches=matches,verified=verified)
+
+
+@service_control_serialized
+def recover_confirmed_ais_stall(candidate, *, service_state, service_action, observe, verify,
+                                read_window, claim, log, allowed=lambda:True):
+    def matches(window, started, candidate):
+        old=candidate.get("input_sample",{})
+        a,b=old.get("engine_started_epoch"),window.get("engine_started_epoch")
+        return (window.get("status")=="ok" and old.get("status")=="ok"
+                and old.get("raw_bytes",0)>0 and window.get("raw_bytes")==old.get("raw_bytes")
+                and window.get("messages")==old.get("messages")
+                and window.get("source")==old.get("source") and window.get("main_pid")==old.get("main_pid")
+                and abs(window.get("started_epoch",0)-started)<=2 and abs(old.get("started_epoch",0)-started)<=2
+                and ((a is None and b is None) or (a is not None and b is not None and abs(a-b)<=5))
+                and 0<=window.get("observed_epoch",0)-candidate["window_end_epoch"]<=20)
+    def verified(health, after):
+        sample=read_window()
+        return (sample.get("status")=="ok" and sample.get("streaming") is True
+                and sample.get("raw_bytes",0)>0 and sample.get("main_pid")==after.get("main_pid")
+                and abs(sample.get("started_epoch",0)-(after.get("started_epoch") or 0))<=2)
+    return _recover_confirmed_stall("ais",candidate,service_state=service_state,service_action=service_action,
+        observe=observe,verify=verify,read_window=read_window,claim=claim,log=log,allowed=allowed,
+        matches=matches,verified=verified)
+
+
+def _recover_confirmed_stall(plugin, candidate, *, service_state, service_action, observe, verify,
+                             read_window, claim, log, allowed, matches, verified):
+    """One optional soft restart using the existing manager lock and authority.
+
+    Only the existing confirmed anomaly may request this action. Recheck the
+    live decoder and receiver ownership; do not infer a stall from aircraft
+    counts, start idle services, change bindings, or perform a USB reset.
+    """
+    from core.device_manager import get_conflicting_services
+    service=_CRASH_SERVICES[plugin]
+    if not candidate or not allowed() or crash_recovery_exhausted(service):
+        return False
+    device=get_assigned_device(plugin)
+    if not device or not hardware_ready(device["registry_id"]):
+        return False
+    canonical=device["registry_id"]
+    if service_action_block(plugin,"restart") is not None:
+        return False
+    before=service_state(service)
+    started=before.get("started_epoch")
+    pid=before.get("main_pid")
+    if (not before.get("active") or before.get("sub_state")!="running" or not pid or not started
+            or before.get("active_age_seconds") is None or before["active_age_seconds"]<180
+            or candidate["window_start_epoch"]<started
+            or (plugin=="ais" and candidate.get("input_sample",{}).get("main_pid")!=pid)):
+        return False
+    conflicts=get_conflicting_services(canonical)
+    if service not in conflicts or any(not receiver_reliability.stopped(service_state(other))
+                                       for other in conflicts if other!=service):
+        return False
+    if not observe(plugin).get("runtime_verified"):
+        return False
+    window=read_window()
+    if not matches(window,started,candidate):
+        return False
+    latest=service_state(service)
+    assigned=get_assigned_device(plugin)
+    if (not allowed() or not latest.get("active") or latest.get("sub_state")!="running"
+            or latest.get("main_pid")!=pid or not assigned or assigned["registry_id"]!=canonical
+            or assigned.get("serial")!=device.get("serial")
+            or service_action_block(plugin,"restart") is not None
+            or any(not receiver_reliability.stopped(service_state(other)) for other in conflicts if other!=service)):
+        return False
+    if not claim(candidate["id"]):
+        return False
+    if not allowed():
+        return False
+    prefix=f"RECEIVER AUTO RECOVERY: {device['number']} "
+    log(prefix+service+"; attempt 1/1")
+    try:
+        result=service_action("restart",service)
+        if not _result_ok(result):
+            raise RuntimeError("restart command failed")
+        health=verify(plugin)
+        after=service_state(service)
+        if (health.get("healthy") and health.get("runtime_verified")
+                and after.get("active") and (after.get("started_epoch") or 0)>started+1
+                and verified(health,after)):
+            log(prefix+service+" running; runtime verified")
+            return True
+    except Exception:
+        pass
+    log(prefix+"FAILED; sample-flow restart not verified; manual attention required")
+    return False
+
+
+@service_control_serialized
 def recover_crashed_services(*, service_state, service_action, wait_for_service,
-                             verify, observe, log, allowed=lambda: True):
+                             verify, observe, log, allowed=lambda: True, usb_reset=None):
     """Recover a requested, repeatedly crashing AIS/readsb unit using existing authority.
 
-    No USB reset, binding change, reservation removal or auto-start of idle units.
+    A bounded USB reset may run after all conflicting services are confirmed stopped.
+    No binding change, reservation removal or auto-start of idle units.
     The same manager lock protects service actions and mission reservations.
     """
     from core.device_manager import get_conflicting_services
@@ -989,6 +1117,18 @@ def recover_crashed_services(*, service_state, service_action, wait_for_service,
                     raise RuntimeError("Receiver service stop not confirmed")
                 if not allowed():
                     return
+                if usb_reset is not None:
+                    if service_action_block(plugin, "start") is not None or any(
+                        not receiver_reliability.stopped(service_state(other)) for other in conflicts
+                    ):
+                        raise RuntimeError("USB reset blocked: receiver ownership or service state changed")
+                    try:
+                        log(f"RECEIVER AUTO RECOVERY: {device['number']} {usb_reset(device)}")
+                    except Exception as error:
+                        log(f"RECEIVER AUTO RECOVERY: {device['number']} USB reset failed: {error}")
+                        continue
+                    if not allowed() or service_action_block(plugin, "start") is not None:
+                        return
                 result = service_action("start", service)
                 if _result_ok(result) and verify(plugin).get("healthy"):
                     log(f"RECEIVER AUTO RECOVERY: {device['number']} {service} running; runtime verified")
@@ -1084,12 +1224,9 @@ def bind_hardware(*, privileged_apply, service_state, mapping=None):
             raise RuntimeError('Pending replacement is no longer connected')
         changed = [key for key in changes if candidate[key] != current[key]]
         policy_changed = target_manual_unbound != manual_unbound
-        if not changed and not pending:
-            if policy_changed:
-                state['manual_unbound'] = sorted(target_manual_unbound)
-                _save_state(state)
-                _binding_message = 'Hardware binding preference updated'
-                return {'ok': True, 'changed': True, 'bindings': candidate}
+        # A manual re-apply of the same serial is an explicit repair request.
+        # The automatic watcher must never restart healthy services on a no-op.
+        if not changed and not pending and mapping is None and not policy_changed:
             return {'ok': True, 'changed': False, 'bindings': candidate}
         if state['reservations']:
             raise RuntimeError('Waiting for the existing mission/session to release its reservation')
@@ -1114,28 +1251,44 @@ def bind_hardware(*, privileged_apply, service_state, mapping=None):
         assignments = config.get_receiver_assignments()
         ids = {role: resolve_id(assignments.get(role)) for role in ('ais', 'adsb')}
         serials = {role: candidate.get(key, '') for role, key in ids.items()}
-        if all(serials.values()):
-            result = privileged_apply(serials['ais'], serials['adsb'])
+        from core.features import feature_enabled
+        selected_roles=[role for role in ('ais','adsb') if feature_enabled(role)]
+        # Synchronize every bound, selected decoder independently. An omitted
+        # decoder is left untouched by the helper, which requires it to be stopped.
+        # Never pass a placeholder or stale serial for an explicitly unbound role.
+        synchronized = [role for role in selected_roles if serials[role]]
+        deferred = [role for role in selected_roles if not serials[role]]
+        adapter_changed = False
+        if synchronized:
+            result = privileged_apply(*(serials[role] if role in synchronized else '' for role in ('ais','adsb')))
             if not result.get('ok'):
                 _binding_message = 'ACTION_REQUIRED: ' + str(result.get('message', 'External service configuration failed'))
                 raise RuntimeError(_binding_message)
+            adapter_changed = bool(result.get('changed'))
         receiver_registry.write_bindings(candidate)
         receiver_authority.invalidate_cache()
         state = _load_state()
         state['binding_transaction'] = None
         state['manual_unbound'] = sorted(target_manual_unbound)
         _save_state(state)
-        _binding_message = 'Hardware bindings updated; roles and reception settings preserved'
-        return {'ok': True, 'changed': True, 'bindings': candidate}
+        _binding_message = 'Hardware bindings saved; receiver roles preserved.'
+        if synchronized:
+            _binding_message += ' Decoder configuration synchronized: ' + ', '.join(role.upper() for role in synchronized) + '.'
+        if deferred:
+            _binding_message += ' Waiting for a hardware binding: ' + ', '.join(role.upper() for role in deferred) + '.'
+        return {'ok': True, 'changed': bool(changed or pending or policy_changed or adapter_changed),
+                'bindings': candidate, 'synchronized_roles': synchronized,
+                'deferred_roles': deferred, 'message': _binding_message}
 
 
 def hardware_tick(*, service_state, service_action, wait_for_service, stop_receiver, privileged_apply):
     """One bounded observation/recovery cycle, invoked by the dashboard worker."""
     global _binding_message, _previous_active
-    from core import receiver_hardware
+    from core import receiver_hardware, receiver_usb_reset
     from core.device_manager import get_conflicting_services
     with _tick_lock:
         snapshot = receiver_hardware.scan(refresh=True)
+        receiver_usb_reset.remember(snapshot)
         if not snapshot['ok'] or snapshot['ambiguous']:
             _binding_message = snapshot['error'] or 'UNKNOWN USB state'
             return
@@ -1247,7 +1400,7 @@ def defer_missing_service(service):
 
 
 def recover_idle_receiver(receiver_id: str, *, service_state: ServiceState,
-                          service_action=None, wait_for_service=None) -> dict[str, Any]:
+                          service_action=None, wait_for_service=None, usb_reset=None) -> dict[str, Any]:
     """Operator recovery for one *idle* receiver; never reset another slot.
 
     The caller must first put the scheduler in MANUAL and verify there is no
@@ -1266,6 +1419,7 @@ def recover_idle_receiver(receiver_id: str, *, service_state: ServiceState,
     services = get_conflicting_services(canonical)
     released = None
     stopped_restart_loops = []
+    usb_reset_detail = None
     with _tick_lock:
         snapshot = receiver_hardware.scan(refresh=True)
         if not snapshot.get("ok") or snapshot.get("ambiguous"):
@@ -1304,6 +1458,11 @@ def recover_idle_receiver(receiver_id: str, *, service_state: ServiceState,
                 stopped_restart_loops.append(service)
             if any(not receiver_reliability.stopped(service_state(service)) for service in services):
                 raise RuntimeError("Receiver services did not remain stopped")
+            if usb_reset is not None:
+                # Keep stale ownership/recovery evidence intact when reset fails.
+                usb_reset_detail = usb_reset(device)
+                if any(not receiver_reliability.stopped(service_state(service)) for service in services):
+                    raise RuntimeError("Receiver service changed state during USB reset")
             for service in services:
                 _crash_budgets.pop(service, None)
 
@@ -1341,8 +1500,11 @@ def recover_idle_receiver(receiver_id: str, *, service_state: ServiceState,
         "cleared_hardware_recovery": had_recovery,
         "services_left_stopped": services,
         "stopped_restart_loops": stopped_restart_loops,
+        "usb_reset": usb_reset_detail,
         "message": (
-            f"{device['number']} recovery complete. USB is present; stale state cleared. "
+            f"{device['number']} recovery complete. "
+            + (f"{usb_reset_detail}. " if usb_reset_detail else "USB is present. ")
+            + "Stale state cleared. "
             "No services were started. Start ADS-B/AIS manually and verify reception."
         ),
     }

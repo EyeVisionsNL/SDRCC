@@ -38,6 +38,7 @@ class WizardFlow(unittest.TestCase):
         self.calls = []
         self.fail_disable = None
         self.supports_managed = True
+        self.viewer_returncode = 0
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
         self.addCleanup(self.temp.cleanup)
@@ -61,6 +62,12 @@ class WizardFlow(unittest.TestCase):
             out = '192.0.2.10'
         elif args[0] == '/usr/bin/AIS-catcher':
             out = '\t[-E [config file] [bind address:port] - managed mode]' if self.supports_managed else '[-h help]'
+        elif args[0] == '/usr/bin/python3':
+            self.assertEqual(args, ('/usr/bin/python3', str(self.root / 'scripts/install/install_ais_mobile_plugin.py'), '--configure-viewer'))
+            self.assertFalse(check, 'Optional viewer failure must not break AIS setup')
+            for service in (*setup.SERVICES, 'sdrcc.service'):
+                self.assertEqual(self.services[service]['active'], 'inactive')
+            code = self.viewer_returncode
         else:
             self.assertEqual(args[0], 'systemctl')
             action = args[1]
@@ -114,6 +121,18 @@ class WizardFlow(unittest.TestCase):
             self.assertTrue(setup.setup())
         self.assertFalse(self.dropin.exists())
         self.assert_final_state()
+
+    def test_optional_viewer_failure_preserves_working_ais(self):
+        self.put(ready())
+        self.viewer_returncode = 1
+        self.assertTrue(setup.setup())
+        self.assert_final_state()
+        saved = json.loads(self.config.read_text())
+        self.assertEqual(saved['engine'], 'on')
+        self.assertEqual(saved['receiver'], ready()['receiver'])
+        self.assertEqual(saved['udp'], ready()['udp'])
+        self.assertEqual(saved['control']['password'], ready()['control']['password'])
+        self.assertIn(('/usr/bin/python3', str(self.root / 'scripts/install/install_ais_mobile_plugin.py'), '--configure-viewer'), self.calls)
 
     def test_incomplete_input_is_not_success_and_can_defer(self):
         incomplete = ready()

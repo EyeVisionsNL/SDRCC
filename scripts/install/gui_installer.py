@@ -92,14 +92,20 @@ footer{margin:17px 0;text-align:center;color:#87a7be;font-size:.84rem}
 <p>Select the functions you want. Home Position and receiver assignments can
 be configured later in SDRCC.</p>
 <div class="choices">
+<label class="choice"><input id="ais" type="checkbox" checked><span>
+<strong>⚓ AIS</strong><small>AIS-catcher, maritime reception and vessel maps</small></span></label>
+<label class="choice"><input id="adsb" type="checkbox" checked><span>
+<strong>✈ ADS-B</strong><small>readsb, aircraft reception and aviation maps</small></span></label>
 <label class="choice"><input id="satellite" type="checkbox" checked><span>
 <strong>🛰 Satellites</strong><small>SatDump, satellite reception and missions</small></span></label>
 <label class="choice"><input id="traffic_voice" type="checkbox" checked><span>
 <strong>🎙 Traffic Voice</strong><small>Marine VHF, ATIS and aviation audio</small></span></label>
 <label class="choice"><input id="radio_receiver" type="checkbox" checked><span>
 <strong>📻 Radio Receiver</strong><small>Direct tuning, spectrum and waterfall</small></span></label>
+<label class="choice"><input id="local_ai" type="checkbox"><span>
+<strong>Local AI (Optional)</strong><small>Qwen3-4B, ~2.5 GB model download. 16 GB RAM recommended. Reception does not require AI.</small></span></label>
 </div>
-<div class="note" id="introNote">The existing AIS-catcher wizard opens automatically near the end
+<div class="note" id="introNote">If AIS is selected, the AIS-catcher wizard opens automatically near the end
 of installation. <strong>Keep this terminal open</strong>: Ubuntu might ask for your
 sudo password there.</div>
 <div class="actions"><button id="start">Install SDRCC</button></div>
@@ -195,9 +201,12 @@ by("start").onclick = async () => {
  by("start").disabled = true;
  try {
   await api("/api/start", {
+   ais: by("ais").checked,
+   adsb: by("adsb").checked,
    satellite: by("satellite").checked,
    traffic_voice: by("traffic_voice").checked,
-   radio_receiver: by("radio_receiver").checked
+   radio_receiver: by("radio_receiver").checked,
+   local_ai: by("local_ai").checked
   });
   by("selection").classList.add("hidden");
   by("progress").classList.remove("hidden");
@@ -268,6 +277,10 @@ class InstallState:
         if not isinstance(choices, dict) or any(type(choices.get(key)) is not bool for key in
                                                  ("satellite", "traffic_voice", "radio_receiver")):
             raise ValueError("Select the three installer options.")
+        defaults={"ais":True,"adsb":True,"local_ai":False}
+        if any(type(choices.get(key,value)) is not bool for key,value in defaults.items()):
+            raise ValueError("Invalid optional feature selection.")
+        choices={key:choices.get(key,value) for key,value in {**defaults,"satellite":True,"traffic_voice":True,"radio_receiver":True}.items()}
         with self.lock:
             if self.started:
                 raise ValueError("The installation has already started.")
@@ -275,7 +288,7 @@ class InstallState:
             self.stage = "Starting preview" if self.preview else "Starting Bash installer"
             self.lines.append("Selected options: " + ", ".join(
                 k + "=" + ("yes" if choices[k] else "no")
-                for k in ("satellite", "traffic_voice", "radio_receiver")))
+                for k in ("ais","adsb","satellite", "traffic_voice", "radio_receiver", "local_ai")))
         runner = self._simulate if self.preview else self._run
         thread = threading.Thread(target=runner, args=(choices,), daemon=True)
         thread.start()
@@ -298,8 +311,17 @@ class InstallState:
             with self.lock:
                 if self.finished:
                     return
+            if marker == "==> Final AIS-catcher setup" and not choices.get("ais", True):
+                continue
             self.add_line("[PREVIEW] " + marker)
             time.sleep(0.38)
+        if not choices.get("ais",True):
+            with self.lock:
+                self.finished=True
+                self.percent=100
+                self.exit_code=0
+                self.stage="Preview complete — nothing was changed"
+            return
         self.add_line("[PREVIEW] AIS wizard would open here during a real installation.")
         self.add_line("[PREVIEW] Try Simulate AIS confirmed or Simulate AIS deferred.")
         with self.lock:

@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""Render the actual Intelligence HTML/CSS in headless Chrome, without RF or AI."""
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = (ROOT / "dashboard/templates/index.html").read_text()
+SECTION = TEMPLATE.split('<section class="tab-page" id="tab-intelligence">', 1)[1].split('<script defer src="{{ url_for(\'static\', filename=\'js/local_ai.js\') }}', 1)[0]
+CHROME = next((p for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser") if (p := shutil.which(name))), None)
+assert CHROME, "Headless Chrome required for layout regression"
+
+styles = []
+for name in re.findall(r'href="/static/css/([^?"\s]+)(?:\?[^"]*)?"', TEMPLATE):
+    css = ROOT / "dashboard/static/css" / name
+    assert css.is_file(), name
+    styles.append(f'<link rel="stylesheet" href="{css.as_uri()}">')
+
+JS = """
+const by = id => document.getElementById(id);
+const assert = (condition, message) => { if (!condition) throw Error(message); };
+const rect = node => node.getBoundingClientRect();
+try {
+    const ai = by("tab-intelligence"), answer = by("local-ai-answer");
+    const source = by("local-ai-evidence"), settings = document.querySelector(".ai-settings");
+    const chat = document.querySelector(".ai-chat");
+    const overview=by("local-ai-overview"),settingsView=by("local-ai-settings-view");
+    assert(!overview.hidden && by("local-ai-ask-view").hidden && settingsView.hidden,"Overview must be default");
+    assert(document.documentElement.scrollWidth <= innerWidth+2,"Overview horizontal overflow");
+    const mainNav=[...ai.querySelectorAll(".ai-subnav [data-ai-view]")];
+    assert(mainNav.map(b=>b.dataset.aiView).join(",")==="overview,ask,intelligence_feed,station_memory,settings","Five primary views required");
+    assert(by("local-ai-overview-hero").getBoundingClientRect().height>0,"Overview summary missing");
+    assert(!ai.querySelector(".ai-more-analyses").open,"Extra analyses must be collapsed");
+    overview.hidden=true;by("local-ai-ask-view").hidden=false;
+    for (const b of ai.querySelectorAll("button,textarea,select")) b.disabled = false;
+    by("local-ai-status").textContent = "Model and engine installed. · 15.4 GiB RAM · 9.1 GiB available · x86_64";
+    by("local-ai-badge").textContent = "ENABLED";
+    by("local-ai-toggle").textContent = "Disable Local AI";
+    answer.textContent = Array.from({length: 7}, (_, i) => "Reception result " + (i + 1) + ": validated observations from the selected period.").join("\\n");
+    source.hidden = false;
+    assert(!source.open, "Evidence must be collapsed by default");
+    assert(getComputedStyle(by("local-ai-transfer")).display === "none", "Inactive download should not occupy space");
+    assert(getComputedStyle(by("local-ai-install")).display === "none", "Hidden install button occupies space");
+    assert(by("local-ai-conversation").hidden, "Conversation starts hidden");
+    assert(rect(by("local-ai-new-chat")).height <= 38,"New Chat button too tall");
+    assert(rect(by("local-ai-send")).height <= 38, "Ask button too tall");
+    assert(rect(by("local-ai-send")).width < 150, "Ask button too wide");
+    assert(rect(answer).top < innerHeight * .78, "Answer begins below usable viewport: " + rect(answer).top + " / " + innerHeight);
+    assert(rect(answer).top < rect(source).top, "Source data precedes answer");
+    assert(answer.scrollHeight <= answer.clientHeight + 2, "Typical answer needs internal scrolling");
+    assert(settingsView.hidden && rect(settings).height===0,"Model settings must not occupy Ask AI");
+    if(innerWidth>850) assert(rect(answer).bottom<=innerHeight,"Typical desktop answer below fold");
+    assert(document.documentElement.scrollWidth <= innerWidth + 2, "Horizontal overflow");
+    const maritimeField=by("local-ai-chat-maritime-field");
+    assert(maritimeField.hidden, "AIS chat radius must start hidden");
+    assert([...by("local-ai-chat-maritime-radius").options].map(o=>o.value).join(",")==="10,25,50,100", "AIS chat radius options");
+    assert(by("local-ai-chat-maritime-radius").value==="25","AIS chat default radius");
+    maritimeField.hidden=false;
+    assert(document.documentElement.scrollWidth <= innerWidth+2,"AIS radius horizontal overflow");
+    maritimeField.hidden=true;
+    source.querySelector("summary").click();
+    assert(source.open, "Evidence cannot be expanded");
+    const observer = by("local-ai-inspect-view");
+    assert(observer.hidden && getComputedStyle(observer).display === "none", "Observer must not enlarge Ask AI");
+    const navButtons=mainNav;
+    assert([...by("local-ai-detail-select").options].length===11,"Existing analysis views must remain reachable");
+    assert(parseFloat(getComputedStyle(navButtons[0]).borderTopWidth) >= 2, "Intelligence tab border too thin");
+    const activeFill=getComputedStyle(navButtons[0]).backgroundImage;
+    navButtons[0].setAttribute("aria-pressed","false");
+    assert(getComputedStyle(navButtons[0]).backgroundImage !== activeFill, "Selected Intelligence tab not visually distinct");
+    navButtons[0].setAttribute("aria-pressed","true");
+    by("local-ai-ask-view").hidden = true;
+    observer.hidden = false;
+    const assessment=by("local-ai-assessment-panel");
+    assert(!assessment.open,"Empty AI assessment must be collapsed");
+    assessment.open=true;
+    assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Observer answer starts too low");
+    assert(document.documentElement.scrollWidth <= innerWidth + 2, "Observer horizontal overflow");
+    assert(by("local-ai-feed-category-field").hidden, "Feed filter must start hidden");
+    by("local-ai-feed-category-field").hidden=false;
+    assert(document.documentElement.scrollWidth <= innerWidth+2,"Feed filter horizontal overflow");
+    by("local-ai-feed-category-field").hidden=true;
+    assert(by("local-ai-mission-period-field").hidden, "Mission filter must start hidden");
+    assert(ai.querySelector('[data-ai-view="reception_performance"]') && ai.querySelector('[data-ai-view="mission_analyst"]'), "Missing historical views");
+    by("local-ai-mission-period-field").hidden = false;
+    assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Mission answer starts too low");
+    assert(by("local-ai-memory-tools").hidden, "Memory controls leak into other views");
+    assert(ai.querySelector('[data-ai-view="aviation"]') && ai.querySelector('[data-ai-view="station_memory"]'), "Missing new views");
+    by("local-ai-mission-period-field").hidden = true;
+    by("local-ai-memory-tools").hidden = false;
+    assert(!by("local-ai-memory-form").open, "Note editor must be collapsed");
+    assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Memory answer starts too low");
+    assert(document.documentElement.scrollWidth <= innerWidth + 2, "Memory horizontal overflow");
+    assert(settingsView.hidden && rect(by("local-ai-anomaly-settings")).height===0,"Monitor settings leak into other views");
+    assert(ai.querySelector('[data-ai-view="anomaly_detection"]'), "Missing anomaly view");
+    by("local-ai-memory-tools").hidden = true;
+    observer.hidden=true;settingsView.hidden=false;
+    assert(rect(by("local-ai-anomaly-settings")).height>0 && rect(by("local-ai-voice-settings")).height>0,"Monitoring and voice settings unreachable");
+    const management=ai.querySelector(".ai-management-card"),monitor=ai.querySelector(".ai-monitor-card"),voice=ai.querySelector(".ai-voice-card");
+    assert(management.parentElement===monitor.parentElement && monitor.parentElement===voice.parentElement,"Operational settings must share an independent column");
+    assert(monitor.nextElementSibling===voice,"Voice alerts must directly follow monitoring");
+    assert(Math.abs(rect(voice).left-rect(monitor).left)<2,"Voice alerts not aligned below monitoring");
+    assert(rect(voice).top>=rect(monitor).bottom && rect(voice).top-rect(monitor).bottom<=12,"Unexpected gap below monitoring");
+    assert(rect(monitor).top>=rect(management).bottom && rect(monitor).top-rect(management).bottom<=12,"Empty row under management");
+    if(innerWidth>850) assert(rect(settings).left>rect(management).left && Math.abs(rect(settings).top-rect(management).top)<2,"AI model settings must occupy right column");
+    else assert(rect(settings).top>=rect(voice).bottom,"Narrow settings order must keep operational controls together");
+    for(const panel of [management,monitor,voice,settings,by("local-ai-panel"),overview,observer]){
+        const corner=getComputedStyle(panel,"::after");
+        assert(corner.content==='""' && corner.width==="53px" && corner.height==="31px" && corner.top==="0px" && corner.right==="0px" && corner.backgroundImage.includes("radial-gradient"),"Missing shared SDRCC corner accent");
+        assert(corner.pointerEvents==="none" && corner.borderTopRightRadius==="8px","Corner must not intercept controls or overflow");
+    }
+    by("local-ai-voice-choice-field").hidden=false;
+    by("local-ai-voice-prepare").hidden=false;
+    by("local-ai-voice-credit").hidden=false;
+    by("local-ai-voice-prepare-status").textContent="Ready · cached offline audio.";
+    assert(rect(by("local-ai-voice-engine")).width>0 && rect(by("local-ai-voice-choice")).width>0,"Voice selector hidden");
+    assert(rect(by("local-ai-voice-toggle")).right<=rect(voice).right+1,"Voice toggle outside card");
+    assert(document.documentElement.scrollWidth <= innerWidth + 2, "Settings horizontal overflow");
+    settingsView.hidden=true;observer.hidden=false;
+    assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Anomaly assessment starts too low");
+    assert(by("local-ai-briefing-date-field").hidden, "Briefing selector leaks into other views");
+    assert(ai.querySelector('[data-ai-view="daily_briefing"]'), "Missing briefing view");
+    assert(settingsView.hidden,"Settings must remain hidden in analyses");
+    by("local-ai-briefing-date-field").hidden = false;
+    assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Briefing assessment starts too low");
+    assert(document.documentElement.scrollWidth <= innerWidth + 2, "Briefing horizontal overflow");
+    assert(by("local-ai-advisor-hours-field").hidden, "Advisor selector leaks into other views");
+    assert(ai.querySelector('[data-ai-view="mission_advisor"]'), "Missing advisor view");
+    by("local-ai-briefing-date-field").hidden = true;
+    by("local-ai-advisor-hours-field").hidden = false;
+    assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "Advisor assessment starts too low");
+    assert(document.documentElement.scrollWidth <= innerWidth + 2, "Advisor horizontal overflow");
+    assert(by("local-ai-rf-tools").hidden, "RF controls leak into other views");
+    assert(ai.querySelector('[data-ai-view="rf_optimization"]'), "Missing RF view");
+    by("local-ai-advisor-hours-field").hidden = true;
+    by("local-ai-rf-tools").hidden = false;
+    assert(!by("local-ai-rf-form").open, "RF editor must start collapsed");
+    assert(rect(by("local-ai-inspect-answer")).top < innerHeight * .85, "RF assessment starts too low");
+    assert(document.documentElement.scrollWidth <= innerWidth + 2, "RF horizontal overflow");
+    document.body.dataset.result = "PASS";
+} catch (error) {
+    document.body.dataset.result = "FAIL";
+    document.body.dataset.error = error.message;
+}
+"""
+with tempfile.TemporaryDirectory() as temp:
+    fixture = Path(temp) / "intelligence.html"
+    fixture.write_text('<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + "".join(styles) + '</head><body><div style="height:180px"></div><main><section class="tab-page active" id="tab-intelligence">' + SECTION + '</main><script>' + JS + '</script></body></html>')
+    for width, height in ((1649, 928), (1280, 800), (600, 900)):
+        run = subprocess.run([CHROME, "--headless", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--allow-file-access-from-files", "--no-first-run", f"--window-size={width},{height}", "--dump-dom", fixture.as_uri()], capture_output=True, text=True, timeout=30)
+        result = re.search(r'<body[^>]*>', run.stdout)
+        assert run.returncode == 0 and result and 'data-result="PASS"' in result.group(0), (width, height, result.group(0) if result else run.stderr[-1500:])
+        print(f"PASS: {width}x{height} Intelligence layout")
+
+
+# Run the real navigation/controller with only local, deterministic mock API
+# responses. This exercises the event handlers rather than only CSS geometry.
+CONTROLLER_MOCK = """
+const by=id=>document.getElementById(id);
+window.addEventListener("error",event=>{document.body.dataset.controllerError=event.message;});
+const assert=(ok,message)=>{if(!ok)throw Error(message);};
+const enabledStatus={enabled:true,installed:true,busy:false,installing:false,has_assets:true,
+    max_threads:4,ram_gib:15,available_gib:9,architecture:"x86_64",runtime_state:"standby",
+    settings:{threads:2,max_tokens:384,address_space_gib:7},voice:{ready:[]}};
+const current={kind:"anomaly_detection",status:"monitoring",observed_utc:new Date().toISOString(),
+    enabled:true,mqtt:false,auto_analysis:true,auto_recovery:false,auto_ais_recovery:true,
+    active:[],history:[],checks:{
+      ram:{title:"Available RAM",state:"ok",presentation:"normal",detail:"9 GiB",consecutive:3},
+      ais_loop:{title:"AIS possible circular movement",state:"unknown",presentation:"collecting",detail:"Waiting for sufficient distinct fresh reports",consecutive:0},
+      ais_density:{title:"AIS received traffic density",state:"unknown",presentation:"unavailable",detail:"Missing valid data",consecutive:0}
+    }};
+const testVessel={name:"TEST CARGO",mmsi:"123456789",measurement:"COG changed 120 degrees",
+    first_report_utc:new Date(Date.now()-120000).toISOString(),confirm_report_utc:new Date(Date.now()-60000).toISOString()};
+const openEpisode={id:"open-test",rule:"ais_course",title:"AIS abrupt reported course change",timestamp:new Date().toISOString(),detail:"Confirmed course change",transition:"opened",local_vessels:[testVessel]};
+const oldEpisode={...openEpisode,id:"closed-test",timestamp:new Date(Date.now()-180000).toISOString(),transition:"cleared"};
+const requests=[],openedReplay=[];
+let replayHistoryAvailable=true;
+window.open=()=>({opener:window,closed:false,close(){this.closed=true;},location:{replace(url){openedReplay.push(url);}}});
+window.confirm=()=>true;
+window.fetch=async (url,options={})=>{
+    const route=String(url).split("/api/local-ai/")[1],body=options.body?JSON.parse(options.body):null;
+    requests.push([route,body]);
+    let response;
+    if(route==="status")response=enabledStatus;
+    else if(route==="anomaly-status")response={enabled:true,active_count:0,status:"monitoring"};
+    else if(route==="inspect"&&body.kind==="anomaly_detection")response={evidence:current};
+    else if(route==="anomaly-settings"){Object.assign(current,body);response={evidence:current};}
+    else if(route==="anomaly-action"){
+      const event=current.active.find(e=>e.id===body.id);
+      if(!event)throw Error("Incorrect episode");
+      if(body.action==="acknowledge")event.acknowledged_at=new Date().toISOString();
+      if(body.action==="normal_manoeuvre")event.local_vessels[body.index].normal_manoeuvre_at=new Date().toISOString();
+      if(body.action==="reset")current.active=current.active.filter(e=>e!==event);
+      response={evidence:current};
+    }
+    else if(route==="replay-status"){const now=Math.floor(Date.now()/1000);response={port:8119,now,oldest:now-(replayHistoryAvailable?600:10),newest:now};}
+    else if(route==="inspect"&&body.kind==="intelligence_feed"){
+      const entry=e=>({id:e.id,category:"maritime",source:"Anomaly Detection",rule:e.rule,title:e.title,time_utc:e.timestamp,opened_utc:e.timestamp,state:e.id==="open-test"?"reset":"cleared",observation:e.detail,opening_retained:true,local_vessels:e.local_vessels});
+      response={evidence:{kind:"intelligence_feed",status:"ok",entries:[entry(openEpisode),entry(oldEpisode)],matched:2,retained_total:2,open_alert_count:0,analysis_count:0,monitor_status:"monitoring",recovery_status:"observed",scope:"Test history"}};
+    }
+    else if(route==="inspect"&&body.kind==="maritime"){
+      response={evidence:{kind:"maritime",status:"ok",radius_km:25,scope:"Received AIS only",ais:{status:"ok",validated_targets:3,moving:1,stationary_or_slow:2,freshness_seconds:300,speed_unknown:0,by_profile:{cargo:2,tug:1},nearest_examples:[{name:"TEST CARGO",profile:"cargo",distance_km:1,speed_knots:3}]},atis:{status:"ok",decoded:2,ais_matched:1}}};
+    }
+    else throw Error("Unexpected API: "+route);
+    return {ok:true,json:async()=>response};
+};
+"""
+CONTROLLER_TEST = """
+(async()=>{
+  const wait=()=>new Promise(resolve=>setTimeout(resolve,30));
+  const until=async (predicate,label)=>{for(let i=0;i<30;i++){if(predicate())return;await wait();}throw Error(label);};
+  const go=name=>document.querySelector('.ai-subnav [data-ai-view="'+name+'"]').click();
+  try{
+    await until(()=>by("local-ai-overview-state").textContent==="Review observations","Overview not loaded");
+    assert(by("local-ai-overview-summary").textContent.includes("1 data unavailable"),"Unavailable check not visible");
+    assert(requests.filter(([route,body])=>route==="inspect"&&body.question).length===0,"Overview invoked inference");
+    assert(by("local-ai-settings-view").hidden,"Settings initially visible");
+    go("settings");
+    await until(()=>!by("local-ai-anomaly-save").disabled,"Saved monitoring settings not ready");
+    assert(by("local-ai-anomaly-enabled").checked&&by("local-ai-anomaly-auto").checked,"Monitor preferences not loaded");
+    assert(!by("local-ai-anomaly-mqtt").checked,"Unexpected MQTT state");
+    by("local-ai-anomaly-mqtt").click();
+    by("local-ai-anomaly-save").click();
+    await until(()=>by("local-ai-monitor-settings-status").textContent==="Monitoring settings saved.","Save did not complete");
+    assert(requests.some(([route,body])=>route==="anomaly-settings"&&body.mqtt===true&&body.auto_analysis===true),"Settings request lost preferences");
+    await until(()=>!document.querySelector('.ai-subnav [data-ai-view="ask"]').disabled,"Navigation locked");
+    go("ask");
+    assert(!by("local-ai-ask-view").hidden&&by("local-ai-settings-view").hidden,"Ask navigation failed");
+    go("overview");
+    document.querySelector('#local-ai-overview [data-ai-view="anomaly_detection"]').click();
+    await until(()=>by("local-ai-inspect-data").textContent.includes("Checks requiring context"),"Anomaly details not loaded");
+    assert(!by("local-ai-inspect-view").hidden&&by("local-ai-overview").hidden,"Details navigation failed");
+    assert(by("local-ai-detail-select").value==="anomaly_detection","Detail selector out of sync");
+    assert(document.querySelector('.ai-subnav [data-ai-view="intelligence_feed"]').getAttribute("aria-pressed")==="true","Activity grouping not selected");
+    assert(by("local-ai-inspect-data").textContent.includes("Collecting data")&&by("local-ai-inspect-data").textContent.includes("Data unavailable"),"Context labels missing");
+    assert(!by("local-ai-inspect-data").querySelector(".ai-technical-details").open,"Technical detail not collapsed");
+    assert(!by("local-ai-assessment-panel").open,"Assessment not collapsed");
+    await until(()=>!document.querySelector('.ai-subnav [data-ai-view="overview"]').disabled,"Navigation locked");
+    current.active=[openEpisode];current.history=[openEpisode,oldEpisode];
+    current.checks.ais_course={title:openEpisode.title,state:"bad",presentation:"threshold",severity:"warning",detail:"Course change",consecutive:1};
+    go("overview");
+    await until(()=>by("local-ai-overview-alerts").querySelector('[data-alert-id="open-test"]'),"Open alert missing on Overview");
+    const card=()=>by("local-ai-overview-alerts").querySelector('[data-alert-id="open-test"]');
+    assert(card().textContent.includes("TEST CARGO"),"Opening vessel evidence missing");
+    assert(!card().querySelector("details").open,"Overview diagnostics must be collapsed");
+    document.querySelector('[data-ai-overview-status="maritime"]').closest("button").click();
+    assert(!by("local-ai-overview").hidden&&document.activeElement===card(),"Open alert click did not focus exact episode");
+    const replay=()=>card().querySelector("[data-ais-replay-confirmed]");
+    await until(()=>replay()&&!replay().disabled,"Replay unavailable on Overview");
+    const countBefore=requests.filter(([route])=>route==="replay-status").length;
+    replay().click();
+    await until(()=>openedReplay.length===1,"Replay did not open");
+    assert(new URL(openedReplay[0]).searchParams.get("sdrccReplayMmsi")==="123456789","Replay opened wrong vessel");
+    assert(requests.filter(([route])=>route==="replay-status").length>countBefore,"Click-time replay check missing");
+    await until(()=>!replay().disabled,"Replay remained locked");
+    replayHistoryAvailable=false;
+    replay().click();
+    await until(()=>by("local-ai-overview-action-status").textContent.includes("no longer available"),"Replay failure not visible on Overview");
+    assert(openedReplay.length===1&&replay().disabled,"Expired history must not open another replay");
+    // All operations use the existing action API with the original episode ID.
+    card().querySelector('[data-anomaly-action="normal_manoeuvre"]').click();
+    await until(()=>card()?.textContent.includes("Normal manoeuvre saved"),"Normal manoeuvre feedback missing");
+    await until(()=>!card()?.querySelector('[data-anomaly-action="acknowledge"]').disabled,"Action still locked");
+    card().querySelector('[data-anomaly-action="acknowledge"]').click();
+    await until(()=>card()?.textContent.includes("Acknowledged"),"Acknowledge missing");
+    await until(()=>!card()?.querySelector('[data-anomaly-action="reset"]').disabled,"Reset locked");
+    card().querySelector('[data-anomaly-action="reset"]').click();
+    await until(()=>by("local-ai-overview-alerts").hidden,"Alert block remains after reset");
+    await until(()=>!by("local-ai-overview-activity").querySelector('[data-episode-id="closed-test"]').disabled,"History locked");
+    by("local-ai-overview-activity").querySelector('[data-episode-id="closed-test"]').click();
+    await until(()=>by("local-ai-inspect-data").querySelector(".ai-focused-episode"),"Recent episode link failed");
+    assert(by("local-ai-inspect-data").querySelector(".ai-feed-entry").dataset.feedId==="closed-test","Wrong history episode focused");
+    await until(()=>!document.querySelector('.ai-subnav [data-ai-view="overview"]').disabled,"Activity navigation locked");
+    go("overview");
+    await until(()=>!document.querySelector('[data-ai-overview-status="maritime"]').closest("button").dataset.overviewAlertId,"Cleared alert link retained");
+    document.querySelector('[data-ai-overview-status="maritime"]').closest("button").click();
+    await until(()=>by("local-ai-inspect-data").querySelector(".ai-vessel-profile-chart"),"Maritime chart missing");
+    assert(by("local-ai-inspect-data").querySelector(".ai-detail-table table"),"Vessel table missing");
+    assert(!by("local-ai-inspect-data").querySelector(".ai-maritime-columns details").open,"Vessel details not collapsed");
+    assert(!document.body.dataset.controllerError,document.body.dataset.controllerError);
+    document.body.dataset.controllerResult="PASS";
+  }catch(error){document.body.dataset.controllerResult="FAIL";document.body.dataset.controllerError=error.message;}
+})();
+"""
+with tempfile.TemporaryDirectory() as temp:
+    fixture=Path(temp)/"intelligence-controller.html"
+    script=(ROOT/"dashboard/static/js/local_ai.js").read_text()
+    fixture.write_text('<!doctype html><html><head><meta charset="UTF-8"></head><body><main><section class="tab-page active" id="tab-intelligence">'+SECTION+'</main><script>'+CONTROLLER_MOCK+'</script><script>'+script+'</script><script>'+CONTROLLER_TEST+'</script></body></html>',encoding="utf-8")
+    # Serve this mock-only fixture on loopback so the actual replay URL builder
+    # sees HTTP rather than file://. Fetch and popup navigation are mocked.
+    from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+    from functools import partial
+    from threading import Thread
+    with ThreadingHTTPServer(("127.0.0.1",0),partial(SimpleHTTPRequestHandler,directory=temp)) as server:
+        worker=Thread(target=server.serve_forever,daemon=True)
+        worker.start()
+        try:
+            url=f"http://127.0.0.1:{server.server_port}/{fixture.name}"
+            run=subprocess.run([CHROME,"--headless","--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--no-first-run","--virtual-time-budget=5000","--dump-dom",url],capture_output=True,text=True,timeout=30)
+        finally:
+            server.shutdown()
+            worker.join(timeout=3)
+    result=re.search(r'<body[^>]*>',run.stdout)
+    assert run.returncode==0 and result and 'data-controller-result="PASS"' in result.group(0),result.group(0) if result else run.stderr[-1500:]
+    print("PASS: Intelligence real navigation, overview and monitoring settings controller")
