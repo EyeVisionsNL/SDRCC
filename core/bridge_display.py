@@ -84,7 +84,8 @@ def read_config(root):
     data = json.loads(path.read_text(encoding="utf-8"))
     if (not isinstance(data, dict) or not isinstance(data.get("password_hash"), str)
             or not data["password_hash"] or not isinstance(data.get("secret"), str)
-            or len(data["secret"]) < 48 or type(data.get("secure_cookie")) is not bool):
+            or len(data["secret"]) < 48 or type(data.get("secure_cookie")) is not bool
+            or not isinstance(data.get("generation", ""), str)):
         raise RuntimeError("Invalid Bridge Display configuration; repair locally")
     return data
 
@@ -126,22 +127,36 @@ class ViewStore:
 def register(app, root, asset_version):
     """One deny-by-default access gate, only when locally enabled."""
     from flask import abort, jsonify, redirect, render_template, request, session, url_for
-    from werkzeug.security import check_password_hash
+    from werkzeug.security import check_password_hash, generate_password_hash
 
     root = Path(root)
     config = read_config(root)
-    enabled = config is not None
-    app.config["BRIDGE_DISPLAY_ENABLED"] = enabled
+    app.config["BRIDGE_DISPLAY_ENABLED"] = config is not None
     store = ViewStore(root / VIEW)
     login_lock = threading.Lock()
+    config_lock = threading.RLock()
     last_attempt = {}
-    if enabled:
-        app.config.update(
-            SECRET_KEY=config["secret"], SESSION_COOKIE_NAME="sdrcc_operator",
-            SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
-            SESSION_COOKIE_SECURE=config["secure_cookie"],
-            PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
-        )
+    # Persist the signing secret on first activation; a new generation
+    # invalidates all older sessions without rotating Flask's live secret.
+    # Older 0.80.77 configs and logins have the empty legacy generation.
+    app.config.update(
+        SECRET_KEY=config["secret"] if config else secrets.token_hex(32),
+        SESSION_COOKIE_NAME="sdrcc_operator",
+        SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
+        SESSION_COOKIE_SECURE=config["secure_cookie"] if config else False,
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
+    )
+
+    def authorized(active):
+        return (active is not None and session.get("bridge_operator") is True
+                and session.get("bridge_generation", "") == active.get("generation", ""))
+
+    def local_setup():
+        # No LAN visitor can claim an unrestricted station; check actual peer
+        # and Host, not forwarded headers (including DNS rebinding protection).
+        host = urlsplit("//" + request.host).hostname
+        return (request.remote_addr in ("127.0.0.1", "::1")
+                and host in ("127.0.0.1", "::1", "localhost"))
 
     def same_origin():
         if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
@@ -154,7 +169,8 @@ def register(app, root, asset_version):
 
     @app.before_request
     def bridge_access_gate():
-        if not enabled:
+        active = config
+        if active is None:
             return None
         endpoint = request.endpoint
         safe = request.method in ("GET", "HEAD")
@@ -170,7 +186,7 @@ def register(app, root, asset_version):
                 endpoint == "static" and
                 (request.view_args or {}).get("filename") in PUBLIC_STATIC)):
             return None
-        if session.get("bridge_operator") is True:
+        if authorized(active):
             return None
         if safe and not request.path.startswith("/api/"):
             return redirect(url_for("bridge_login"))
@@ -178,7 +194,7 @@ def register(app, root, asset_version):
 
     @app.after_request
     def bridge_no_cache(response):
-        if enabled and request.endpoint != "static":
+        if config is not None and request.endpoint != "static":
             response.headers["Cache-Control"] = "no-store"
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["X-Frame-Options"] = "DENY"
@@ -186,7 +202,8 @@ def register(app, root, asset_version):
 
     @app.route("/bridge/login", methods=["GET", "POST"])
     def bridge_login():
-        if not enabled:
+        active = config
+        if active is None:
             return redirect("/")
         error, status = "", 200
         if request.method == "POST":
@@ -205,9 +222,10 @@ def register(app, root, asset_version):
                     return "Please retry shortly.", 429
                 last_attempt[address] = now
             password = request.form.get("password", "")
-            if len(password) <= 256 and check_password_hash(config["password_hash"], password):
+            if len(password) <= 256 and check_password_hash(active["password_hash"], password):
                 session.clear()
                 session["bridge_operator"] = True
+                session["bridge_generation"] = active.get("generation", "")
                 session.permanent = True
                 return redirect("/")
             error, status = "Incorrect operator password.", 401
@@ -218,7 +236,7 @@ def register(app, root, asset_version):
 
     @app.route("/bridge/logout", methods=["POST"])
     def bridge_logout():
-        if not enabled:
+        if config is None:
             abort(404)
         token = session.get("bridge_logout_token")
         if not token or not secrets.compare_digest(token, request.form.get("csrf", "")):
@@ -228,26 +246,97 @@ def register(app, root, asset_version):
 
     @app.route("/bridge/settings")
     def bridge_settings():
-        csrf = ""
-        if enabled:
-            if "bridge_logout_token" not in session:
-                session["bridge_logout_token"] = secrets.token_urlsafe(24)
-            csrf = session["bridge_logout_token"]
-        return render_template("bridge_display.html", page="settings", enabled=enabled,
-                               csrf=csrf, error="")
+        return redirect("/#bridge-display")
+
+    @app.route("/api/bridge/settings", methods=["GET", "POST"])
+    def bridge_settings_api():
+        nonlocal config
+
+        def result(**extra):
+            active = config
+            editable = authorized(active) if active else local_setup()
+            payload = {"ok": True, "enabled": active is not None,
+                       "editable": editable, "following": store.snapshot()["following"]
+                       if active else False, "viewer_path": "/bridge"}
+            if editable:
+                if "bridge_settings_token" not in session:
+                    session["bridge_settings_token"] = secrets.token_urlsafe(24)
+                payload["csrf"] = session["bridge_settings_token"]
+                if active:
+                    if "bridge_logout_token" not in session:
+                        session["bridge_logout_token"] = secrets.token_urlsafe(24)
+                    payload["logout_csrf"] = session["bridge_logout_token"]
+            payload.update(extra)
+            response = jsonify(payload)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        if request.method == "GET":
+            return result()
+        if not same_origin():
+            abort(403)
+        if not request.is_json or (request.content_length or 0) > 8192:
+            abort(400)
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            abort(400)
+        with config_lock:
+            active = config
+            if (active and not authorized(active)) or (active is None and not local_setup()):
+                abort(403)
+            token, supplied = session.get("bridge_settings_token"), data.get("csrf")
+            if not token or not isinstance(supplied, str) or not secrets.compare_digest(token, supplied):
+                abort(403)
+            action = data.get("action")
+            if action not in ("enable", "disable", "password"):
+                return jsonify(ok=False, error="Unknown action."), 400
+            if (active is None and action != "enable") or (active and action == "enable"):
+                return jsonify(ok=False, error="Bridge status changed. Refresh and retry."), 409
+            if active:
+                current = data.get("current_password")
+                if (not isinstance(current, str) or not 1 <= len(current) <= 256
+                        or not check_password_hash(active["password_hash"], current)):
+                    return jsonify(ok=False, error="Current operator password is incorrect."), 400
+            if action == "disable":
+                if data.get("confirm_disable") is not True:
+                    return jsonify(ok=False, error="Confirm that operator access will be unrestricted."), 400
+                (root / CONFIG).unlink(missing_ok=True)
+                config = None
+                app.config["BRIDGE_DISPLAY_ENABLED"] = False
+                app.config["SESSION_COOKIE_SECURE"] = False
+                session.clear()
+                return result(reload=True)
+            password = data.get("password")
+            if (not isinstance(password, str) or not 14 <= len(password) <= 256
+                    or password != data.get("confirm_password")):
+                return jsonify(ok=False, error="New passwords must match and contain 14–256 characters."), 400
+            next_config = {
+                "password_hash": generate_password_hash(password),
+                "secret": app.config["SECRET_KEY"],
+                "secure_cookie": active["secure_cookie"] if active else request.is_secure,
+                "generation": secrets.token_hex(24),
+            }
+            atomic_json(root / CONFIG, next_config)
+            config = next_config
+            app.config["BRIDGE_DISPLAY_ENABLED"] = True
+            app.config["SESSION_COOKIE_SECURE"] = next_config["secure_cookie"]
+            session.clear()
+            return result(login_required=True)
 
     @app.route("/bridge")
     def bridge_view():
-        if not enabled:
+        if config is None:
             abort(404)
         return render_template("traffic_map_lab.html", asset_version=asset_version(),
                                bridge_view=True, bridge_enabled=True)
 
     @app.route("/api/bridge/state", methods=["GET", "POST"])
     def bridge_state():
-        if not enabled:
+        if config is None:
             abort(404)
         if request.method == "POST":
+            if not authorized(config):
+                abort(403)
             if not request.is_json or (request.content_length or 0) > 8192:
                 abort(400)
             data = request.get_json(silent=True)

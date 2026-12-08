@@ -101,11 +101,76 @@ class BridgeAccessTests(unittest.TestCase):
         self.assertEqual(operator.post("/api/bridge/state", json=payload).status_code, 400)
         self.assertEqual(bridge.ViewStore(self.root / bridge.VIEW).snapshot()["view"], view())
         self.assertEqual(viewer.post("/api/action").status_code, 401)
-        operator.get("/bridge/settings")
+        operator.get("/api/bridge/settings")
         with operator.session_transaction() as session:
             csrf = session["bridge_logout_token"]
         self.assertEqual(operator.post("/bridge/logout", data={"csrf":csrf}).status_code, 302)
         self.assertEqual(operator.post("/api/action").status_code, 401)
+
+    def login(self, app, password="test-strong-password"):
+        operator = app.test_client()
+        operator.get("/bridge/login")
+        with operator.session_transaction() as session:
+            csrf = session["bridge_login_token"]
+        self.assertEqual(operator.post("/bridge/login", data={"csrf":csrf, "password":password}).status_code, 302)
+        return operator
+
+    def test_local_activation_only_and_csrf(self):
+        app = self.app(False)
+        client = app.test_client()
+        remote = {"REMOTE_ADDR":"192.168.10.20"}
+        local = client.get("/api/bridge/settings").json
+        self.assertTrue(local["editable"])
+        self.assertFalse(local["enabled"])
+        self.assertFalse(client.get("/api/bridge/settings", environ_overrides=remote).json["editable"])
+        payload = {"action":"enable", "password":"new-strong-password",
+                   "confirm_password":"new-strong-password", "csrf":local["csrf"]}
+        self.assertEqual(client.post("/api/bridge/settings", json=payload, environ_overrides=remote).status_code, 403)
+        self.assertEqual(client.post("/api/bridge/settings", json=payload, base_url="http://not-local.example").status_code, 403)
+        self.assertEqual(client.post("/api/bridge/settings", json={**payload,"csrf":"wrong"}).status_code, 403)
+        self.assertEqual(client.post("/api/bridge/settings", json=payload, headers={"Origin":"http://evil.example"}).status_code, 403)
+        saved = client.post("/api/bridge/settings", json=payload)
+        self.assertEqual(saved.status_code, 200)
+        self.assertTrue(saved.json["login_required"])
+        self.assertTrue(app.config["BRIDGE_DISPLAY_ENABLED"])
+        self.assertEqual(client.post("/api/action").status_code, 401)
+        self.assertEqual(client.get("/api/bridge/settings").status_code, 401)
+        self.assertEqual(client.get("/bridge").status_code, 200)
+        self.assertTrue(bridge.read_config(self.root)["generation"])
+        operator = self.login(app, "new-strong-password")
+        self.assertEqual(operator.get("/").status_code, 200)
+        self.assertEqual(self.login(self.app(False), "new-strong-password").get("/").status_code, 200)
+
+    def test_password_change_revokes_old_sessions_and_disable_is_protected(self):
+        app = self.app()
+        operator = self.login(app)
+        second = app.test_client()
+        with second.session_transaction() as session:
+            session["bridge_operator"] = True
+        self.assertEqual(second.get("/").status_code, 200)
+        local = operator.get("/api/bridge/settings").json
+        payload = {"action":"password", "current_password":"test-strong-password",
+                   "password":"rotated-strong-password", "confirm_password":"rotated-strong-password",
+                   "csrf":local["csrf"]}
+        self.assertEqual(operator.post("/api/bridge/settings", json={**payload,"current_password":"wrong"}).status_code, 400)
+        response = operator.post("/api/bridge/settings", json=payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json["login_required"])
+        self.assertEqual(second.post("/api/action").status_code, 401)
+        self.assertEqual(operator.post("/api/action").status_code, 401)
+        self.assertEqual(app.test_client().post("/api/bridge/settings", json=payload).status_code, 401)
+        app = self.app(False)
+        operator = self.login(app, "rotated-strong-password")
+        status = operator.get("/api/bridge/settings").json
+        disable = {"action":"disable", "csrf":status["csrf"],
+                   "current_password":"rotated-strong-password", "confirm_disable":True}
+        self.assertEqual(operator.post("/api/bridge/settings", json={**disable,"confirm_disable":False}).status_code, 400)
+        self.assertEqual(operator.post("/api/bridge/settings", json={**disable,"current_password":"wrong"}).status_code, 400)
+        self.assertEqual(operator.post("/api/bridge/settings", json=disable).status_code, 200)
+        self.assertFalse(app.config["BRIDGE_DISPLAY_ENABLED"])
+        self.assertFalse((self.root / bridge.CONFIG).exists())
+        self.assertEqual(app.test_client().get("/bridge").status_code, 404)
+        self.assertEqual(app.test_client().post("/api/action").status_code, 200)
 
 
 if __name__ == "__main__":
