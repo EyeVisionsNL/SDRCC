@@ -2,7 +2,7 @@ name: Bridge Display access and map regression
 
 on:
   push:
-    branches: [develop, 'feature/bridge-display-08077', 'feature/bridge-maintenance-08078']
+    branches: [develop, 'feature/bridge-display-08077', 'feature/bridge-maintenance-08078', 'feature/bridge-overlays-08079']
     paths:
       - 'core/bridge_display.py'
       - 'dashboard/app.py'
@@ -49,6 +49,7 @@ jobs:
           node --check dashboard/static/js/traffic_map_lab.js
           node scripts/validate_map_lab_boot.cjs
           node scripts/validate_map_lab_symbols.cjs
+          node scripts/validate_map_lab_symbols.cjs --bridge-view
       - name: Validate managed updater hashes and scope
         run: |
           python scripts/install/check_update.py . .

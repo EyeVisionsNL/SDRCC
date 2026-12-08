@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
+const bridgeTest = process.argv.includes("--bridge-view");
 
 const source = fs.readFileSync(
     path.join(__dirname, "../dashboard/static/js/traffic_map_lab.js"), "utf8");
@@ -73,7 +74,7 @@ assert(source.includes('sdrcc.mapLab.tracksEnabled'),
 
 const nodes = {};
 const node = id => nodes[id] ||= {
-    textContent: "", checked: true, listeners: {},
+    textContent: "", checked: true, listeners: {}, style: {},
     addEventListener(event, cb) {this.listeners[event] = cb;},
     setAttribute(name, value) {this[name] = value;},
     removeAttribute(name) {delete this[name];},
@@ -318,19 +319,36 @@ class FakeMap {
         constructor(...args) { super(...(args.length ? args : [clockNow])); }
         static now() { return clockNow; }
     }
+    const bridgePolls = [];
+    const photoRequests = [];
+    const sharedView = {center:[4.12,51.98],zoom:16,pitch:62,bearing:-22,mode3d:true,
+        speaker:true,trackMinutes:23,layers:{"layer-ais":true,"layer-adsb":false,"layer-tracks":true,
+            "show-names":false,"layer-station":true,"layer-vts":false,"layer-emergency":true,"layer-atis":true},
+        legend:{open:true,traffic:false,colours:true,scroll:240,autoFocus:true,focusZoom:16},
+        atis:{mmsi:"244555000",atis_code:"9244555000",event_id:"9244555000|old",
+            latitude:51.94,longitude:4.42,expiresAt:clockNow-60000,shipname:"MULTRATUG",imo:"",eni:""}};
     const fakeWindow = {
         localStorage: {
             getItem(key) { return stored.get(key) ?? null; },
             setItem(key, value) { stored.set(key, value); },
         },
         __maplibreMock: {Map: FakeMap, Popup: FakePopup, NavigationControl: class {}, ScaleControl: class {}},
-        setInterval() {},
+        setInterval(cb,ms) {if (bridgeTest && ms===2000) bridgePolls.push(cb);},
     };
     node("layer-tracks").checked = false; // HTML default: tracks are opt-in
+    if (bridgeTest) document.body = {dataset:{bridgeView:"1",bridgeEnabled:"1"}};
     const patched = source.replace(esm, "await Promise.resolve(window.__maplibreMock)");
     vm.runInNewContext(patched, {
         document, window: fakeWindow, setInterval() {}, Date: MockDate,
-        fetch: async url => {
+        fetch: async (url, opts) => {
+            if (bridgeTest) {
+                assert.notEqual(opts?.method,"POST","viewer must never publish");
+                if(url==="/api/bridge/state") return {ok:true,json:async()=>({ok:true,following:true,view:sharedView})};
+                if(url.startsWith("/api/traffic-voice/vessel-photo?")) {
+                    photoRequests.push(url);
+                    return {ok:true,json:async()=>({ok:true,image_url:"https://example.test/ship.jpg",source:"Test source",artist:"Test photographer"})};
+                }
+            }
             if (url.startsWith("/api/map-lab/ais-tracks?")) lastTrackUrl = url;
             return url === "/api/map-lab/vts-sectors"
             ? {ok:true, json:async () => vts}
@@ -364,6 +382,43 @@ class FakeMap {
     });
     await new Promise(resolve => setImmediate(resolve));
     assert(instance, "map must be constructed");
+    if (bridgeTest) {
+        instance.callbacks.load();
+        await new Promise(resolve => setImmediate(resolve));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(instance.camera,{center:[4.12,51.98],zoom:16,pitch:62,bearing:-22});
+        assert.equal(node("map-lab-legend").open,true);
+        assert.equal(node("traffic-layer-settings").open,false);
+        assert.equal(node("map-lab-colours").open,true);
+        assert.equal(node("map-lab-legend-content").scrollTop,240);
+        assert.equal(node("atis-auto-focus").checked,true);
+        assert.equal(node("atis-focus-zoom").value,"16");
+        assert.equal(node("layer-adsb").checked,false);
+        assert.equal(node("speaker-photo-panel").hidden,false);
+        assert.equal(node("speaker-photo-name").textContent,"MULTRATUG");
+        assert(photoRequests.some(url=>url.includes("mmsi=244555000")&&url.includes("shipname=MULTRATUG")));
+        assert.equal(instance.sources["sdrcc-atis"].data.features[0].properties.mmsi,"244555000");
+        assert.equal(node("atis-status").textContent,"Last ATIS match");
+        assert.equal(bridgePolls.length,1);
+        node("refresh-now").listeners.click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(instance.sources["sdrcc-atis"].data.features[0].properties.mmsi,"244555000");
+        sharedView.legend.open=false; sharedView.legend.colours=false;
+        sharedView.layers["layer-atis"]=false; sharedView.speaker=false;
+        await bridgePolls[0]();
+        assert.equal(node("map-lab-legend").open,false);
+        assert.equal(node("map-lab-colours").open,false);
+        assert.equal(node("speaker-photo-panel").hidden,true);
+        assert(instance.layoutChanges.some(row=>row.id==="sdrcc-atis-ring"&&row.value==="none"));
+        sharedView.atis=null;
+        await bridgePolls[0]();
+        assert.equal(instance.sources["sdrcc-atis"].data.features.length,0);
+        assert.equal(node("atis-status").textContent,"No active match");
+        assert(markup.includes("body.bridge-view .map-overlay-controls *"));
+        assert(markup.includes("aria-label=\"Map legend and actions\" {{ 'inert' if bridge_view else '' }}"));
+        console.log("PASS: operator-only legend, scroll, retained ATIS identity and photo; no viewer writes");
+        return;
+    }
     assert.equal(node("map-lab-legend").open, true, "stored legend preference ignored");
     node("map-lab-legend").open = false;
     node("map-lab-legend").listeners.toggle();
