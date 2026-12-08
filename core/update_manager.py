@@ -194,9 +194,17 @@ def ais_viewer_status():
         if state in ("configured", "verified"):
             if type(port) is not int or not 8120 <= port <= 8129:
                 return {"state":"blocked", "port":8119, "message":"Invalid saved AIS plugin viewer port; repair required."}
-            return {"state":state, "port":port, "message":str(raw.get("message", ""))[:250]}
-        if state in ("legacy", "blocked"):
-            return {"state":state, "port":8119, "message":str(raw.get("message", ""))[:250]}
+        elif state in ("legacy", "blocked"):
+            port = 8119
+        else:
+            return {"state":"pending", "port":8119, "message":"AIS plugin viewer setup pending."}
+        if state in ("legacy", "configured", "verified"):
+            from scripts.install.install_ais_mobile_plugin import ais_binary_identity
+            identity = ais_binary_identity()
+            if identity is not None and raw.get("binary_identity") != identity:
+                # Keep the last known port until a guarded repair verifies it.
+                return {"state":"pending", "port":port, "message":"AIS-Catcher executable changed or has not been checked by this release. Repair AIS map to verify the existing viewer."}
+        return {"state":state, "port":port, "message":str(raw.get("message", ""))[:250]}
     except (OSError, ValueError, AttributeError):
         pass
     return {"state":"pending", "port":8119, "message":"AIS plugin viewer setup pending."}

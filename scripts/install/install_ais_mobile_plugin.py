@@ -141,6 +141,19 @@ def select_viewer_port(value):
     raise ValueError("No free AIS plugin viewer port in 8120-8129; existing configuration preserved")
 
 
+def ais_binary_identity():
+    """Cheap executable identity; no execution or version guessing."""
+    binary = shutil.which("AIS-catcher")
+    if not binary:
+        return None
+    try:
+        resolved = Path(binary).resolve(strict=True)
+        info = resolved.stat()
+        return {"path": str(resolved), "size": info.st_size, "mtime_ns": info.st_mtime_ns}
+    except OSError:
+        return None
+
+
 def binary_needs_plugin_viewer():
     """Detect the upstream restriction instead of guessing an AIS version."""
     binary = shutil.which("AIS-catcher")
@@ -201,7 +214,7 @@ def write_viewer_status(state, message, *, status_file=VIEWER_STATUS, port=VIEWE
         raise ValueError("Invalid AIS plugin viewer status port")
     status_file.parent.mkdir(parents=True, exist_ok=True)
     data = {"state": state, "port": port if state in ("configured", "verified") else 8119,
-            "message": message}
+            "message": message, "binary_identity": ais_binary_identity()}
     fd, name = tempfile.mkstemp(prefix=".ais-viewer-", dir=status_file.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

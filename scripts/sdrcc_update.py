@@ -451,19 +451,14 @@ def install_optional_ais_mobile_plugin(project: Path, backup: Path) -> dict:
 
 
 def ais_viewer_setup_required(project, install_user):
+    # The dashboard and worker must agree about stale viewer status. Run the
+    # installed observer unprivileged; root migration still uses verified source.
     selection = run([project / "venv/bin/python", "-c",
-                     'from core.features import feature_enabled; print("yes" if feature_enabled("ais") else "no")'],
+                     'from core.update_manager import ais_viewer_setup_required; print("yes" if ais_viewer_setup_required() else "no")'],
                     cwd=project, user=install_user, timeout=30, check=True).stdout.strip()
-    if selection != "yes":
-        return False
-    try:
-        state = json.loads(Path("/var/lib/sdrcc/ais-plugin-viewer.json").read_text())
-        if state.get("state") == "legacy":
-            return False
-        port = state.get("port")
-        return state.get("state") not in ("configured", "verified") or type(port) is not int or not 8120 <= port <= 8129
-    except (OSError, ValueError, AttributeError):
-        return True
+    if selection not in ("yes", "no"):
+        raise RuntimeError("Could not verify AIS viewer repair requirement")
+    return selection == "yes"
 
 
 def repair_ais_viewer(source, project, install_user):

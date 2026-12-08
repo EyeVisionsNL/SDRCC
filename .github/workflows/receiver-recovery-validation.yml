@@ -36,6 +36,12 @@ jobs:
         python-version: ['3.12', '3.14']
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout exact currently released main version for upgrade fixture
+        uses: actions/checkout@v4
+        with:
+          ref: d223a13e1fe1a1ad627d3e6378283bdc35fa0fc0
+          path: .legacy-main
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -66,6 +72,9 @@ jobs:
           node scripts/validate_map_lab_symbols.cjs
       - name: Validate updater manifest against the complete source
         run: python scripts/install/check_update.py . .
+      - name: Actual main 0.70.15 updater compatibility and AIS version-change regression
+        run: |
+          SDRCC_LEGACY_MAIN="$PWD/.legacy-main" python -m unittest discover -s tests -p test_main_upgrade.py -v
       - name: Validate historical compatibility, mission recovery and update freshness
         run: |
           python scripts/validate_update_manifest_scope.py
