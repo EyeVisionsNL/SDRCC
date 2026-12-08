@@ -386,7 +386,7 @@ class FakeMap {
         instance.callbacks.load();
         await new Promise(resolve => setImmediate(resolve));
         await new Promise(resolve => setImmediate(resolve));
-        assert.deepEqual(instance.camera,{center:[4.12,51.98],zoom:16,pitch:62,bearing:-22});
+        assert.deepEqual(JSON.parse(JSON.stringify(instance.camera)),{center:[4.12,51.98],zoom:16,pitch:62,bearing:-22});
         assert.equal(node("map-lab-legend").open,true);
         assert.equal(node("traffic-layer-settings").open,false);
         assert.equal(node("map-lab-colours").open,true);
