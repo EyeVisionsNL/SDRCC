@@ -2,11 +2,16 @@ name: Bridge Display access and map regression
 
 on:
   push:
-    branches: [develop, 'feature/bridge-display-08077']
+    branches: [develop, 'feature/bridge-display-08077', 'feature/bridge-maintenance-08078']
     paths:
       - 'core/bridge_display.py'
       - 'dashboard/app.py'
       - 'dashboard/templates/bridge_display.html'
+      - 'dashboard/templates/index.html'
+      - 'dashboard/static/js/bridge_display.js'
+      - 'dashboard/static/css/bridge_display.css'
+      - 'tests/test_advanced_maintenance_layout.py'
+      - 'tests/validate_bridge_maintenance.cjs'
       - 'dashboard/templates/traffic_map_lab.html'
       - 'dashboard/static/js/traffic_map_lab.js'
       - 'scripts/test_bridge_display.py'
@@ -36,6 +41,9 @@ jobs:
         run: |
           python -m compileall -q core/bridge_display.py dashboard/app.py scripts/test_bridge_display.py
           python -m unittest -v scripts.test_bridge_display
+          python -m unittest discover -s tests -p test_advanced_maintenance_layout.py
+          node --check dashboard/static/js/bridge_display.js
+          node tests/validate_bridge_maintenance.cjs
       - name: Validate both map startup modes and existing vessel models
         run: |
           node --check dashboard/static/js/traffic_map_lab.js

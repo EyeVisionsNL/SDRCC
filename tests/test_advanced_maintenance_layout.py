@@ -69,6 +69,23 @@ class AdvancedMaintenanceLayout(unittest.TestCase):
         self.assertIn(".em-ha-disclosure:not([open]) > .em-ha-content", self.css)
         self.assertIn("em-ha-disclosure", self.html)
 
+    def test_bridge_display_is_nested_and_closed(self):
+        tag, attrs = self.tags.elements["bridge-display"]
+        self.assertEqual(tag, "details")
+        self.assertNotIn("open", attrs)
+        self.assertIn(("details", None), self.tags.element_parent["bridge-display"])
+        self.assertIn(("section", "tab-system"), self.tags.element_parent["bridge-display"])
+        for name in ("bridge-display-form", "bridge-display-save", "bridge-display-disable",
+                     "bridge-display-copy", "bridge-display-open", "bridge-display-logout",
+                     "bridge-display-sync", "bridge-display-password"):
+            self.assertIn(("details", "bridge-display"), self.tags.element_parent[name])
+        self.assertNotIn('href="/bridge/settings" class="radio-view-open-button"', self.html)
+        map_html = (ROOT / "dashboard/templates/traffic_map_lab.html").read_text(encoding="utf-8")
+        self.assertIn('id="bridge-publish"', map_html)
+        self.assertNotIn('href="/bridge/settings"', map_html)
+        self.assertIn("bridge_display.css?v={{ asset_version }}", self.html)
+        self.assertIn("bridge_display.js?v={{ asset_version }}", self.html)
+
     def test_unused_autostart_test_card_is_absent(self):
         self.assertNotIn('data-action="disable_sdrcc_autostart"', self.html)
         self.assertNotIn('id="sdrcc-autostart-result"', self.html)
