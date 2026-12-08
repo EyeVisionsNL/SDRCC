@@ -237,7 +237,25 @@ def register(app, root, asset_version):
         if config is not None and request.endpoint != "static":
             response.headers["Cache-Control"] = "no-store"
             response.headers["X-Content-Type-Options"] = "nosniff"
-            response.headers["X-Frame-Options"] = "DENY"
+            # The mobile shell embeds exactly these two same-origin operator
+            # views. Keep login, desktop dashboard, public Bridge and all
+            # other responses unframeable, including unauthenticated redirects.
+            mobile_embed = (
+                request.method in ("GET", "HEAD")
+                and response.status_code == 200
+                and authorized(config)
+                and (
+                    (request.endpoint == "index"
+                     and request.args.get("mobile_intelligence") == "1")
+                    or (request.endpoint == "traffic_map_lab"
+                        and request.args.get("mobile") == "1"
+                        and request.args.get("mode") == "3d")
+                )
+            )
+            response.headers["X-Frame-Options"] = "SAMEORIGIN" if mobile_embed else "DENY"
+            response.headers["Content-Security-Policy"] = (
+                "frame-ancestors 'self'" if mobile_embed else "frame-ancestors 'none'"
+            )
         return response
 
     @app.route("/bridge/login", methods=["GET", "POST"])
