@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDRCC · Bridge Display</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#061322;color:#eaf4fd}
+body{margin:0;padding:24px;min-height:100vh;box-sizing:border-box;display:grid;place-items:center}
+main{width:min(100%,560px);box-sizing:border-box;padding:24px;border:1px solid #2f5673;border-radius:12px;background:#0d2336;position:relative}
+main:before,main:after{content:"";position:absolute;width:18px;height:18px;pointer-events:none;border-color:#65c5ef;border-style:solid}
+main:before{top:-1px;left:-1px;border-width:2px 0 0 2px;border-radius:12px 0 0}
+main:after{bottom:-1px;right:-1px;border-width:0 2px 2px 0;border-radius:0 0 12px}
+h1{font-size:1.45rem;margin-top:0}p{color:#b9d6e8}a{color:#8edbf5}
+input,button{font:inherit;padding:9px 12px;border:1px solid #45728d;border-radius:7px;background:#163a54;color:#e9f7ff}
+input{display:block;width:100%;box-sizing:border-box;margin:7px 0 14px}button{cursor:pointer}
+code{overflow-wrap:anywhere;color:#a8e4fa}.error{color:#ffc5af}
+.actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:18px}
+</style>
+</head>
+<body><main>
+{% if page == 'login' %}
+<h1>SDRCC · Operator login</h1>
+<p>Enter the operator password to access SDRCC controls.</p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/bridge/login">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="operator-password">Operator password</label>
+<input id="operator-password" name="password" type="password" required maxlength="256" autocomplete="current-password">
+<button type="submit">Sign in</button>
+</form>
+<p><a href="/bridge">Open read-only Bridge View instead</a></p>
+{% else %}
+<h1>SDRCC · Bridge Display</h1>
+{% if enabled %}
+<p>Enabled · Operator login required · Read-only viewer available.</p>
+<p>On the operator map, choose <strong>Share to bridge</strong>. Position, zoom, pitch, bearing, 2D/3D, layers and track duration are synchronized. The last view is retained if the operator closes the map.</p>
+<p>Viewer URL: <code>{{ request.host_url }}bridge</code></p>
+<div class="actions"><a href="/map-lab">Open operator map</a><a href="/bridge" target="_blank" rel="noopener">Open Bridge View</a><a href="/">Dashboard</a></div>
+<form method="post" action="/bridge/logout" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Sign out</button></form>
+<p>Use a separate browser profile in kiosk mode on the display. Restrict direct AIS-Catcher and other service ports separately. Use HTTPS or an encrypted trusted network for operator access.</p>
+{% else %}
+<p>Disabled · Existing SDRCC access is unchanged.</p>
+<p>To enable operator authentication and Bridge View, run the following locally as the SDRCC installation user from the installation directory:</p>
+<p><code>venv/bin/python -m core.bridge_display enable</code></p>
+<p>For HTTPS deployments add <code>--secure-cookie</code>. Then restart <code>sdrcc.service</code>. Use a strong password. Existing clients will need to authenticate when enabled.</p>
+<p><a href="/">Return to dashboard</a></p>
+{% endif %}
+{% endif %}
+</main></body></html>

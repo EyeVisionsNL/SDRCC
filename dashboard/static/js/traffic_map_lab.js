@@ -2,8 +2,10 @@
 (async () => {
     "use strict";
     const el = id => document.getElementById(id);
+    const bridgeViewer = document.body?.dataset?.bridgeView === "1";
+    const bridgeEnabled = document.body?.dataset?.bridgeEnabled === "1";
     const mobileMapQuery = window.location ? new URLSearchParams(window.location.search) : null;
-    const mobileEmbedded3d = mobileMapQuery?.get("mobile") === "1"
+    const mobileEmbedded3d = !bridgeViewer && mobileMapQuery?.get("mobile") === "1"
         && mobileMapQuery?.get("mode") === "3d";
     // Preserve the selected AIS track window independently of the legend.
     const trackMinutesKey = "sdrcc.mapLab.trackMinutes";
@@ -78,6 +80,7 @@
     el("speaker-photo-hide").addEventListener("click",()=>setSpeakerVisible(false));
     speakerShow.addEventListener("click",()=>setSpeakerVisible(
         mobileEmbedded3d ? !speakerVisible : true));
+    if (bridgeViewer) speakerVisible = false;
     showSpeakerPanel();
     async function refreshSpeakerPhoto(match) {
         if(!speakerVisible) return;
@@ -156,13 +159,14 @@
             style: "https://tiles.openfreemap.org/styles/liberty",
             center: [4.35, 51.91], zoom: mobileEmbedded3d ? 15 : 11, pitch: 0,
             canvasContextAttributes: {antialias: true},
+            interactive: !bridgeViewer,
         });
     } catch (error) {
         setError("Map initialization failed: " + error.message
             + ". Check WebGL support; your existing SDRCC maps are unaffected.");
         return;
     }
-    map.addControl(new maplibregl.NavigationControl({showCompass: false}), "top-right");
+    if (!bridgeViewer) map.addControl(new maplibregl.NavigationControl({showCompass: false}), "top-right");
     map.addControl(new maplibregl.ScaleControl({maxWidth: 130}), "bottom-left");
     let loaded = false;
     let mode3d = mobileEmbedded3d;
@@ -1414,12 +1418,12 @@
             setTrackVisibility();
         }
     }
-    function setMode(three) {
+    function setMode(three, moveCamera = true) {
         mode3d = three;
         el("mode-2d").setAttribute("aria-pressed", String(!three));
         el("mode-3d").setAttribute("aria-pressed", String(three));
         if (!loaded) return;
-        map.easeTo({
+        if (moveCamera) map.easeTo({
             pitch: three ? 62 : 0,
             bearing: three ? -22 : 0,
             duration: 700,
@@ -2299,7 +2303,7 @@
         }
     }
     function focusNewAtisMatch(match) {
-        if (!match || !atisAutoFocus || !el("layer-atis").checked || !loaded
+        if (bridgeViewer || !match || !atisAutoFocus || !el("layer-atis").checked || !loaded
                 || Date.now() >= match.expiresAt) return;
         // Focus once per received ATIS event, even if the same vessel speaks
         // again; do not refocus old retained highlights or repeated polls.
@@ -2449,7 +2453,7 @@
             if (Array.isArray(data.center) && data.center.length === 2
                     && data.center.every(Number.isFinite)) {
                 stationCenter = data.center;
-                if (!initialCenterSet && loaded) {
+                if (!bridgeViewer && !initialCenterSet && loaded) {
                     map.jumpTo({center: stationCenter});
                     initialCenterSet = true;
                 }
@@ -2520,6 +2524,7 @@
         setAlertVisibility();
         setMode(mode3d);
         void refresh();
+        if (bridgeViewer) void pollBridge();
     });
     // Zoom changes the label style only when crossing the close-up
     // threshold, never on every frame; 2D always keeps normal nameplates.
@@ -2596,6 +2601,107 @@
         setLayerVisibility("adsb", el("layer-adsb").checked);
     });
     el("refresh-now").addEventListener("click", refresh);
+    // The viewer consumes GET only. An authenticated operator explicitly
+    // claims sharing; this never starts, stops or reserves any receiver.
+    const bridgeLayers = ["layer-ais","layer-adsb","layer-tracks","show-names",
+        "layer-station","layer-vts","layer-emergency","layer-atis"];
+    let bridgeBusy = false, sharing = false, claimBridge = false;
+    let lastBridgeSent = "", lastBridgeAt = 0, lastBridgeApplied = "";
+    const publisher = "map-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+    function bridgeSnapshot() {
+        const c = map.getCenter();
+        const lon = ((c.lng + 180) % 360 + 360) % 360 - 180;
+        return {center:[lon,c.lat], zoom:map.getZoom(), pitch:map.getPitch(),
+            bearing:((map.getBearing()+180)%360+360)%360-180,
+            mode3d, speaker:speakerVisible, trackMinutes,
+            layers:Object.fromEntries(bridgeLayers.map(id=>[id,el(id).checked]))};
+    }
+    function applyBridge(view) {
+        const signature = JSON.stringify(view);
+        if (signature === lastBridgeApplied) return;
+        const oldTracks = el("layer-tracks").checked;
+        const oldAis = el("layer-ais").checked;
+        const oldMinutes = trackMinutes;
+        for (const id of bridgeLayers) el(id).checked = view.layers[id];
+        trackMinutes = view.trackMinutes;
+        el("track-duration").value = String(trackMinutes);
+        el("track-duration-value").textContent = trackMinutes + " min";
+        if (mode3d !== view.mode3d) setMode(view.mode3d, false);
+        setLayerVisibility("ais", el("layer-ais").checked);
+        setLayerVisibility("adsb", el("layer-adsb").checked);
+        setAuxVisibility("station", el("layer-station").checked);
+        setAuxVisibility("vts", el("layer-vts").checked);
+        setAlertVisibility();
+        setTrackVisibility();
+        if (oldTracks !== el("layer-tracks").checked ||
+                oldAis !== el("layer-ais").checked || oldMinutes !== trackMinutes) {
+            trackRequestSequence++;
+            if (el("layer-tracks").checked && el("layer-ais").checked) void loadAllTracks();
+            else map.getSource("sdrcc-ais-track").setData(empty);
+        }
+        if (speakerVisible !== view.speaker) {
+            speakerVisible = view.speaker;
+            ++speakerRequest; speakerIdentity = ""; speakerRetryAt = 0;
+            showSpeakerPanel();
+            if (speakerVisible) void refreshSpeakerPhoto(atisTarget);
+        }
+        map.jumpTo({center:view.center,zoom:view.zoom,pitch:view.pitch,bearing:view.bearing});
+        lastBridgeApplied = signature;
+    }
+    async function pollBridge() {
+        if (!bridgeViewer || !loaded || bridgeBusy) return;
+        bridgeBusy = true;
+        try {
+            const response = await fetch("/api/bridge/state", {cache:"no-store"});
+            if (!response.ok) throw new Error("Bridge HTTP " + response.status);
+            const data = await response.json();
+            if (data.view) applyBridge(data.view);
+            el("bridge-view-status").textContent = !data.view ? "Waiting for operator view…"
+                : data.following ? "Following operator" : "Last saved view · operator not sharing";
+            el("bridge-counts").textContent = el("legend-mini-status").textContent
+                + " · " + el("feed-status").textContent;
+        } catch (_) {
+            el("bridge-view-status").textContent = "Connection lost · last view retained";
+        } finally { bridgeBusy = false; }
+    }
+    function sharingStatus(message) {
+        el("bridge-publish").setAttribute("aria-pressed", String(sharing));
+        el("bridge-publish").textContent = sharing ? "Stop sharing" : "Share to bridge";
+        el("bridge-publish-status").textContent = message;
+    }
+    async function publishBridge() {
+        if (!sharing || !loaded || bridgeBusy) return;
+        const view = bridgeSnapshot();
+        const signature = JSON.stringify(view);
+        if (!claimBridge && signature === lastBridgeSent && Date.now()-lastBridgeAt < 8000) return;
+        bridgeBusy = true;
+        try {
+            const response = await fetch("/api/bridge/state", {method:"POST",
+                headers:{"Content-Type":"application/json"},
+                body:JSON.stringify({publisher,claim:claimBridge,view})});
+            if (response.status === 401 || response.status === 403 || response.status === 409) {
+                sharing = false;
+                sharingStatus(response.status === 409 ? "Another operator map is sharing"
+                    : "Operator login required");
+                return;
+            }
+            if (!response.ok) throw new Error("Bridge HTTP " + response.status);
+            claimBridge = false;
+            lastBridgeSent = signature; lastBridgeAt = Date.now();
+            sharingStatus(sharing ? "Sharing live view" : "Sharing stopped");
+        } catch (_) { if (sharing) sharingStatus("Reconnecting…"); }
+        finally { bridgeBusy = false; }
+    }
+    if (bridgeViewer) window.setInterval(pollBridge, 2000);
+    else if (bridgeEnabled && !mobileEmbedded3d && el("bridge-publish")) {
+        el("bridge-publish").addEventListener("click", () => {
+            sharing = !sharing;
+            claimBridge = sharing;
+            sharingStatus(sharing ? "Connecting…" : "Sharing stopped");
+            if (sharing) void publishBridge();
+        });
+        window.setInterval(publishBridge, 2000);
+    }
     window.setInterval(refresh, 10000);
     window.setInterval(tickHighlights, 650);
 })();

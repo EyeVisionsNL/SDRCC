@@ -115,18 +115,38 @@ body.mobile-map-embed #map{height:100dvh;min-height:0}
   body.mobile-map-embed .speaker-photo-panel{width:min(232px,calc(100% - 24px));max-height:min(36dvh,230px);overflow-y:auto}
 }
 body.mobile-map-embed .map-caption{display:none}
+body.bridge-view .layout{padding:0}
+body.bridge-view .viewer{border:0;border-radius:0}
+body.bridge-view #map{height:100dvh;min-height:0;pointer-events:none}
+body.bridge-view .map-tools,body.bridge-view .map-overlay-controls,body.bridge-view .map-caption{display:none!important}
+body.bridge-view .speaker-photo-panel{pointer-events:none;top:82px}
+body.bridge-view .speaker-photo-heading button{display:none}
+.bridge-status{position:absolute;top:10px;left:10px;z-index:11;padding:8px 12px;background:#0d2438ed;border:1px solid #44728d;border-radius:9px;color:#eaf4fd;font-size:.82rem;pointer-events:none}
+.bridge-status strong{display:block;color:#9be2f4}
+.bridge-settings-link{color:#bce9fa;text-decoration:none;padding:6px;pointer-events:auto;font-size:.8rem}
+#bridge-publish-status{pointer-events:none;color:#b9d6e8;font-size:.75rem}
 </style>
 <script defer src="{{ url_for('static', filename='js/traffic_map_rws.js') }}?v={{ asset_version }}"></script>
 <script type="module" src="{{ url_for('static', filename='js/traffic_map_lab.js') }}?v={{ asset_version }}"></script>
 </head>
-<body class="{{ 'mobile-map-embed' if request.args.get('mobile') == '1' else '' }}">
+<body class="{{ 'bridge-view' if bridge_view else ('mobile-map-embed' if request.args.get('mobile') == '1' else '') }}" data-bridge-view="{{ '1' if bridge_view else '0' }}" data-bridge-enabled="{{ '1' if bridge_enabled else '0' }}">
 <div class="layout">
   <section class="viewer" aria-label="SDRCC AIS and ADS-B 2D/3D traffic map">
     <div class="map-stage">
-      <div id="map" aria-label="Map of ships and aircraft"></div>
+      <div id="map" aria-label="Map of ships and aircraft" {{ 'inert' if bridge_view else '' }}></div>
+      {% if bridge_view %}
+      <div class="bridge-status" aria-live="polite"><strong>Bridge View · READ ONLY</strong><span id="bridge-view-status">Waiting for operator view…</span><div id="bridge-counts"></div></div>
+      {% endif %}
       <div class="map-tools" role="group" aria-label="Map mode">
         <button type="button" id="mode-2d" aria-pressed="true">▣ 2D map</button>
         <button type="button" id="mode-3d" aria-pressed="false">◩ 3D</button>
+        {% if not bridge_view and request.args.get('mobile') != '1' %}
+        <a href="/bridge/settings" class="bridge-settings-link" target="_blank" rel="noopener">Bridge Display</a>
+        {% if bridge_enabled %}
+        <button type="button" id="bridge-publish" aria-pressed="false">Share to bridge</button>
+        <span id="bridge-publish-status" role="status"></span>
+        {% endif %}
+        {% endif %}
       </div>
       <div class="map-overlay-controls" role="group" aria-label="Map legend and actions">
         <details id="map-lab-legend" class="map-legend" aria-label="Map layers and legend">
@@ -178,7 +198,7 @@ body.mobile-map-embed .map-caption{display:none}
         <button type="button" id="refresh-now" class="map-refresh-control" title="Refresh map data" aria-label="Refresh map data">↻</button>
         <button type="button" id="speaker-photo-show" class="speaker-photo-toggle" aria-controls="speaker-photo-panel" aria-expanded="false" aria-pressed="false" {{ '' if request.args.get('mobile') == '1' else 'hidden' }}>🚢 Photo</button>
       </div>
-      <aside id="speaker-photo-panel" class="speaker-photo-panel" aria-label="Possible speaker vessel photo" {{ 'hidden' if request.args.get('mobile') == '1' else '' }}>
+      <aside id="speaker-photo-panel" {{ 'inert' if bridge_view else '' }} class="speaker-photo-panel" aria-label="Possible speaker vessel photo" {{ 'hidden' if request.args.get('mobile') == '1' else '' }}>
         <div class="speaker-photo-heading"><strong>🚢 Photo</strong><button type="button" id="speaker-photo-hide" aria-label="Hide speaker photo">Hide</button></div>
         <a id="speaker-photo-link" class="speaker-photo-link" target="_blank" rel="noopener noreferrer"><img id="speaker-photo-image" class="speaker-photo-image" alt="" hidden></a>
         <span id="speaker-photo-name" class="speaker-photo-name">Waiting for validated Marine ATIS…</span>

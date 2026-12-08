@@ -85,6 +85,8 @@ from core import update_manager
 from core import external_updates
 
 app = Flask(__name__)
+from core import bridge_display
+bridge_display.register(app, PROJECT_ROOT, update_manager.installed_version)
 
 # Optional AI: imports only; no model, download, database or worker at startup.
 from core.local_ai import bp as local_ai_blueprint
@@ -2662,7 +2664,8 @@ def index():
 @app.route("/map-lab")
 def traffic_map_lab():
     """Standalone, read-only ADS-B/AIS 2D/3D preview."""
-    return render_template("traffic_map_lab.html", asset_version=update_manager.installed_version())
+    return render_template("traffic_map_lab.html", asset_version=update_manager.installed_version(),
+                           bridge_view=False, bridge_enabled=app.config["BRIDGE_DISPLAY_ENABLED"])
 
 
 @app.route("/api/map-lab/traffic")
