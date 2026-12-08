@@ -77,6 +77,7 @@ class BridgeAccessTests(unittest.TestCase):
             Path(__file__).resolve().parent.parent / "dashboard/templates"))
         bridge.register(app, self.root, lambda: "test")
         app.add_url_rule("/", "index", lambda: "operator")
+        app.add_url_rule("/map-lab", "traffic_map_lab", lambda: "operator map")
         app.add_url_rule("/api/status", "api_status", lambda: "health")
         app.add_url_rule("/api/action", "action", lambda: "changed", methods=["POST"])
         app.add_url_rule("/api/map-lab/traffic", "api_traffic_map_lab", lambda: "traffic")
@@ -100,6 +101,39 @@ class BridgeAccessTests(unittest.TestCase):
         self.assertEqual(client.post("/api/action", environ_overrides=remote).status_code, 401)
         self.assertEqual(client.post("/api/bridge/state", json={"view":view()}, environ_overrides=remote).status_code, 401)
         self.assertIsNone(client.get("/api/bridge/state").json["view"])
+
+    def test_mobile_embeds_require_operator_and_same_origin(self):
+        app = self.app()
+        operator = self.login(app)
+        anonymous = app.test_client()
+        remote = {"REMOTE_ADDR": "192.168.10.20"}
+        # These are the exact iframe URLs used by the existing mobile app.
+        mobile = (Path(__file__).resolve().parents[1] /
+                  "dashboard/static/mobile/index.html").read_text()
+        urls = ("/map-lab?mode=3d&mobile=1", "/?mobile_intelligence=1")
+        for url in urls:
+            self.assertIn(url, mobile)
+            with self.subTest(url=url):
+                denied = anonymous.get(url, environ_overrides=remote)
+                self.assertEqual(denied.status_code, 302)
+                self.assertEqual(denied.headers["X-Frame-Options"], "DENY")
+                self.assertEqual(denied.headers["Content-Security-Policy"], "frame-ancestors 'none'")
+                allowed = operator.get(url, environ_overrides=remote,
+                    headers={"Sec-Fetch-Site":"same-origin", "Sec-Fetch-Dest":"iframe"})
+                self.assertEqual(allowed.status_code, 200)
+                self.assertEqual(allowed.headers["X-Frame-Options"], "SAMEORIGIN")
+                self.assertEqual(allowed.headers["Content-Security-Policy"], "frame-ancestors 'self'")
+                self.assertEqual(allowed.headers["Cache-Control"], "no-store")
+        for url in ("/", "/map-lab", "/map-lab?mobile=1",
+                    "/map-lab?mode=2d&mobile=1", "/bridge",
+                    "/bridge/login?mobile_intelligence=1", "/api/status?mobile_intelligence=1"):
+            with self.subTest(protected=url):
+                response = operator.get(url, environ_overrides=remote)
+                self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+                self.assertEqual(response.headers["Content-Security-Policy"], "frame-ancestors 'none'")
+        self.assertEqual(anonymous.post("/api/action", environ_overrides=remote).status_code, 401)
+        self.assertEqual(operator.post("/api/action", headers={
+            "Origin":"https://other.example", "Sec-Fetch-Site":"cross-site"}).status_code, 403)
 
     def test_login_publish_and_persistence(self):
         app = self.app()
