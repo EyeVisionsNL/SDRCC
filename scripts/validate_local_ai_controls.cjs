@@ -12,19 +12,25 @@ const root = path.join(__dirname, "..");
     const button = section.match(new RegExp('<button[^>]*id="local-ai-'+id+'"[^>]*>'))?.[0];
     assert(button?.includes("data-local-ai-control"), "AI button missing isolation: "+id);
   }
-  const ai = {disabled:true,classList:{remove(){throw Error("AI controls touched by service refresh");}}};
-  const generic = {disabled:true,classList:{remove(){}}};
+  const makeButton = (action, disabled=true) => ({action,disabled,classList:{remove(){},add(){}}});
+  const ai = makeButton(null), generic = makeButton(null);
+  const start = makeButton("start_ais"), stop = makeButton("stop_ais",false);
+  const buttons = [ai,generic,start,stop];
+  const owned = ["start_ais","stop_ais","start_adsb","stop_adsb","start_ais_control","stop_ais_control","scheduler_auto","scheduler_manual","scheduler_paused"];
   global.document = {
     querySelectorAll(selector) {
-      assert.equal(selector,".control-button:not([data-local-ai-control])");
-      return [generic];
+      const expected = owned.map(action=>'[data-action="'+action+'"]');
+      assert.deepEqual(selector.split(","),expected,"Service refresh must own only decoder and scheduler actions");
+      return buttons.filter(button=>expected.includes('[data-action="'+button.action+'"]'));
     },
-    querySelector(){return null;}
+    querySelector(selector){return buttons.find(button=>selector==='[data-action="'+button.action+'"]')||null;}
   };
   const module = await import("data:text/javascript;base64,"+Buffer.from(services).toString("base64"));
-  module.updateServiceButtons({});
+  module.updateServiceButtons({ais:{can_start:true,can_stop:false}});
   assert.equal(ai.disabled,true);
-  assert.equal(generic.disabled,false);
+  assert.equal(generic.disabled,true,"Pending non-service controls must stay disabled");
+  assert.equal(start.disabled,false);
+  assert.equal(stop.disabled,true);
   const ui=fs.readFileSync(path.join(root,"dashboard/static/js/local_ai.js"),"utf8");
   assert(ui.includes('install.hidden = !s || s.installed;'));
   assert(ui.includes('install.style.display = install.hidden ? "none" : "";'));
