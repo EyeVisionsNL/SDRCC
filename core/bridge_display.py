@@ -10,6 +10,7 @@ import getpass
 import json
 import math
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -67,7 +68,7 @@ def validate_view(value):
     minutes = value.get("trackMinutes")
     if type(minutes) is not int or not 1 <= minutes <= 60:
         raise ValueError("Invalid track duration")
-    return {
+    result = {
         "center": [number(center[0], -180, 180), number(center[1], -85.051129, 85.051129)],
         "zoom": number(value.get("zoom"), 0, 24),
         "pitch": number(value.get("pitch"), 0, 85),
@@ -75,6 +76,45 @@ def validate_view(value):
         "mode3d": value["mode3d"], "speaker": value["speaker"],
         "trackMinutes": minutes, "layers": {key: layers[key] for key in LAYERS},
     }
+    # Optional extensions keep 0.80.77/78 stored views and older operator tabs
+    # readable. No URL, HTML, or command is accepted from a publisher.
+    if "legend" in value:
+        legend = value["legend"]
+        if not isinstance(legend, dict) or set(legend) != {
+                "open", "traffic", "colours", "scroll", "autoFocus", "focusZoom"}:
+            raise ValueError("Invalid legend")
+        for key in ("open", "traffic", "colours", "autoFocus"):
+            if type(legend[key]) is not bool:
+                raise ValueError("Invalid legend flag")
+        if type(legend["focusZoom"]) is not int or not 11 <= legend["focusZoom"] <= 18:
+            raise ValueError("Invalid focus zoom")
+        result["legend"] = {**legend, "scroll": number(legend["scroll"], 0, 100000)}
+    if "atis" in value:
+        match = value["atis"]
+        if match is None:
+            result["atis"] = None
+        else:
+            if not isinstance(match, dict):
+                raise ValueError("Invalid ATIS match")
+            def string(key, maximum):
+                val = match.get(key, "")
+                if not isinstance(val, str) or len(val) > maximum:
+                    raise ValueError("Invalid ATIS field")
+                return val
+            mmsi = string("mmsi", 9)
+            code = string("atis_code", 10)
+            event = string("event_id", 100)
+            if not re.fullmatch(r"[0-9]{9}", mmsi) or not re.fullmatch(r"9[0-9]{9}", code) or not event:
+                raise ValueError("Invalid ATIS identity")
+            result["atis"] = {
+                "mmsi": mmsi, "atis_code": code, "event_id": event,
+                "latitude": number(match.get("latitude"), -90, 90),
+                "longitude": number(match.get("longitude"), -180, 180),
+                "expiresAt": number(match.get("expiresAt"), 0, 4102444800000),
+                "shipname": string("shipname", 160), "imo": string("imo", 20),
+                "eni": string("eni", 20),
+            }
+    return result
 
 
 def read_config(root):

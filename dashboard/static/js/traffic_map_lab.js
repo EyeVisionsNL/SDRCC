@@ -24,10 +24,13 @@
     catch (_) { el("layer-tracks").checked = false; }
     const trafficGroup=el("traffic-layer-settings");
     const trafficGroupKey="sdrcc.mapLab.trafficLayersOpen";
+    const coloursGroup = el("map-lab-colours");
+    const legendContent = el("map-lab-legend-content");
     if(trafficGroup){
         try { trafficGroup.open=window.localStorage.getItem(trafficGroupKey)!=="0"; }
         catch (_) { trafficGroup.open=true; }
         trafficGroup.addEventListener("toggle",()=>{
+            if (bridgeViewer) return;
             try {window.localStorage.setItem(trafficGroupKey,trafficGroup.open?"1":"0");}
             catch (_) { /* Map layer controls remain operable without storage. */ }
         });
@@ -36,7 +39,7 @@
     // a small default-closed panel that remembers the user's preference.
     const legend = el("map-lab-legend");
     if (legend) {
-        if (mobileEmbedded3d) {
+        if (mobileEmbedded3d || bridgeViewer) {
             // Start every fullscreen mobile map session with the map unobstructed.
             legend.open = false;
         } else {
@@ -44,7 +47,7 @@
             catch (_) { /* Storage is optional, so the map stays available. */ }
         }
         legend.addEventListener("toggle", () => {
-            if (mobileEmbedded3d) return;
+            if (mobileEmbedded3d || bridgeViewer) return;
             try { window.localStorage.setItem("sdrcc.mapLab.legendOpen", legend.open ? "1" : "0"); }
             catch (_) { /* Browser storage may be disabled. */ }
         });
@@ -71,6 +74,7 @@
         speakerShow.setAttribute("aria-expanded", String(speakerVisible));
     }
     function setSpeakerVisible(value) {
+        if (bridgeViewer) return;
         speakerVisible = value;
         ++speakerRequest; speakerIdentity = ""; speakerRetryAt = 0;
         try { window.localStorage.setItem(speakerPhotoKey,value?"1":"0"); } catch (_) {}
@@ -88,9 +92,9 @@
         const name=el("speaker-photo-name"),credit=el("speaker-photo-credit");
         const mmsi=String(match?.mmsi||"");
         const ship=latestShips.find(row=>String(row.id)===mmsi);
-        const shipname=String(ship?.name||match?.shipname||match?.callsign||"").trim();
-        const imo=String(ship?.imo||match?.imo||"").trim();
-        const eni=String(ship?.eni||match?.eni||"").trim();
+        const shipname=String((bridgeViewer ? match?.shipname : ship?.name||match?.shipname||match?.callsign)||"").trim();
+        const imo=String((bridgeViewer ? match?.imo : ship?.imo||match?.imo)||"").trim();
+        const eni=String((bridgeViewer ? match?.eni : ship?.eni||match?.eni)||"").trim();
         const identity=[mmsi,shipname.toUpperCase(),imo,eni].join("|");
         if(!/^\d{9}$/.test(mmsi) || !match) {
             ++speakerRequest; speakerIdentity="";
@@ -2341,7 +2345,7 @@
             // Do not erase the last match when the backend's 30s TTL ends.
             // The last known matched vessel remains ringed (and pulsing) until
             // a different reception event passes the same strict validation.
-            if (match && /^\d{9}$/.test(String(match.mmsi || ""))
+            if (!bridgeViewer && match && /^\d{9}$/.test(String(match.mmsi || ""))
                     && typeof match.event_id === "string" && match.event_id.length > 0
                     && validHighlightLocation(match)
                     && Number.isFinite(match.remaining_seconds)
@@ -2608,12 +2612,26 @@
     let bridgeBusy = false, sharing = false, claimBridge = false;
     let lastBridgeSent = "", lastBridgeAt = 0, lastBridgeApplied = "";
     const publisher = "map-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+    function bridgeAtisSnapshot() {
+        if (!atisTarget) return null;
+        const ship = latestShips.find(row=>String(row.id)===atisTarget.mmsi);
+        return {mmsi:atisTarget.mmsi,atis_code:String(atisTarget.atis_code||""),
+            event_id:String(atisTarget.event_id||""),latitude:atisTarget.latitude,
+            longitude:atisTarget.longitude,expiresAt:atisTarget.expiresAt,
+            shipname:String(ship?.name||atisTarget.shipname||atisTarget.callsign||"").trim().slice(0,160),
+            imo:String(ship?.imo||atisTarget.imo||"").trim().slice(0,20),
+            eni:String(ship?.eni||atisTarget.eni||"").trim().slice(0,20)};
+    }
     function bridgeSnapshot() {
         const c = map.getCenter();
         const lon = ((c.lng + 180) % 360 + 360) % 360 - 180;
         return {center:[lon,c.lat], zoom:map.getZoom(), pitch:map.getPitch(),
             bearing:((map.getBearing()+180)%360+360)%360-180,
             mode3d, speaker:speakerVisible, trackMinutes,
+            legend:{open:!!legend?.open,traffic:!!trafficGroup?.open,
+                colours:!!coloursGroup?.open,scroll:Math.max(0,Math.round(legendContent?.scrollTop||0)),
+                autoFocus:atisAutoFocus,focusZoom:atisFocusZoom},
+            atis:bridgeAtisSnapshot(),
             layers:Object.fromEntries(bridgeLayers.map(id=>[id,el(id).checked]))};
     }
     function applyBridge(view) {
@@ -2639,12 +2657,29 @@
             if (el("layer-tracks").checked && el("layer-ais").checked) void loadAllTracks();
             else map.getSource("sdrcc-ais-track").setData(empty);
         }
-        if (speakerVisible !== view.speaker) {
+        if (view.legend) {
+            legend.open = view.legend.open;
+            trafficGroup.open = view.legend.traffic;
+            coloursGroup.open = view.legend.colours;
+            atisAutoFocus = view.legend.autoFocus;
+            atisFocusZoom = view.legend.focusZoom;
+            el("atis-auto-focus").checked = atisAutoFocus;
+            el("atis-focus-zoom").value = String(atisFocusZoom);
+            el("atis-focus-zoom-value").textContent = String(atisFocusZoom);
+            if (legend.open) legendContent.scrollTop = view.legend.scroll;
+        }
+        // Only the operator's validated last match is retained on Bridge.
+        // A newly connected viewer may have missed the original 30s event.
+        const newAtis = view.atis || null;
+        const matchChanged = JSON.stringify(newAtis) !== JSON.stringify(atisTarget);
+        if (matchChanged) atisTarget = newAtis;
+        if (speakerVisible !== view.speaker || matchChanged) {
             speakerVisible = view.speaker;
             ++speakerRequest; speakerIdentity = ""; speakerRetryAt = 0;
             showSpeakerPanel();
             if (speakerVisible) void refreshSpeakerPhoto(atisTarget);
         }
+        tickHighlights();
         initialCenterSet = true;
         map.jumpTo({center:view.center,zoom:view.zoom,pitch:view.pitch,bearing:view.bearing});
         lastBridgeApplied = signature;

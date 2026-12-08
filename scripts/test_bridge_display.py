@@ -32,6 +32,27 @@ class BridgeStateTests(unittest.TestCase):
             self.assertTrue(restored.publish("operator-123", False, view()))
             self.assertTrue(restored.snapshot()["following"])
 
+    def test_legend_and_retained_atis_roundtrip(self):
+        legend = dict(open=True, traffic=False, colours=True, scroll=240,
+                      autoFocus=True, focusZoom=16)
+        match = dict(mmsi="244555000", atis_code="9244555000", event_id="9244555000|test",
+                     latitude=51.9, longitude=4.2, expiresAt=1790000000000,
+                     shipname="Test vessel", imo="", eni="")
+        extended = {**view(), "legend":legend, "atis":match}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / bridge.VIEW
+            store = bridge.ViewStore(path)
+            self.assertTrue(store.publish("operator-123", True, extended))
+            self.assertEqual(bridge.ViewStore(path).snapshot()["view"], extended)
+            self.assertTrue(store.publish("operator-123", False, {**extended, "atis":None}))
+            self.assertIsNone(store.snapshot()["view"]["atis"])
+        for bad in ({"legend":{**legend, "scroll":-1}}, {"legend":{**legend,"focusZoom":99}},
+                    {"atis":{**match,"mmsi":"bad"}}, {"atis":{**match,"latitude":91}},
+                    {"atis":{**match,"shipname":"x"*161}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                bridge.validate_view({**extended, **bad})
+        self.assertEqual(bridge.validate_view(view()), view())
+
     def test_reject_invalid_values(self):
         for bad in ({"zoom":999}, {"pitch":float("nan")}, {"layers":{}},
                     {"trackMinutes":0}, {"center":[999,0]}, {"mode3d":"yes"}):
