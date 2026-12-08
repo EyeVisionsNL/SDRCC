@@ -683,7 +683,6 @@
                         <h2>🎚 Weather / METEOR Settings</h2>
                         <p class="muted">RF and SatDump options for the next METEOR mission.</p>
                     </div>
-{% endif %}
                     <span class="radio-status-v0540g is-planned">NEXT MISSION</span>
                 </div>
                 <form id="weather-rf-form" class="rf-settings-form">
@@ -757,6 +756,7 @@
                 <p id="iss-voice-settings-result" class="radio-settings-result-v0540g">Smart measures the 50 kHz ISS channel before recording and holds one gain for the full pass, bounded to 25.4 dB. The configured fallback is used if the probe cannot find a clear signal or fails; overload caps the selected gain at that fallback. Automatic uses the RTL-SDR's built-in gain control.</p>
             </section>
         </div>
+{% endif %}
     </div>
 </section>
 
