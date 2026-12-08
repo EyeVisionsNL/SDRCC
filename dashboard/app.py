@@ -82,7 +82,6 @@ from core import hf_monitor as hf_monitor_core
 from core import hf_monitor_backend
 from core import hf_monitor_controller
 from core import update_manager
-from core import external_updates
 
 app = Flask(__name__)
 from core import bridge_display
@@ -5051,12 +5050,6 @@ def _prepare_receiver_work_for_update():
             "reservations": receiver_manager.get_status().get("canonical_reservations") or {},
             "binding": receiver_manager.binding_status(),
         }
-
-
-@app.route("/api/external-updates", methods=["GET"])
-def api_external_updates():
-    """Read only locally installed versions; never download or install packages."""
-    return jsonify(external_updates.snapshot())
 
 
 @app.route("/api/update/install", methods=["POST"])

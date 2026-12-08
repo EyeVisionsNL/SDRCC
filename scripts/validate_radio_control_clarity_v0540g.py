@@ -206,8 +206,8 @@ def main() -> None:
 
     check(
         "v=0.54.0g" in html
-        and 'radio.js?v=0.63.10' in html,
-        "Radio assets use the v0.63.10 cache bust",
+        and 'radio.js?v={{ asset_version }}' in html,
+        "Radio assets use the installed release cache key",
     )
     print("VALIDATION PASS: SDRCC v0.54.0g Radio Control Clarity and ISS Voice Squelch")
 
