@@ -40,6 +40,7 @@
     <link rel="stylesheet" href="/static/css/dashboard_polish.css?v={{ asset_version }}">
     <link rel="stylesheet" href="/static/css/local_ai.css?v={{ asset_version }}">
     <link rel="stylesheet" href="/static/css/emergency_monitor.css?v=0.67.25">
+    <link rel="stylesheet" href="/static/css/bridge_display.css?v={{ asset_version }}">
 </head>
 <body data-ais-viewer-port="{{ ais_viewer_port|default(8119) }}">
 {% set mobile_intelligence = request.args.get('mobile_intelligence') == '1' %}
@@ -464,6 +465,49 @@
                         </div>
                     </form>
                 </section>
+                <details class="system-maintenance-group-v0540f bridge-display-panel" id="bridge-display" aria-labelledby="bridge-display-title">
+                    <summary class="bridge-display-summary">
+                        <span class="system-maintenance-copy-v0540f">
+                            <strong id="bridge-display-title">▣ Bridge Display</strong>
+                            <small>Read-only synchronized traffic map for an additional display.</small>
+                        </span>
+                        <span id="bridge-display-badge" class="bridge-display-badge" data-state="unknown" role="status">CHECKING</span>
+                    </summary>
+                    <div class="bridge-display-content">
+                        <div class="bridge-display-grid">
+                            <div class="bridge-display-tile"><span>Operator access</span><strong id="bridge-display-auth">Checking…</strong></div>
+                            <div class="bridge-display-tile"><span>Map synchronization</span><strong id="bridge-display-sync">Checking…</strong></div>
+                        </div>
+                        <div class="bridge-display-url-block" id="bridge-display-viewer" hidden>
+                            <label for="bridge-display-url">Bridge View URL</label>
+                            <div class="bridge-display-url-row">
+                                <input id="bridge-display-url" readonly aria-label="Bridge View URL">
+                                <button type="button" class="control-button" id="bridge-display-copy">Copy URL</button>
+                                <button type="button" class="control-button" id="bridge-display-open">Open Bridge View ↗</button>
+                            </div>
+                            <p class="muted" id="bridge-display-url-note">Use a separate browser profile on the display. Never sign in as operator there.</p>
+                            <p class="muted">Use Share to bridge in the 2D/3D map to choose the shared position, zoom and layers.</p>
+                        </div>
+                        <form id="bridge-display-form" class="bridge-display-form" hidden>
+                            <div class="bridge-display-fields">
+                                <label id="bridge-display-current-row" hidden><span>Current operator password</span>
+                                    <input id="bridge-display-current" type="password" maxlength="256" autocomplete="current-password"></label>
+                                <label><span>New operator password (min. 14 characters)</span>
+                                    <input id="bridge-display-password" type="password" minlength="14" maxlength="256" autocomplete="new-password"></label>
+                                <label><span>Confirm new password</span>
+                                    <input id="bridge-display-confirm" type="password" minlength="14" maxlength="256" autocomplete="new-password"></label>
+                            </div>
+                            <div class="bridge-display-actions">
+                                <button type="submit" class="control-button" id="bridge-display-save">Enable Bridge Display</button>
+                                <button type="button" class="control-button danger" id="bridge-display-disable" hidden>Disable Bridge Display</button>
+                                <button type="button" class="control-button" id="bridge-display-logout" hidden>Sign out</button>
+                            </div>
+                        </form>
+                        <p id="bridge-display-setup-note" class="muted" hidden>First activation is only available from a browser on the SDRCC host (http://127.0.0.1:8080). Once enabled, sign in to manage it remotely.</p>
+                        <p class="bridge-display-warning">Use HTTPS or a trusted encrypted network for operator access. Restrict separate AIS-Catcher, readsb and other service ports from the viewer network. The Android app does not yet support operator login.</p>
+                        <p class="control-result" id="bridge-display-result" role="status" aria-live="polite">Reading Bridge Display configuration…</p>
+                    </div>
+                </details>
                 <section class="system-maintenance-group-v0540f" data-control-scope="sdrcc-update" aria-labelledby="sdrcc-update-title">
                     <div class="system-maintenance-heading-v0540f">
                         <div>
@@ -715,7 +759,6 @@
             <p class="muted">Live overview of aviation, maritime traffic and satellite reception.</p>
         </div>
         <a href="/map-lab" class="radio-view-open-button radio-view-map-link" target="_blank" rel="noopener noreferrer">🌐 2D/3D Map ↗</a>
-        <a href="/bridge/settings" class="radio-view-open-button" target="_blank" rel="noopener noreferrer">▣ Bridge Display ↗</a>
         <span id="radio-view-status" class="radio-view-status">Live overview</span>
     </section>
 
@@ -2078,6 +2121,7 @@
 <script src="/static/js/emergency_monitor.js?v=0.67.18"></script>
 <script src="/static/js/update_manager.js?v={{ asset_version }}"></script>
 <script src="/static/js/external_updates.js?v={{ asset_version }}"></script>
+<script src="/static/js/bridge_display.js?v={{ asset_version }}"></script>
 <script src="/static/js/mission_recordings.js?v=0.63.5"></script>
 <script src="/static/js/radio.js?v=0.63.11"></script>
 <script src="/static/js/runtime_diagnostics.js?v=0.54.0g"></script>

@@ -123,7 +123,6 @@ body.bridge-view .speaker-photo-panel{pointer-events:none;top:82px}
 body.bridge-view .speaker-photo-heading button{display:none}
 .bridge-status{position:absolute;top:10px;left:10px;z-index:11;padding:8px 12px;background:#0d2438ed;border:1px solid #44728d;border-radius:9px;color:#eaf4fd;font-size:.82rem;pointer-events:none}
 .bridge-status strong{display:block;color:#9be2f4}
-.bridge-settings-link{color:#bce9fa;text-decoration:none;padding:6px;pointer-events:auto;font-size:.8rem}
 #bridge-publish-status{pointer-events:none;color:#b9d6e8;font-size:.75rem}
 </style>
 <script defer src="{{ url_for('static', filename='js/traffic_map_rws.js') }}?v={{ asset_version }}"></script>
@@ -140,12 +139,9 @@ body.bridge-view .speaker-photo-heading button{display:none}
       <div class="map-tools" role="group" aria-label="Map mode">
         <button type="button" id="mode-2d" aria-pressed="true">▣ 2D map</button>
         <button type="button" id="mode-3d" aria-pressed="false">◩ 3D</button>
-        {% if not bridge_view and request.args.get('mobile') != '1' %}
-        <a href="/bridge/settings" class="bridge-settings-link" target="_blank" rel="noopener">Bridge Display</a>
-        {% if bridge_enabled %}
+        {% if not bridge_view and request.args.get('mobile') != '1' and bridge_enabled %}
         <button type="button" id="bridge-publish" aria-pressed="false">Share to bridge</button>
         <span id="bridge-publish-status" role="status"></span>
-        {% endif %}
         {% endif %}
       </div>
       <div class="map-overlay-controls" role="group" aria-label="Map legend and actions">

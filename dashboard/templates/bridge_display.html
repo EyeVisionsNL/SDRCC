@@ -30,21 +30,5 @@ code{overflow-wrap:anywhere;color:#a8e4fa}.error{color:#ffc5af}
 <button type="submit">Sign in</button>
 </form>
 <p><a href="/bridge">Open read-only Bridge View instead</a></p>
-{% else %}
-<h1>SDRCC · Bridge Display</h1>
-{% if enabled %}
-<p>Enabled · Operator login required · Read-only viewer available.</p>
-<p>On the operator map, choose <strong>Share to bridge</strong>. Position, zoom, pitch, bearing, 2D/3D, layers and track duration are synchronized. The last view is retained if the operator closes the map.</p>
-<p>Viewer URL: <code>{{ request.host_url }}bridge</code></p>
-<div class="actions"><a href="/map-lab">Open operator map</a><a href="/bridge" target="_blank" rel="noopener">Open Bridge View</a><a href="/">Dashboard</a></div>
-<form method="post" action="/bridge/logout" class="actions"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Sign out</button></form>
-<p>Use a separate browser profile in kiosk mode on the display. Restrict direct AIS-Catcher and other service ports separately. Use HTTPS or an encrypted trusted network for operator access.</p>
-{% else %}
-<p>Disabled · Existing SDRCC access is unchanged.</p>
-<p>To enable operator authentication and Bridge View, run the following locally as the SDRCC installation user from the installation directory:</p>
-<p><code>venv/bin/python -m core.bridge_display enable</code></p>
-<p>For HTTPS deployments add <code>--secure-cookie</code>. Then restart <code>sdrcc.service</code>. Use a strong password. Existing clients will need to authenticate when enabled.</p>
-<p><a href="/">Return to dashboard</a></p>
-{% endif %}
 {% endif %}
 </main></body></html>
