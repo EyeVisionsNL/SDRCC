@@ -1224,12 +1224,9 @@ def bind_hardware(*, privileged_apply, service_state, mapping=None):
             raise RuntimeError('Pending replacement is no longer connected')
         changed = [key for key in changes if candidate[key] != current[key]]
         policy_changed = target_manual_unbound != manual_unbound
-        if not changed and not pending:
-            if policy_changed:
-                state['manual_unbound'] = sorted(target_manual_unbound)
-                _save_state(state)
-                _binding_message = 'Hardware binding preference updated'
-                return {'ok': True, 'changed': True, 'bindings': candidate}
+        # A manual re-apply of the same serial is an explicit repair request.
+        # The automatic watcher must never restart healthy services on a no-op.
+        if not changed and not pending and mapping is None and not policy_changed:
             return {'ok': True, 'changed': False, 'bindings': candidate}
         if state['reservations']:
             raise RuntimeError('Waiting for the existing mission/session to release its reservation')
@@ -1256,19 +1253,32 @@ def bind_hardware(*, privileged_apply, service_state, mapping=None):
         serials = {role: candidate.get(key, '') for role, key in ids.items()}
         from core.features import feature_enabled
         selected_roles=[role for role in ('ais','adsb') if feature_enabled(role)]
-        if selected_roles and all(serials[role] for role in selected_roles):
-            result = privileged_apply(*(serials[role] if role in selected_roles else '' for role in ('ais','adsb')))
+        # Synchronize every bound, selected decoder independently. An omitted
+        # decoder is left untouched by the helper, which requires it to be stopped.
+        # Never pass a placeholder or stale serial for an explicitly unbound role.
+        synchronized = [role for role in selected_roles if serials[role]]
+        deferred = [role for role in selected_roles if not serials[role]]
+        adapter_changed = False
+        if synchronized:
+            result = privileged_apply(*(serials[role] if role in synchronized else '' for role in ('ais','adsb')))
             if not result.get('ok'):
                 _binding_message = 'ACTION_REQUIRED: ' + str(result.get('message', 'External service configuration failed'))
                 raise RuntimeError(_binding_message)
+            adapter_changed = bool(result.get('changed'))
         receiver_registry.write_bindings(candidate)
         receiver_authority.invalidate_cache()
         state = _load_state()
         state['binding_transaction'] = None
         state['manual_unbound'] = sorted(target_manual_unbound)
         _save_state(state)
-        _binding_message = 'Hardware bindings updated; roles and reception settings preserved'
-        return {'ok': True, 'changed': True, 'bindings': candidate}
+        _binding_message = 'Hardware bindings saved; receiver roles preserved.'
+        if synchronized:
+            _binding_message += ' Decoder configuration synchronized: ' + ', '.join(role.upper() for role in synchronized) + '.'
+        if deferred:
+            _binding_message += ' Waiting for a hardware binding: ' + ', '.join(role.upper() for role in deferred) + '.'
+        return {'ok': True, 'changed': bool(changed or pending or policy_changed or adapter_changed),
+                'bindings': candidate, 'synchronized_roles': synchronized,
+                'deferred_roles': deferred, 'message': _binding_message}
 
 
 def hardware_tick(*, service_state, service_action, wait_for_service, stop_receiver, privileged_apply):

@@ -60,6 +60,7 @@
     let editing = false;
     let recovering = false;
     let recoveryFeedback = "";
+    let bindingFeedback = "";
     function render(data) {
         if (editing || recovering) return;
         const root = document.getElementById("receiver-inventory");
@@ -102,8 +103,8 @@
         const detected = hardware.receivers || [];
         root.insertAdjacentHTML("beforeend", `<article class="receiver-inventory-item receiver-hardware-panel">
             <div class="receiver-hardware-head">
-                <div><h3>Receiver hardware</h3><p>${esc(data.binding?.message || hardware.error || "")}</p></div>
-                <button type="button" id="receiver-binding-edit">Change bindings</button>
+                <div><h3>Receiver hardware bindings</h3><p>Physical USB serials only. Change reception roles in Radio Control → Receiver Assignments.</p><p>${esc(bindingFeedback || data.binding?.message || hardware.error || "")}</p></div>
+                <button type="button" id="receiver-binding-edit">Change hardware bindings</button>
             </div>
             <div class="receiver-hardware-bindings">
                 ${items.filter(r => r.enabled).map(r => `<div class="receiver-hardware-binding">
@@ -121,7 +122,7 @@
                     <option value="__UNBOUND__">No binding (UNBOUND)</option>
                     ${detected.filter(d => d.serial).map(d => `<option value="${esc(d.serial)}">${esc(d.serial)} · ${esc(d.description)}</option>`).join("")}</select></label>`).join("")}
                 </div>
-                <div class="receiver-binding-actions"><p>Stop reception on receivers being changed. Roles and settings are retained.</p>
+                <div class="receiver-binding-actions"><p>Use this for replacement dongles or moving USB serials between slots. Stop reception on receivers being changed. Roles and settings are retained; bound decoder serials are synchronized.</p>
                 <span><button type="submit">Apply bindings</button><button type="button" id="receiver-binding-cancel">Cancel</button></span></div>
                 <p id="receiver-binding-result" role="status"></p>
             </form></article>`);
@@ -153,6 +154,7 @@
         });
         document.getElementById("receiver-binding-edit").onclick = () => {
             editing = true;
+            bindingFeedback = "";
             document.getElementById("receiver-binding-form").hidden = false;
         };
         document.getElementById("receiver-binding-cancel").onclick = () => { editing = false; load(); };
@@ -173,7 +175,8 @@
             try {
                 const response = await fetch("/api/receiver-bindings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({bindings})});
                 const result = await response.json();
-                if (!result.ok) throw new Error(result.message || "Binding failed");
+                if (!response.ok || !result.ok) throw new Error(result.message || "Binding failed");
+                bindingFeedback = result.message || "Hardware bindings saved.";
                 editing = false;
                 await load();
             } catch (error) { resultElement.textContent = error.message; }

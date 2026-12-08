@@ -63,7 +63,8 @@ def receiver_configured(value):
     if not isinstance(receivers, list):
         return False
     active = [r for r in receivers if isinstance(r, dict)
-              and r.get('active', True) not in (False, 'off', 'false')]
+              and r.get('active') is not False
+              and str(r.get('active', '')).strip().lower() not in ('off', 'false')]
     if len(active) != 1:
         return False
     receiver = active[0]

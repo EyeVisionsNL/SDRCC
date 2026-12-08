@@ -115,16 +115,12 @@ def _read_ais_config_serial() -> tuple[str | None, str | None]:
     for item in receivers:
         if not isinstance(item, dict):
             continue
-        if str(item.get("input") or "").strip().upper() != "RTLSDR":
+        if item.get("active") is False or str(item.get("active", "")).strip().lower() in {"off", "false"}:
             continue
-        if item.get("active") is False:
-            continue
-        serial = str(item.get("serial") or "").strip()
-        if serial:
-            candidates.append(serial)
-    if len(candidates) != 1:
-        return None, f"verwacht één actieve RTLSDR-configuratie, gevonden {len(candidates)}"
-    return candidates[0], None
+        candidates.append(item)
+    if len(candidates) != 1 or str(candidates[0].get("input") or "").strip().upper() != "RTLSDR":
+        return None, f"verwacht één actieve RTLSDR-configuratie, gevonden {len(candidates)} actieve inputs"
+    return str(candidates[0].get("serial") or "").strip(), None
 
 
 def _read_process_cmdline(pid: int) -> list[str]:

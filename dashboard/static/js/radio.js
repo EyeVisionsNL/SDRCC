@@ -69,7 +69,10 @@
             return `<div class="assignment-runtime-role" data-state="${escapeHtml(state.toLowerCase())}">
                 <span>${escapeHtml(roleLabel(role))}</span>
                 <strong>Configured ${escapeHtml(configured)} · Runtime ${escapeHtml(verified)}</strong>
-                <small>${escapeHtml(state)}</small>
+                <small>${escapeHtml(state)}${item.kind === "service" && state !== "DISABLED"
+                    ? " · Expected serial " + escapeHtml(item.expected_serial || "UNBOUND") +
+                      " · Decoder serial " + escapeHtml(item.service_config_serial || "UNKNOWN")
+                    : ""}</small>
             </div>`;
         }).join("");
     }
@@ -277,10 +280,19 @@
                 throw new Error((data.message || `HTTP ${response.status}`) + rollback);
             }
             editing.assignment.dirty = false;
-            populateAssignmentPolicy(data.verification || await getReceiverAuthority());
-            setText("assignment-policy-result", data.changed
-                ? "Assignments applied, services synchronized and runtime verified."
-                : "Assignments were already synchronized.");
+            const verification = data.verification || await getReceiverAuthority();
+            populateAssignmentPolicy(verification);
+            const prefix = data.changed ? "Assignments saved." : "Assignments unchanged.";
+            const decoderRoles = Object.values(verification.roles || {}).filter(item => item.kind === "service" && item.verification !== "DISABLED");
+            const unresolved = decoderRoles.filter(item => item.configuration_drift || (item.runtime_active && !item.runtime_verified));
+            if (unresolved.length || !verification.roles) {
+                setText("assignment-policy-result", prefix + " Decoder verification needs attention: " +
+                    (unresolved.map(item => roleLabel(item.role)).join(", ") || "status unavailable") + ".");
+            } else if (decoderRoles.some(item => item.runtime_active)) {
+                setText("assignment-policy-result", prefix + " Decoder configuration synchronized; active decoder runtime verified.");
+            } else {
+                setText("assignment-policy-result", prefix + " Decoder configuration synchronized; inactive decoders will be verified when started.");
+            }
         } catch (error) {
             setText("assignment-policy-result", `Apply failed: ${error.message}`);
         } finally {

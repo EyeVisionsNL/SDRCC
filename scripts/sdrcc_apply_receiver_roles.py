@@ -129,10 +129,10 @@ def active_ais_receiver(payload: dict[str, Any]) -> dict[str, Any]:
     candidates = [
         item for item in receivers
         if isinstance(item, dict)
-        and str(item.get("input") or "").strip().upper() == "RTLSDR"
         and item.get("active") is not False
+        and str(item.get("active", "")).strip().lower() not in {"off", "false"}
     ]
-    if len(candidates) != 1:
+    if len(candidates) != 1 or str(candidates[0].get("input") or "").strip().upper() != "RTLSDR":
         raise ApplyError(
             f"Verwacht één actieve AIS RTLSDR-configuratie, gevonden {len(candidates)}"
         )
@@ -361,6 +361,14 @@ def apply(ais_serial: str, adsb_serial: str) -> dict[str, Any]:
             systemctl("start", AIS_CONTROL_SERVICE)
             wait_state(AIS_CONTROL_SERVICE, True)
 
+        # Fail within the transaction, not after reporting a successful swap.
+        # Running decoders must still agree with the new serial after restoration.
+        runtime_verified = {
+            "ais": not states.get(AIS_SERVICE) or ais_runtime_serial() == ais_serial,
+            "adsb": not states.get(READSB_SERVICE) or readsb_runtime_serial() == adsb_serial,
+        }
+        if not all(runtime_verified.values()):
+            raise ApplyError("Runtime serienummer niet bevestigd na receiverwisseling")
         return {
             "ok": True,
             "version": VERSION,
@@ -372,10 +380,7 @@ def apply(ais_serial: str, adsb_serial: str) -> dict[str, Any]:
             "previous_adsb_serial": current_adsb,
             "backup": str(backup),
             "service_states_preserved": True,
-            "runtime_verified": {
-                "ais": not states.get(AIS_SERVICE) or ais_runtime_serial() == ais_serial,
-                "adsb": not states.get(READSB_SERVICE) or readsb_runtime_serial() == adsb_serial,
-            },
+            "runtime_verified": runtime_verified,
         }
     except Exception as error:
         rollback_errors = []
