@@ -43,3 +43,5 @@
 #tab-reception-analytics .rx-toolbar .rx-reset-all{min-width:142px;border-color:#a94e60;color:#fecdd3;background:rgba(103,26,46,.38)}
 #tab-reception-analytics .rx-toolbar .rx-reset-all:hover:not(:disabled){background:rgba(148,37,58,.46);border-color:#f87171;color:#fff1f2}
 #tab-reception-analytics .rx-toolbar .rx-reset-all:disabled{opacity:.55;cursor:wait}
+
+#tab-reception-analytics .rx-columns[data-panel-count="1"]{grid-template-columns:minmax(0,1fr)}

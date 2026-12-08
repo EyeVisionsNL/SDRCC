@@ -40,11 +40,18 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install isolated test dependency
-        run: python -m pip install --disable-pip-version-check PyYAML
+        run: python -m pip install --disable-pip-version-check PyYAML Jinja2
       - name: Compile all deployed Python and update scripts
         run: python -m compileall -q core dashboard scripts
       - name: Verify receiver UI JavaScript syntax
         run: node --check dashboard/static/js/receiver_inventory.js
+      - name: Validate optional dashboard combinations and control ownership
+        run: |
+          python -m unittest discover -s tests -p test_dashboard_feature_layout.py -v
+          node --check dashboard/static/js/radio.js
+          node --check dashboard/static/js/radio_view.js
+          node --check dashboard/static/js/reception_analytics.js
+          node scripts/validate_dashboard_optional_ui.cjs
       - name: Existing receiver and update preflight (36 cases)
         run: python scripts/validate_receiver_flexibility_v0560q.py
       - name: Guarded manual and automatic receiver recovery tests

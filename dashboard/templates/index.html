@@ -20,7 +20,7 @@
     <link rel="stylesheet" href="/static/css/runtime_diagnostics.css?v=0.54.0g">
     <link rel="stylesheet" href="/static/css/history.css?v=0.56.0x-r9">
     <link rel="stylesheet" href="/static/css/mission_sounds.css?v=0.68.0">
-    <link rel="stylesheet" href="/static/css/radio_view.css?v=0.68.44">
+    <link rel="stylesheet" href="/static/css/radio_view.css?v={{ asset_version }}">
     <link rel="stylesheet" href="/static/css/mission_planner.css?v=0.65.1">
     <link rel="stylesheet" href="/static/css/mission_analytics.css?v=0.54.0k-r1">
     <link rel="stylesheet" href="/static/css/mission_control_v034.css?v=0.54.0e">
@@ -103,10 +103,17 @@
     <div class="brand-block"><img class="brand-logo" src="/static/assets/sdrcc.png?v=0.56.0x-r3" alt="SDRCC logo"><div class="brand-copy"><div class="brand-title-row"><h1>SDRCC <span aria-hidden="true">–</span> SDR Control Center</h1></div><p>Listen · Decode · Analyze · Share</p><div class="topbar-status" aria-label="Dashboard live status"><span class="status-dot"></span><span>LIVE</span></div></div></div>
 </header>
 
+{% set has_ais = features.ais|default(true) %}
+{% set has_adsb = features.adsb|default(true) %}
+{% set has_satellite = features.satellite|default(false) %}
+{% set has_voice = features.traffic_voice|default(false) %}
+{% set has_radio = features.radio_receiver|default(false) %}
+{% set has_view = has_ais or has_adsb or has_satellite %}
+{% set has_activity = has_view or has_voice or has_radio %}
 <nav class="tabs">
     <button class="tab-button active" data-tab="system">🖥 System</button>
     <button class="tab-button" data-tab="radio">📻 Radio Control</button>
-    <button class="tab-button" data-tab="radio-view">🌐 Radio View</button>
+{% if has_view %}    <button class="tab-button" data-tab="radio-view">🌐 Radio View</button>{% endif %}
 {% if features.traffic_voice %}    <button class="tab-button" data-tab="traffic-voice">🎙 Traffic Voice</button>{% endif %}
 {% if features.radio_receiver %}    <button class="tab-button" data-tab="hf-monitor">〰 Radio Receiver</button>{% endif %}
 {% if features.satellite %}    <button class="tab-button" data-tab="mission">🛰 Mission Control</button>{% endif %}
@@ -115,7 +122,7 @@
 {% if features.satellite %}    <button class="tab-button" data-tab="history">🗂 Mission History</button>{% endif %}
 {% if features.satellite %}    <button class="tab-button" data-tab="mission-analytics">📊 Mission Analytics</button>{% endif %}
     <button class="tab-button" data-tab="intelligence">🧠 Intelligence <span id="local-ai-anomaly-count" class="ai-alert-count" hidden></span></button>
-    <button class="tab-button" data-tab="reception-analytics">📈 Reception Analytics</button>
+{% if has_activity %}    <button class="tab-button" data-tab="reception-analytics">📈 Reception Analytics</button>{% endif %}
     <button class="tab-button" data-tab="logs">📜 Logs</button>
 </nav>
 
@@ -304,6 +311,7 @@
             <div id="receiver-inventory" class="receiver-inventory-grid" aria-live="polite"><div class="receiver-inventory-empty">Loading Receiver Inventory...</div></div>
             <p id="receiver-inventory-status" class="muted receiver-inventory-status">Source: Receiver Registry and Receiver Runtime.</p>
         </section>
+{% if has_ais or has_adsb %}
         <section class="card system-service-control-card compact-card" aria-labelledby="system-service-control-title">
             <div class="section-heading-row system-section-heading-v0540f">
                 <div>
@@ -313,6 +321,7 @@
                 <span class="system-section-badge-v0540f">MANUAL CONTROL</span>
             </div>
             <div class="system-service-controls">
+{% if has_ais %}
                 <article class="system-service-row is-loading" id="system-service-ais">
                     <div class="system-service-copy">
                         <div class="system-service-label">
@@ -326,6 +335,8 @@
                         <button type="button" class="control-button" data-action="stop_ais">■ Stop</button>
                     </div>
                 </article>
+{% endif %}
+{% if has_adsb %}
                 <article class="system-service-row is-loading" id="system-service-adsb">
                     <div class="system-service-copy">
                         <div class="system-service-label">
@@ -339,8 +350,10 @@
                         <button type="button" class="control-button" data-action="stop_adsb">■ Stop</button>
                     </div>
                 </article>
+{% endif %}
             </div>
         </section>
+{% endif %}
         <details class="card system-maintenance-card-v0540f" data-control-scope="system">
             <summary class="system-maintenance-summary-v0540f">
                 <span class="system-maintenance-copy-v0540f">
@@ -609,6 +622,7 @@
             </div>
         </section>
 
+{% if has_view %}
         <section class="card radio-card assignment-preview-card mission-assignment-card radio-panel-v0540g is-authority">
             <div class="section-heading-row radio-heading-v0540g">
                 <div>
@@ -620,30 +634,38 @@
             <form id="receiver-assignments-form" class="assignment-policy-form receiver-assignments-form">
                 <fieldset>
                     <legend>Configured receiver</legend>
+{% if has_satellite %}
                     <label>Weather / METEOR
                         <select id="receiver-assignment-weather">
                             <option value="sdr1">SDR1</option>
                             <option value="sdr2">SDR2</option>
                         </select>
                     </label>
+{% endif %}
+{% if has_ais %}
                     <label>AIS
                         <select {% if not features.ais|default(true) %}disabled{% endif %} data-decoder-selected="{{ 'true' if features.ais|default(true) else 'false' }}" id="receiver-assignment-ais">
                             <option value="sdr1">SDR1</option>
                             <option value="sdr2">SDR2</option>
                         </select>
                     </label>
+{% endif %}
+{% if has_adsb %}
                     <label>ADS-B
                         <select {% if not features.adsb|default(true) %}disabled{% endif %} data-decoder-selected="{{ 'true' if features.adsb|default(true) else 'false' }}" id="receiver-assignment-adsb">
                             <option value="sdr1">SDR1</option>
                             <option value="sdr2">SDR2</option>
                         </select>
                     </label>
+{% endif %}
+{% if has_satellite %}
                     <label>ISS Voice
                         <select id="receiver-assignment-iss-voice">
                             <option value="sdr1">SDR1</option>
                             <option value="sdr2">SDR2</option>
                         </select>
                     </label>
+{% endif %}
                     <button type="submit" class="control-button">Apply assignments</button>
                 </fieldset>
             </form>
@@ -651,7 +673,9 @@
             <div id="assignment-authority-drift" class="assignment-authority-drift" hidden aria-live="polite"></div>
             <div id="assignment-policy-runtime" class="assignment-policy-runtime" aria-live="polite"></div>
         </section>
+{% endif %}
 
+{% if has_satellite %}
         <div class="radio-settings-grid-v0540g">
             <section class="card radio-card rf-settings-card radio-panel-v0540g is-weather">
                 <div class="section-heading-row radio-heading-v0540g">
@@ -659,6 +683,7 @@
                         <h2>🎚 Weather / METEOR Settings</h2>
                         <p class="muted">RF and SatDump options for the next METEOR mission.</p>
                     </div>
+{% endif %}
                     <span class="radio-status-v0540g is-planned">NEXT MISSION</span>
                 </div>
                 <form id="weather-rf-form" class="rf-settings-form">
@@ -735,17 +760,19 @@
     </div>
 </section>
 
+{% if has_view %}
 <section class="tab-page" id="tab-radio-view">
     <section class="radio-view-header card">
         <div>
             <h2>🌐 Radio View</h2>
             <p class="muted">Live overview of aviation, maritime traffic and satellite reception.</p>
         </div>
-        <a href="/map-lab" class="radio-view-open-button radio-view-map-link" target="_blank" rel="noopener noreferrer">🌐 2D/3D Map ↗</a>
+{% if has_ais or has_adsb %}        <a href="/map-lab" class="radio-view-open-button radio-view-map-link" target="_blank" rel="noopener noreferrer">🌐 2D/3D Map ↗</a>{% endif %}
         <span id="radio-view-status" class="radio-view-status">Live overview</span>
     </section>
 
-    <div class="radio-view-grid{% if not features.satellite %} without-satellite{% endif %}">
+    <div class="radio-view-grid{% if not features.satellite %} without-satellite{% endif %}" data-panel-count="{{ (has_ais|int) + (has_adsb|int) + (has_satellite|int) }}">
+{% if has_adsb %}
         <article class="card radio-view-panel is-adsb">
             <div class="radio-view-panel-heading">
                 <div>
@@ -760,7 +787,9 @@
             </div>
             <a id="radio-view-adsb-open" class="radio-view-open-button" target="_blank" rel="noopener noreferrer">Open full ADS-B Viewer ↗</a>
         </article>
+{% endif %}
 
+{% if has_ais %}
         <article class="card radio-view-panel is-ais">
             <div class="radio-view-panel-heading">
                 <div>
@@ -775,6 +804,7 @@
             </div>
             <a id="radio-view-ais-open" class="radio-view-open-button" target="_blank" rel="noopener noreferrer">Open full AIS Viewer ↗</a>
         </article>
+{% endif %}
 
 {% if features.satellite %}
         <article class="card radio-view-panel radio-view-satellite-panel is-satellite">
@@ -825,6 +855,7 @@
     </div>
 </section>
 
+{% endif %}
 <section class="tab-page" id="tab-traffic-voice">
     <div class="traffic-voice-page">
         <section class="card traffic-voice-header">
@@ -1318,6 +1349,7 @@
 </section>
 
 
+{% if has_activity %}
 <section class="tab-page" id="tab-reception-analytics">
 <div class="rx-page">
 <header class="card rx-header"><div><span class="rx-eyebrow">RECEIVER PERFORMANCE · LOCAL HISTORY</span>
@@ -1326,9 +1358,11 @@
 <option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option></select>
 <button type="button" class="control-button" id="analytics-refresh">↻ Refresh</button>
 <button type="button" class="control-button rx-reset-all" id="analytics-reset-all"
-    title="Clear Reception Analytics and Marine ATIS statistics"
+    title="Clear all stored Reception Analytics and ATIS history, including hidden features"
     aria-label="Reset all Reception Analytics statistics">↺ Reset All Stats</button></div></header>
-<div class="rx-columns">
+{% if has_adsb or has_ais %}
+<div class="rx-columns" data-panel-count="{{ (has_adsb|int) + (has_ais|int) }}">
+{% if has_adsb %}
 <section class="card rx-panel rx-panel--adsb">
 <div class="rx-panel-title"><div><h3>✈ ADS-B Reception</h3><p>readsb · aircraft seen in the last 60 seconds</p></div><span class="rx-status">AVIATION</span></div>
 <div class="rx-metrics">
@@ -1338,6 +1372,8 @@
 <div class="rx-plot"><h4>Aircraft in range</h4><p>Mean number of aircraft per time interval</p><svg id="rx-adsb-count"></svg></div>
 <div class="rx-plot"><h4>Received messages</h4><p>Messages per second</p><svg id="rx-adsb-messages"></svg></div>
 </section>
+{% endif %}
+{% if has_ais %}
 <section class="card rx-panel rx-panel--ais">
 <div class="rx-panel-title"><div><h3>🚢 AIS Reception</h3><p>AIS-Catcher targets versus recently verified vessel positions</p></div><span class="rx-status" id="rx-ais-status">VERIFYING</span></div>
 <div class="rx-metrics rx-metrics--four">
@@ -1351,7 +1387,11 @@
 <svg id="rx-ais-count"></svg>
 <p id="rx-ais-coverage" class="rx-history-coverage">Checking historical coverage and gaps between receiver versions…</p></div>
 <div class="rx-plot"><h4>Received messages</h4><p>Messages per second</p><svg id="rx-ais-messages"></svg></div>
-</section></div>
+</section>
+{% endif %}
+</div>
+{% endif %}
+{% if has_voice and has_ais %}
 <section class="card rx-panel rx-panel--atis" aria-label="Marine Traffic ATIS statistics">
 <div class="rx-panel-title"><div><h3>🎙 Marine Traffic · ATIS Statistics</h3>
 <p>Detected ATIS signals, decoded identities and automatically found vessel photographs</p></div>
@@ -1366,22 +1406,24 @@
 <span>Photo match rate: <strong id="rx-atis-photo-rate">—</strong></span></div>
 <p class="rx-note" id="rx-atis-note">ATIS reception is measured by the decoder. From v0.69.23 SDRCC looks up credited vessel photos automatically after a validated ATIS/AIS match, even while a 3D map or another tab is open. A found photo means a credited source returned an image, not that a browser displayed it. Earlier browser-only photo counts are excluded.</p>
 </section>
+{% endif %}
 <section class="card rx-panel rx-panel--activity">
 <div class="rx-panel-title"><div><h3>◷ Receiver activity timeline</h3><p>Understand when other SDRCC functions were running</p></div><span class="rx-status">ACTIVITY CONTEXT</span></div>
 <div class="rx-activity-meta">
-<span class="rx-key"><span class="rx-dot" style="--key-color:#a78bfa"></span>Satellite mission <strong id="rx-mission-minutes">—</strong> min</span>
-<span class="rx-key"><span class="rx-dot" style="--key-color:#2dd4bf"></span>Marine Traffic <strong id="rx-marine-minutes">—</strong> min</span>
-<span class="rx-key"><span class="rx-dot" style="--key-color:#fb7185"></span>Airband Voice <strong id="rx-airband-minutes">—</strong> min</span>
-<span class="rx-key"><span class="rx-dot" style="--key-color:#a3e635"></span>Radio Receiver <strong id="rx-radio-minutes">—</strong> min</span>
-<span class="rx-key"><span class="rx-dot" style="--key-color:#fbbf24"></span>ADS-B decoder</span>
-<span class="rx-key"><span class="rx-dot" style="--key-color:#38bdf8"></span>AIS receiver</span></div>
+{% if has_satellite %}<span class="rx-key" data-activity-key="mission_on"><span class="rx-dot" style="--key-color:#a78bfa"></span>Satellite mission <strong id="rx-mission-minutes">—</strong> min</span>{% endif %}
+{% if has_voice %}<span class="rx-key" data-activity-key="marine_on"><span class="rx-dot" style="--key-color:#2dd4bf"></span>Marine Traffic <strong id="rx-marine-minutes">—</strong> min</span>{% endif %}
+{% if has_voice %}<span class="rx-key" data-activity-key="airband_on"><span class="rx-dot" style="--key-color:#fb7185"></span>Airband Voice <strong id="rx-airband-minutes">—</strong> min</span>{% endif %}
+{% if has_radio %}<span class="rx-key" data-activity-key="radio_receiver_on"><span class="rx-dot" style="--key-color:#a3e635"></span>Radio Receiver <strong id="rx-radio-minutes">—</strong> min</span>{% endif %}
+{% if has_adsb %}<span class="rx-key" data-activity-key="adsb_on"><span class="rx-dot" style="--key-color:#fbbf24"></span>ADS-B decoder</span>{% endif %}
+{% if has_ais %}<span class="rx-key" data-activity-key="ais_on"><span class="rx-dot" style="--key-color:#38bdf8"></span>AIS receiver</span>{% endif %}</div>
 <svg id="rx-activity-chart"></svg>
 <p class="rx-note">Bright = active · muted = inactive · deep blue = no sample. Hover a segment to see its status. Radio Receiver lights up only while its HF backend is receiving live IQ data.</p>
-<p class="rx-note" id="rx-radio-coverage">Radio Receiver history starts with v0.69.22; earlier periods remain unmeasured.</p>
+{% if has_radio %}<p class="rx-note" id="rx-radio-coverage">Radio Receiver history starts with v0.69.22; earlier periods remain unmeasured.</p>{% endif %}
 </section>
 <p id="analytics-updated" class="rx-note">Loading history…</p>
-<p class="rx-note">History retention: 90 days. The two vessel counts use different rules. AIS-Catcher includes all ships in its list; verified AIS requires valid coordinates received within five minutes. The 24h/7d/30d plots show the complete selected time window, and breaks indicate genuinely unrecorded values. The previous all-target collection stopped when verified collection started and resumes only from v0.69.19. Historical data is never inferred or backfilled.</p>
+<p class="rx-note">History retention: 90 days. {% if has_ais %}The two vessel counts use different rules. AIS-Catcher includes all ships in its list; verified AIS requires valid coordinates received within five minutes. The 24h/7d/30d plots show the complete selected time window, and breaks indicate genuinely unrecorded values. The previous all-target collection stopped when verified collection started and resumes only from v0.69.19. {% endif %} Historical data is never inferred or backfilled.</p>
 </div></section>
+{% endif %}
 <section class="tab-page" id="tab-mission-analytics">
     <div class="mission-analytics-layout">
         <section class="card mission-analytics-header">

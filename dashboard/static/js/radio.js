@@ -59,7 +59,11 @@
         const runtime = document.getElementById("assignment-policy-runtime");
         if (!runtime || !lastReceiverContexts) return;
         const roles = lastReceiverContexts.roles || {};
-        runtime.innerHTML = ["weather", "ais", "adsb", "iss_voice"].map(role => {
+        runtime.innerHTML = ["weather", "ais", "adsb", "iss_voice"].filter(role => {
+            const suffix = role === "iss_voice" ? "iss-voice" : role;
+            // Keep unexpected active runtimes visible as a diagnostic even if a feature is disabled.
+            return document.getElementById(`receiver-assignment-${suffix}`) || roles[role]?.runtime_active;
+        }).map(role => {
             const item = roles[role] || {};
             const configured = String(item.configured_receiver || "-").toUpperCase();
             const verified = item.verified_runtime_receiver
@@ -221,7 +225,7 @@
         try {
             const data = await getStatus();
             updateAssignmentReceiverOptions(data.devices || []);
-            if (!isEditing("assignment")) {
+            if (document.getElementById("receiver-assignments-form") && !isEditing("assignment")) {
                 try {
                     populateAssignmentPolicy(await getReceiverAuthority());
                 } catch (error) {
@@ -256,8 +260,10 @@
             adsb: document.getElementById("receiver-assignment-adsb")?.value,
             iss_voice: document.getElementById("receiver-assignment-iss-voice")?.value,
         };
-        for(const role of ["ais","adsb"]){
-            if(document.getElementById(`receiver-assignment-${role}`)?.dataset.decoderSelected==="false") delete assignments[role];
+        for (const role of Object.keys(assignments)) {
+            const suffix = role === "iss_voice" ? "iss-voice" : role;
+            const selector = document.getElementById(`receiver-assignment-${suffix}`);
+            if (!selector || selector.disabled) delete assignments[role];
         }
         if (assignments.ais && assignments.ais === assignments.adsb) {
             setText("assignment-policy-result", "AIS and ADS-B cannot use the same receiver.");
@@ -461,8 +467,25 @@
         }
     }
 
-    updateRadioPage();
-    updateReceiverMonitor();
-    window.setInterval(updateRadioPage, 3000);
-    window.setInterval(updateReceiverMonitor, 2000);
+    // Only the visible Radio Control page needs these two additional observers.
+    // System's shared dashboard status polling remains independent.
+    const radioVisible = () => document.getElementById("tab-radio")?.classList.contains("active");
+    let radioPollBusy = false, monitorPollBusy = false;
+    async function pollRadio() {
+        if (!radioVisible() || radioPollBusy) return;
+        radioPollBusy = true;
+        try { await updateRadioPage(); } finally { radioPollBusy = false; }
+    }
+    async function pollMonitor() {
+        if (!radioVisible() || monitorPollBusy) return;
+        monitorPollBusy = true;
+        try { await updateReceiverMonitor(); } finally { monitorPollBusy = false; }
+    }
+    window.addEventListener("sdrcc:tab-changed", event => {
+        if (event.detail?.tab === "radio") { void pollRadio(); void pollMonitor(); }
+    });
+    void pollRadio();
+    void pollMonitor();
+    window.setInterval(pollRadio, 3000);
+    window.setInterval(pollMonitor, 2000);
 })();

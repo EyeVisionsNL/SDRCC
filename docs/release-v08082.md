@@ -1,0 +1,5 @@
+# SDRCC 0.80.82 – Dashboard Cleanup
+
+Render continuous decoder controls, assignment selectors, satellite RF settings, Radio View cards and reception history panels only for selected installation features. Keep the receiver monitor and existing runtime authorities; do not remove retained data. Marine and Airband Voice remain available as standalone reception modes independently of the decoders. ATIS photo-match statistics are shown when AIS and Traffic Voice are selected. All stored statistics remain included in the explicitly confirmed reset. Radio Control's additional observers poll only while its tab is active, with no overlapping calls. Satellite observer returns before requesting data when its card is absent. Shared service refresh owns only service/scheduler controls, leaving pending form buttons untouched. Preserve full station layout and test all 32 feature combinations plus partial analytics rendering.
+
+Scope: dashboard presentation and observer polling, not backend feature policy, mission engine, mobile native UI or station configuration. Full end-to-end main upgrade remains a separate release-candidate test.

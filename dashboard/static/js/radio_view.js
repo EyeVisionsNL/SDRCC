@@ -362,6 +362,7 @@
         const badge = byId("radio-view-satellite-state");
         const overallStatus = byId("radio-view-status");
         const errorPanel = byId("radio-view-satellite-error");
+        if (!badge || !overallStatus) return;
         try {
             const [tracking, mission, queue] = await Promise.all([
                 fetchJson("/api/satellite-view"),
