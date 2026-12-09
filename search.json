@@ -7,7 +7,7 @@
   {
     "title": "Installation",
     "url": "installation.html",
-    "text": "Install SDRCC Ubuntu x86-64 terminal git clone ./install.sh station latitude longitude altitude AIS-catcher setup localhost 8080"
+    "text": "Install SDRCC Ubuntu x86-64 graphical GUI installer setup wizard browser feature selection checkboxes optional AIS ADS-B Satellites Traffic Voice Radio Receiver Local AI Qwen3-4B model RAM Install SDRCC installation progress live output headless terminal sudo station latitude longitude altitude Home Position AIS-catcher serial Verify AIS setup Finish without AIS setup localhost 8080"
   },
   {
     "title": "First steps",
