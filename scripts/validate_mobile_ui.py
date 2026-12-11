@@ -362,7 +362,7 @@ def validate() -> None:
             '--mobile-accent:#7dd3fc' in html,
             "Buttons must use state and Marine must be light blue")
     highlight_source = (ROOT / "dashboard/static/mobile/atis-highlight.pjs").read_text()
-    require("expires: Date.now() + 30000" in highlight_source and
+    require("Math.min(30, message.remaining_seconds)" in highlight_source and
             "lastEvent = eventId;" in highlight_source and
             "endHighlight();" in highlight_source and
             "view.setCenter" not in highlight_source and
@@ -519,7 +519,7 @@ const ol = {
     setCoordinates(coords){this.coords=coords}
   }},
   proj: {fromLonLat: x=>x},
-  style: {Circle: class {}, Stroke: class {}, Fill: class {}, Style: class {}}
+  style: {Circle: class {constructor(o){this.options=o}}, Stroke: class {constructor(o){this.options=o}}, Fill: class {constructor(o){this.options=o}}, Style: class {constructor(o){this.options=o}}}
 };
 const context = {
   AISCatcher: {PLUGIN_API_VERSION: 5, addOverlayLayer(name, layer){
@@ -534,10 +534,10 @@ const context = {
 vm.runInNewContext(source, context);
 assert.ok(onMessage);
 assert.ok(managedSource && emergencySource,"Both isolated AIS map layers must be registered");
-function send(event, id, mmsi){
+function send(event, id, mmsi, remaining_seconds){
   onMessage({source:parent,origin:"http://mini-pc:8080",
     data:{type:"sdrcc:atis-highlight:show",version:1,event_id:id,
-      mmsi,latitude:51.91,longitude:4.35}});
+      mmsi,latitude:51.91,longitude:4.35,remaining_seconds}});
 }
 send(null,"first","244700365");
 assert.equal(managedSource.items.length,1);
@@ -553,15 +553,37 @@ assert.equal(managedSource.items.length,0,"replacement must expire at 30s");
 assert.equal(managedLayer.visible,false);
 assert.equal(panned,0);
 assert.equal(replies.filter(x=>x.type==="sdrcc:atis-highlight:shown").length,2);
+send(null,"delayed","244700365",7);
+clock+=6000;timer();
+assert.equal(managedSource.items.length,1,"delayed reception is live for its remaining time");
+send(null,"delayed","244700365",30);
+clock+=1000;timer();
+assert.equal(managedSource.items.length,0,"duplicate event must not extend remaining TTL");
+send(null,"overlong","244700365",120);
+clock+=29000;timer();
+assert.equal(managedSource.items.length,1);
+clock+=1000;timer();
+assert.equal(managedSource.items.length,0,"ATIS duration is capped at 30 seconds");
+send(null,"expired","244700365",0);
+assert.equal(managedSource.items.length,0,"expired ATIS must not leave a ring");
 onMessage({source:parent,origin:"http://mini-pc:8080",data:{
   type:"sdrcc:emergency-highlight:sync",version:1,vessels:[
-    {mmsi:"246333000",category:"knrm",latitude:51.91,longitude:4.35,remaining_seconds:300},
+    {mmsi:"246333000",category:"knrm",color:"#ff8800",latitude:51.91,longitude:4.35,remaining_seconds:300},
     {mmsi:"notmmsi",category:"knrm",latitude:51.91,longitude:4.35,remaining_seconds:300}
   ]
 }});
 assert.equal(emergencySource.items.length,1,"Only nine-digit AIS emergency MMSIs may be highlighted");
 assert.equal(managedSource.items.length,0,"Emergency must not overwrite the ATIS overlay");
 assert.equal(emergencyLayer.visible,true);
+assert.equal(emergencySource.items[0].style.options.image.options.fill.options.color,
+    "rgba(255,136,0,0.08)", "configured emergency colour is rendered");
+onMessage({source:parent,origin:"http://mini-pc:8080",data:{
+  type:"sdrcc:emergency-highlight:sync",version:1,vessels:[
+    {mmsi:"246333000",category:"knrm",color:"invalid",latitude:51.91,longitude:4.35,remaining_seconds:300}
+  ]
+}});
+assert.equal(emergencySource.items[0].style.options.image.options.fill.options.color,
+    "rgba(255,255,255,0.08)", "invalid colour falls back to KNRM white");
 onMessage({source:parent,origin:"http://mini-pc:8080",data:{
   type:"sdrcc:emergency-highlight:sync",version:1,vessels:[]
 }});

@@ -6,6 +6,7 @@ Read-only: never starts a receiver, opens MQTT or modifies local config.
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 import sys
 
@@ -342,8 +343,16 @@ def check():
     html = (ROOT / "dashboard/templates/index.html").read_text(encoding="utf-8")
     begin = html.index('<details class="card system-maintenance-card-v0540f"')
     panel = html.index('id="em-monitor"')
-    end = html.index("</details>", begin)
-    assert begin < panel < end, "Emergency Monitor must be INSIDE Advanced Maintenance"
+    # Advanced Maintenance now contains nested disclosure cards. Match its
+    # closing tag by depth, not the first inner </details>.
+    depth = 0
+    end = None
+    for tag in re.finditer(r"</?details\b[^>]*>", html[begin:], re.I):
+        depth += -1 if tag.group().startswith("</") else 1
+        if depth == 0:
+            end = begin + tag.start()
+            break
+    assert end is not None and begin < panel < end, "Emergency Monitor must be INSIDE Advanced Maintenance"
     assert '<button class="tab-button" data-tab="em-monitor">' not in html
     assert "em-cat-p2000" not in html and "em-p2000-input" not in html
     assert "static/js/emergency_monitor.js?v=" in html
@@ -373,7 +382,9 @@ def check():
     mobile = (ROOT / "dashboard/static/mobile/index.html").read_text(encoding="utf-8")
     backend_app = (ROOT / "dashboard/app.py").read_text(encoding="utf-8")
     assert 'SDRCC Emergency Vessels' in ais_plugin
-    assert 'target.category === "knrm" ? "255,255,255" : "36,153,255"' in ais_plugin
+    assert 'existing.color = /^#[0-9a-f]{6}$/i.test(item.color || "") ? item.color' in ais_plugin
+    assert 'category === "knrm" ? "#ffffff" : "#2499ff"' in ais_plugin
+    assert 'vesselPulse(target.color' in ais_plugin
     assert "sdrcc:emergency-highlight:sync" in ais_plugin
     assert 'if (window.parent === window)' in ais_plugin
     assert 'fetch(trustedOrigin + "/api/emergency-monitor/map-highlights"' in ais_plugin

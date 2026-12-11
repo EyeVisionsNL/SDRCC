@@ -293,8 +293,8 @@ class FakeMap {
     };
     const highlights = {
         ok: true, read_only: true, emergency_vessels: [
-            {mmsi:"123456789",category:"knrm",latitude:51.9,longitude:4.3,remaining_seconds:300},
-            {mmsi:"987654321",category:"waterpolitie",latitude:51.91,longitude:4.4,remaining_seconds:90},
+            {mmsi:"123456789",category:"knrm",color:"#ff8800",latitude:51.9,longitude:4.3,remaining_seconds:300},
+            {mmsi:"987654321",category:"waterpolitie",color:"invalid",latitude:51.91,longitude:4.4,remaining_seconds:90},
         ],
         atis_match: {mmsi:"123456789",atis_code:"9244050123",
             event_id:"9244050123|2026-10-23T11:34:56+02:00",
@@ -799,8 +799,15 @@ class FakeMap {
 
     assert.deepEqual(JSON.parse(JSON.stringify(
         instance.layers["sdrcc-emergency-ring"].paint["circle-stroke-color"])),
-        ["match",["get","category"],"knrm","#ffffff","waterpolitie","#2499ff","#ffffff"]);
-    assert.equal(instance.sources["sdrcc-emergency"].data.features.length, 2);
+        ["get","color"]);
+    assert.deepEqual(JSON.parse(JSON.stringify(
+        instance.layers["sdrcc-emergency-ring"].paint["circle-color"])), ["get","color"]);
+    const emergencyFeatures = instance.sources["sdrcc-emergency"].data.features;
+    assert.equal(emergencyFeatures.length, 2);
+    assert.equal(emergencyFeatures.find(f=>f.properties.mmsi==="123456789").properties.color,
+        "#ff8800", "custom KNRM ring colour must survive normalization");
+    assert.equal(emergencyFeatures.find(f=>f.properties.mmsi==="987654321").properties.color,
+        "#2499ff", "invalid police colour must use the safe default");
     assert.equal(instance.sources["sdrcc-atis"].data.features.length, 1);
     assert.equal(node("emergency-status").textContent, "2 highlighted");
     assert.equal(node("atis-status").textContent, "ATIS matched");
