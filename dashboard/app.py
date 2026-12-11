@@ -5568,9 +5568,12 @@ def api_emergency_monitor():
 
 @app.route("/api/emergency-monitor/map-highlights", methods=["GET"])
 def api_emergency_monitor_map_highlights():
-    """Moving KNRM and waterpolitie overlay; no control over AIS-Catcher."""
-    payload = emergency_monitor.map_highlights()
-    payload["own_fleet"] = traffic_map_highlights.fleet_highlights()
+    """Read-only vessel overlays, with a lightweight ATIS-only poll."""
+    if request.args.get("atis_only") == "1":
+        payload = {"ok": True, "atis_match": traffic_map_highlights.atis_highlight()}
+    else:
+        payload = emergency_monitor.map_highlights()
+        payload["own_fleet"] = traffic_map_highlights.fleet_highlights()
     result = jsonify(payload)
     result.headers["Cache-Control"] = "no-store"
     # Only AIS-Catcher on this station's configured viewer ports may fetch

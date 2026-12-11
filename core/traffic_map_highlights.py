@@ -193,19 +193,21 @@ def fleet_highlights():
         return []
 
 
+def atis_highlight() -> dict | None:
+    """Read the existing observer; never claim or open SDR hardware."""
+    try:
+        traffic_voice_audio.ensure_listener()
+        return _atis_event(traffic_voice_atis.get_status())
+    except Exception:
+        return None
+
+
 def snapshot() -> dict:
     try:
         emergency = _emergency_rows(emergency_monitor.map_highlights())
     except Exception:
         emergency = []
-    try:
-        # The Marine Voice status route starts the shared UDP audio observer.
-        # Standalone Map Lab must also initialize it to receive decoded ATIS.
-        # This does not claim or open SDR hardware.
-        traffic_voice_audio.ensure_listener()
-        atis = _atis_event(traffic_voice_atis.get_status())
-    except Exception:
-        atis = None
+    atis = atis_highlight()
     return {
         "ok": True, "read_only": True, "emergency_vessels": emergency,
         "atis_match": atis, "own_fleet": fleet_highlights(), "refresh_seconds": 10,

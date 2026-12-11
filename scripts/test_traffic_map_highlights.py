@@ -38,6 +38,16 @@ class MapAlertTests(unittest.TestCase):
         self.assertEqual(event["remaining_seconds"], 25)
         self.assertEqual(event["event_id"], "9244050123|2026-10-23T11:34:56+02:00")
 
+    def test_atis_only_observer_does_not_read_fleet_or_emergency(self):
+        with patch.object(highlights.traffic_voice_audio, "ensure_listener") as listener, patch.object(
+                highlights.traffic_voice_atis, "get_status", return_value=valid_atis(fresh=False)), patch.object(
+                highlights.emergency_monitor, "map_highlights") as emergency, patch.object(
+                highlights, "fleet_highlights") as fleet:
+            self.assertIsNone(highlights.atis_highlight())
+        listener.assert_called_once_with()
+        emergency.assert_not_called()
+        fleet.assert_not_called()
+
     def test_rejects_unmatched_stale_nonmarine_or_invalid_atis(self):
         for status in [
             valid_atis(fresh=False), valid_atis(mode_id="weather"),

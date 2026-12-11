@@ -1,4 +1,4 @@
-// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.6"}
+// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.7"}
 /*
  * SDRCC-ATIS-MOBILE-BRIDGE
  * Header version is the upstream plugin API contract (3..5), not the
@@ -124,7 +124,8 @@ if (typeof AISCatcher !== "undefined" &&
       layer.setOpacity(1);
       layer.setVisible(true);
       current = {mmsi: mmsi, lat: lat, lon: lon, start: Date.now(),
-                 expires: Date.now() + 30000};
+                 expires: Date.now() + (Number.isFinite(message.remaining_seconds)
+                   ? Math.max(0, Math.min(30, message.remaining_seconds)) * 1000 : 30000)};
       tick();
       pulseTimer = window.setInterval(tick, 200);
       reply("shown", {mmsi: mmsi, event_id: eventId});
@@ -286,9 +287,7 @@ if (typeof AISCatcher !== "undefined" &&
       }
     });
 
-    // In an independent AIS-Catcher viewer (port 8119), there is no SDRCC
-    // parent iframe to relay events. Pull only the bounded read-only ring API
-    // on the same station's port 8080; CORS is limited to this station's viewer.
+    // Standalone viewer: authenticated, read-only polls; no parent iframe.
     if (window.parent === window) {
       var standaloneBusy = false;
       function standaloneEmergencySync() {
@@ -312,6 +311,21 @@ if (typeof AISCatcher !== "undefined" &&
       }
       window.setTimeout(standaloneEmergencySync, 1200);
       window.setInterval(standaloneEmergencySync, 15000);
+      var atisBusy = false;
+      async function standaloneAtisSync() {
+        if (atisBusy) return;
+        atisBusy = true;
+        try {
+          var r = await fetch(trustedOrigin + "/api/emergency-monitor/map-highlights?atis_only=1",
+            {cache:"no-store", credentials:"include"});
+          if (r.ok) {
+            var d = await r.json(), m = d.atis_match;
+            if (d.ok && m && m.remaining_seconds > 0) highlight(m);
+          }
+        } catch (_) {} finally { atisBusy = false; }
+      }
+      window.setTimeout(standaloneAtisSync, 1000);
+      window.setInterval(standaloneAtisSync, 3000);
     }
 
     // Defer readiness until AIS-Catcher's synchronous map creation completes.
