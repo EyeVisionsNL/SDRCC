@@ -198,8 +198,8 @@ if (typeof AISCatcher !== "undefined" &&
         var hex = item.color || "#ffe600";
         var rgb = [1,3,5].map(function(i){return parseInt(hex.slice(i,i+2),16);}).join(",");
         item.feature.setStyle([
-          new ol.style.Style({image:new ol.style.Circle({radius:30,stroke:new ol.style.Stroke({color:"#172332",width:9})})}),
-          new ol.style.Style({image:new ol.style.Circle({radius:30,stroke:new ol.style.Stroke({color:"rgba("+rgb+","+(Math.floor(Date.now()/650)%2 ? 0.55 : 1)+")",width:6})})})
+          new ol.style.Style({image:new ol.style.Circle({radius:22,stroke:new ol.style.Stroke({color:"#172332",width:9})})}),
+          new ol.style.Style({image:new ol.style.Circle({radius:22,stroke:new ol.style.Stroke({color:"rgba("+rgb+","+(Math.floor(Date.now()/650)%2 ? 0.55 : 1)+")",width:6})})})
         ]);
       });
       fleetLayer.setVisible(Object.keys(fleetTargets).length > 0);

@@ -2218,11 +2218,11 @@
     function addAlertLayers() {
         map.addSource("sdrcc-own-fleet", {type:"geojson", data:empty});
         map.addLayer({id:"sdrcc-own-fleet-outline", type:"circle", source:"sdrcc-own-fleet",
-            paint:{"circle-radius":30,"circle-color":"rgba(0,0,0,0)",
+            paint:{"circle-radius":20.5,"circle-color":"rgba(0,0,0,0)",
                 "circle-stroke-color":"#172332","circle-stroke-width":9,
                 "circle-pitch-alignment":"viewport","circle-pitch-scale":"viewport"}});
         map.addLayer({id:"sdrcc-own-fleet-ring", type:"circle", source:"sdrcc-own-fleet",
-            paint:{"circle-radius":31.5,"circle-color":"rgba(0,0,0,0)",
+            paint:{"circle-radius":22,"circle-color":"rgba(0,0,0,0)",
                 "circle-stroke-color":"#ffe600","circle-stroke-width":6,
                 "circle-stroke-opacity":0.95,"circle-pitch-alignment":"viewport",
                 "circle-pitch-scale":"viewport"}});
