@@ -1,4 +1,4 @@
-// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.5"}
+// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.6"}
 /*
  * SDRCC-ATIS-MOBILE-BRIDGE
  * Header version is the upstream plugin API contract (3..5), not the
@@ -295,7 +295,7 @@ if (typeof AISCatcher !== "undefined" &&
         if (standaloneBusy) return;
         standaloneBusy = true;
         fetch(trustedOrigin + "/api/emergency-monitor/map-highlights", {
-          cache: "no-store"
+          cache: "no-store", credentials: "include"
         }).then(function (response) {
           if (!response.ok) throw new Error("Emergency rings unavailable");
           return response.json();

@@ -5581,7 +5581,8 @@ def api_emergency_monitor_map_highlights():
     expected = {f"{request.scheme}://{request.host.rsplit(':', 1)[0]}:{port}" for port in ports}
     if origin in expected:
         result.headers["Access-Control-Allow-Origin"] = origin
-        result.headers["Vary"] = "Origin"
+        result.headers["Access-Control-Allow-Credentials"] = "true"
+        result.headers.add("Vary", "Origin")
     return result
 
 
