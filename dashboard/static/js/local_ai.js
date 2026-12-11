@@ -1544,6 +1544,7 @@
     focusFeedOnce=!!focusedFeedId;
     if(focusedFeedId)feedCategory.value="all";
     view = next;
+    if(next==="settings")void refreshResources();
     overview.hidden=next!=="overview";settingsView.hidden=next!=="settings";
     by("local-ai-ask-view").hidden = next !== "ask";
     inspectView.hidden = next === "ask" || isOverviewView();
@@ -1614,6 +1615,37 @@
       throw error;
     }
     return data;
+  }
+  let resourceReading = false;
+  function paintResources(data) {
+    const node = by("local-ai-resource-usage");
+    if (!node) return;
+    const set = (id, value) => { by("local-ai-resource-" + id).textContent = value; };
+    const cpu = value => Number.isFinite(value) ? value.toFixed(1) + "%" : "—";
+    const ram = value => Number.isFinite(value) ? (value >= 1024**3 ? (value/1024**3).toFixed(2)+" GiB" : (value/1024**2).toFixed(1)+" MiB") : "—";
+    const metric = (prefix, item) => {
+      set(prefix+"-cpu", cpu(item?.cpu_percent));
+      set(prefix+"-ram", ram(item?.rss_bytes));
+    };
+    metric("ai", data?.ai);
+    metric("voice", data?.voice);
+    set("ai-state", data?.ai_state || "Unavailable");
+    set("voice-state", !data ? "Unavailable" : data.voice_preparing ? "Preparing voice" :
+      data.voice?.active ? "Engine running" : voiceEngine.value === "piper" ?
+      (snapshot?.voice?.ready||[]).includes(voiceChoice.value) ? "Ready · cached audio" : "Not prepared" : "Idle · on demand");
+    set("peak-cpu", cpu(data?.ai?.last_peak?.cpu_percent));
+    set("peak-ram", ram(data?.ai?.last_peak?.rss_bytes));
+    set("host-ram", ram(data?.ram_bytes));
+  }
+  async function refreshResources() {
+    if (!by("local-ai-resource-usage") || view !== "settings" || !visible() || document.hidden || resourceReading) return;
+    resourceReading = true;
+    try {
+      const data = await api("resources");
+      if (view === "settings" && visible() && !document.hidden) paintResources(data);
+    } catch (_) {
+      if (view === "settings") paintResources(null);
+    } finally { resourceReading = false; }
   }
   function render() {
     const s = snapshot;
@@ -1869,6 +1901,7 @@
     else clearTimeout(timer);
   });
   render();
+  setInterval(refreshResources, 2000);
   if (visible()) refresh();
   updateAnomalyBadge();
   setInterval(()=>{if(!document.hidden){updateAnomalyBadge();updateReplayLinks();void refreshReplayAvailability();}},30000);

@@ -23,6 +23,7 @@ import threading
 import time
 
 from core import local_ai_recovery as recovery
+from core.local_ai_resources import run_voice as _run_measured
 
 FRESH_SECONDS = 120
 LIMIT = 20
@@ -155,7 +156,7 @@ def audio(code, language="en"):
         ffmpeg=shutil.which("ffmpeg")
         if ffmpeg and language == "en":
             try:
-                result=subprocess.run([ffmpeg,"-nostdin","-hide_banner","-loglevel","error",
+                result=_run_measured([ffmpeg,"-nostdin","-hide_banner","-loglevel","error",
                     "-threads","1","-filter_threads","1","-f","lavfi","-i",
                     "flite=text="+text+":voice=slt","-t","12","-ar","16000","-ac","1",
                     "-b:a","48k","-f","mp3","pipe:1"],stdout=subprocess.PIPE,
@@ -167,7 +168,7 @@ def audio(code, language="en"):
         engine=shutil.which("espeak-ng") or shutil.which("espeak")
         if engine:
             try:
-                result=subprocess.run([engine,"--stdout","-v","nl" if language == "nl" else "en-us","-s","155",text],
+                result=_run_measured([engine,"--stdout","-v","nl" if language == "nl" else "en-us","-s","155",text],
                     stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8,check=True)
                 if 44<len(result.stdout)<=1024*1024 and result.stdout.startswith(b"RIFF"):
                     return result.stdout,"audio/wav"
@@ -376,7 +377,7 @@ def prepare_piper(ai_dir, voice, progress, check):
         def run(args,timeout):
             check()
             try:
-                subprocess.run([nice,"-n","15",*map(str,args)],check=True,timeout=timeout,
+                _run_measured([nice,"-n","15",*map(str,args)],check=True,timeout=timeout,
                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env)
             except (OSError,subprocess.SubprocessError) as exc:
                 raise RuntimeError("Piper setup or synthesis failed. Check Python venv, available wheels, network and free resources.") from exc

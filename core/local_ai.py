@@ -24,7 +24,7 @@ import urllib.request
 
 import yaml
 from flask import Blueprint, Response, jsonify, request
-from core import features, local_ai_knowledge
+from core import features, local_ai_knowledge, local_ai_resources
 
 ROOT = features.PROJECT_ROOT
 AI_DIR = ROOT / "data" / "local_ai"
@@ -456,6 +456,7 @@ def infer(question, evidence=None, conversation=None):
     process = subprocess.Popen(cmd, cwd=server.parent, env=env,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=None)
+    resource_sample = local_ai_resources.start(process, "ai")
     try:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
@@ -735,13 +736,16 @@ def infer(question, evidence=None, conversation=None):
         log.warning("%s", detail)
         raise RuntimeError(detail) from exc
     finally:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+        try:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+        finally:
+            local_ai_resources.finish(resource_sample)
 
 
 _voice_preparing = None
@@ -790,6 +794,18 @@ def change_allowed():
 @bp.get("/api/local-ai/status")
 def api_status():
     return jsonify(status())
+
+
+@bp.get("/api/local-ai/resources")
+def api_resources():
+    data = local_ai_resources.snapshot()
+    data["ram_bytes"] = hardware()[0]
+    data["ai_state"] = ("disabled" if not enabled() else "not installed" if not installed()
+                        else _progress if data["ai"]["active"] else "standby")
+    data["voice_preparing"] = bool(_voice_preparing)
+    response = jsonify(data)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @bp.post("/api/local-ai/action")

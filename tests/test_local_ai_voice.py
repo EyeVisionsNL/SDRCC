@@ -65,7 +65,7 @@ class VoiceTests(unittest.TestCase):
         voice.audio.cache_clear()
         self.addCleanup(voice.audio.cache_clear)
         from subprocess import CompletedProcess
-        with patch.object(voice.shutil,"which",return_value="/usr/bin/ffmpeg"),patch.object(voice.subprocess,"run",return_value=CompletedProcess([],0,b"audio"*100)) as run:
+        with patch.object(voice.shutil,"which",return_value="/usr/bin/ffmpeg"),patch.object(voice,"_run_measured",return_value=CompletedProcess([],0,b"audio"*100)) as run:
             self.assertEqual(voice.audio("test")[1],"audio/mpeg")
             self.assertEqual(voice.audio("test")[1],"audio/mpeg")
             run.assert_called_once()
@@ -90,7 +90,7 @@ class VoiceTests(unittest.TestCase):
         voice.audio.cache_clear()
         self.addCleanup(voice.audio.cache_clear)
         from subprocess import CompletedProcess
-        with patch.object(voice.shutil,"which",return_value="/usr/bin/espeak"),patch.object(voice.subprocess,"run",return_value=CompletedProcess([],0,b"RIFF"+b"x"*100)) as run:
+        with patch.object(voice.shutil,"which",return_value="/usr/bin/espeak"),patch.object(voice,"_run_measured",return_value=CompletedProcess([],0,b"RIFF"+b"x"*100)) as run:
             self.assertEqual(voice.audio("test","nl")[1],"audio/wav")
             self.assertIn("nl",run.call_args.args[0])
             self.assertIn(voice.DUTCH["test"],run.call_args.args[0])
@@ -109,7 +109,7 @@ class VoiceTests(unittest.TestCase):
                 (path/(code+".wav")).write_bytes(data)
             (path/"receipt.json").write_text(json.dumps(voice._receipt("nathalie")))
             self.assertTrue(voice.ready(root,"nathalie"))
-            with patch.object(voice.subprocess,"run") as run:
+            with patch.object(voice,"_run_measured") as run:
                 self.assertEqual(voice.cached_audio(root,"nathalie","test"),(data,"audio/wav"))
                 run.assert_not_called()
             (path/"test.wav").unlink()
