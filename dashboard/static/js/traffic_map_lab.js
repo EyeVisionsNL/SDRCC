@@ -174,6 +174,13 @@
     map.addControl(new maplibregl.ScaleControl({maxWidth: 130}), "bottom-left");
     let loaded = false;
     let mode3d = mobileEmbedded3d;
+    const nlBuildingsToggle = el("layer-nl-buildings");
+    const nlBuildingsStatus = el("nl-buildings-status");
+    const nlBuildingsKey = "sdrcc.mapLab.nlBuildings";
+    let nlBuildingsReady = false, nlBuildingsExtent = "", nlDesired = "", nlBusy = false, nlTimer = null;
+    if (!bridgeViewer) {
+        try { nlBuildingsToggle.checked = localStorage.getItem(nlBuildingsKey) === "1"; } catch (_) {}
+    }
     let stationCenter = [4.35, 51.91];
     let initialCenterSet = false;
     let inFlight = false;
@@ -1435,9 +1442,7 @@
             bearing: three ? -22 : 0,
             duration: 700,
         });
-        if (map.getLayer("sdrcc-buildings")) {
-            map.setLayoutProperty("sdrcc-buildings", "visibility", three ? "visible" : "none");
-        }
+        scheduleNlBuildings();
         setLayerVisibility("ais", el("layer-ais").checked);
         setLayerVisibility("adsb", el("layer-adsb").checked);
     }
@@ -2488,6 +2493,76 @@
         }
     }
 
+    function addNlBuildings() {
+        try {
+            map.addSource("sdrcc-nl-buildings", {type:"geojson", data:empty,
+                attribution:'<a href="https://3dbag.nl/en/download" target="_blank" rel="noopener noreferrer">3DBAG</a> · TU Delft / 3DGI · CC BY 4.0'});
+            const label = map.getStyle().layers.find(layer =>
+                layer.type === "symbol" && layer.layout && layer.layout["text-field"]);
+            map.addLayer({id:"sdrcc-nl-buildings-3d", type:"fill-extrusion",
+                source:"sdrcc-nl-buildings", minzoom:16, layout:{visibility:"none"},
+                paint:{"fill-extrusion-color":["interpolate",["linear"],["get","height_m"],0,"#91a7b6",30,"#aabfc9",100,"#c1d9e3"],
+                    "fill-extrusion-height":["get","height_m"],"fill-extrusion-base":0,
+                    "fill-extrusion-opacity":0.86,"fill-extrusion-vertical-gradient":true}
+            }, label?.id);
+            nlBuildingsReady = true;
+        } catch (_) { nlBuildingsStatus.textContent = "Unavailable"; }
+    }
+    function nlExtent() {
+        if (!loaded || !nlBuildingsReady || !mode3d || !nlBuildingsToggle.checked || map.getZoom() < 16) return "";
+        const b = map.getBounds(), w = Math.floor(b.getWest()*400), s = Math.floor(b.getSouth()*400),
+            e = Math.ceil(b.getEast()*400), n = Math.ceil(b.getNorth()*400);
+        if (!(w>=1200 && s>=20200 && e<=3000 && n<=21400 && e>w && n>s &&
+            e-w<=24 && n-s<=16 && (e-w)*(n-s)<=180)) return "";
+        return [w,s,e,n].join(",");
+    }
+    function showNlBuildings(active) {
+        if (map.getLayer("sdrcc-buildings")) map.setLayoutProperty("sdrcc-buildings","visibility",mode3d && !active ? "visible" : "none");
+        if (map.getLayer("sdrcc-nl-buildings-3d")) map.setLayoutProperty("sdrcc-nl-buildings-3d","visibility",active ? "visible" : "none");
+    }
+    function scheduleNlBuildings() {
+        if (!loaded) return;
+        clearTimeout(nlTimer);
+        const key = nlExtent();
+        nlDesired = key;
+        if (!key) {
+            showNlBuildings(false);
+            nlBuildingsStatus.textContent = !nlBuildingsToggle.checked ? "Off" : !nlBuildingsReady ? "Unavailable" : !mode3d ? "3D only" : "Zoom in / NL";
+            return;
+        }
+        if (key === nlBuildingsExtent) { showNlBuildings(true); return; }
+        showNlBuildings(false);
+        nlBuildingsStatus.textContent = "Loading…";
+        nlTimer = setTimeout(loadNlBuildings, 550);
+    }
+    async function loadNlBuildings() {
+        if (nlBusy || document.hidden || !nlDesired || nlDesired !== nlExtent()) return;
+        const key = nlDesired;
+        nlBusy = true;
+        try {
+            const response = await fetch("/api/map-lab/nl-buildings?extent="+encodeURIComponent(key), {cache:"no-store"});
+            const result = await response.json();
+            if (key !== nlDesired || key !== nlExtent()) return;
+            if (!response.ok || !result.ok || result.data?.type !== "FeatureCollection" || !Array.isArray(result.data.features)) {
+                if (result.error === "busy") {
+                    nlBuildingsStatus.textContent = "Waiting…";
+                    nlTimer = setTimeout(loadNlBuildings, 3000);
+                } else nlBuildingsStatus.textContent = "Fallback";
+                return;
+            }
+            if (!result.data.features.length) { nlBuildingsStatus.textContent = "No buildings"; return; }
+            map.getSource("sdrcc-nl-buildings").setData(result.data);
+            nlBuildingsExtent = key;
+            nlBuildingsStatus.textContent = result.data.features.length + " buildings";
+            showNlBuildings(true);
+        } catch (_) {
+            if (key === nlDesired) nlBuildingsStatus.textContent = "Fallback";
+        } finally {
+            nlBusy = false;
+            if (nlDesired && nlDesired !== key) scheduleNlBuildings();
+        }
+    }
+
     async function refresh() {
         if (inFlight || document.hidden) return;
         inFlight = true;
@@ -2551,6 +2626,7 @@
 
     map.on("load", () => {
         addBuildings();
+        addNlBuildings();
         addSectorLayers();
         registerSprites();
         addTrackLayer();
@@ -2582,6 +2658,12 @@
         if (/style|tile|network|fetch|load/i.test(reason)) {
             el("feed-status").textContent = "Basemap network warning; the existing SDRCC viewers remain available.";
         }
+    });
+    map.on("moveend", scheduleNlBuildings);
+    nlBuildingsToggle.addEventListener("change", () => {
+        if (bridgeViewer) return;
+        try { localStorage.setItem(nlBuildingsKey, nlBuildingsToggle.checked ? "1" : "0"); } catch (_) {}
+        scheduleNlBuildings();
     });
     el("mode-2d").addEventListener("click", () => setMode(false));
     el("mode-3d").addEventListener("click", () => setMode(true));
@@ -2669,7 +2751,7 @@
         const lon = ((c.lng + 180) % 360 + 360) % 360 - 180;
         return {center:[lon,c.lat], zoom:map.getZoom(), pitch:map.getPitch(),
             bearing:((map.getBearing()+180)%360+360)%360-180,
-            mode3d, speaker:speakerVisible, trackMinutes,
+            mode3d, speaker:speakerVisible, trackMinutes, nlBuildings:nlBuildingsToggle.checked,
             legend:{open:!!legend?.open,traffic:!!trafficGroup?.open,
                 colours:!!coloursGroup?.open,scroll:Math.max(0,Math.round(legendContent?.scrollTop||0)),
                 autoFocus:atisAutoFocus,focusZoom:atisFocusZoom},
@@ -2683,6 +2765,7 @@
         const oldAis = el("layer-ais").checked;
         const oldMinutes = trackMinutes;
         for (const id of bridgeLayers) el(id).checked = view.layers[id];
+        nlBuildingsToggle.checked = view.nlBuildings === true;
         trackMinutes = view.trackMinutes;
         el("track-duration").value = String(trackMinutes);
         el("track-duration-value").textContent = trackMinutes + " min";
@@ -2724,6 +2807,7 @@
         tickHighlights();
         initialCenterSet = true;
         map.jumpTo({center:view.center,zoom:view.zoom,pitch:view.pitch,bearing:view.bearing});
+        scheduleNlBuildings();
         lastBridgeApplied = signature;
     }
     function bridgeTimeout() {

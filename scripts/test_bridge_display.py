@@ -53,6 +53,12 @@ class BridgeStateTests(unittest.TestCase):
                 bridge.validate_view({**extended, **bad})
         self.assertEqual(bridge.validate_view(view()), view())
 
+    def test_optional_nl_buildings(self):
+        self.assertEqual(bridge.validate_view({**view(), "nlBuildings":True})["nlBuildings"], True)
+        self.assertNotIn("nlBuildings", bridge.validate_view(view()))
+        with self.assertRaises(ValueError):
+            bridge.validate_view({**view(), "nlBuildings":"true"})
+
     def test_reject_invalid_values(self):
         for bad in ({"zoom":999}, {"pitch":float("nan")}, {"layers":{}},
                     {"trackMinutes":0}, {"center":[999,0]}, {"mode3d":"yes"}):

@@ -54,6 +54,7 @@ from core import traffic_map as traffic_map_core
 from core import traffic_map_highlights
 from core import traffic_map_sectors
 from core import traffic_map_rws
+from core import traffic_map_nl_buildings
 from core import traffic_map_aircraft_photo
 from core import emergency_monitor
 from core import state
@@ -2713,6 +2714,15 @@ def api_own_fleet():
         return jsonify({"ok": False, "message": str(error)}), 400
     except OSError:
         return jsonify({"ok": False, "message": "Own Fleet storage unavailable."}), 500
+
+
+@app.route("/api/map-lab/nl-buildings", methods=["GET"])
+def api_traffic_map_nl_buildings():
+    """Optional bounded public building data; no receiver or station settings."""
+    payload = traffic_map_nl_buildings.fetch(request.args.get("extent", ""))
+    response = jsonify(payload)
+    response.headers["Cache-Control"] = "no-store"
+    return response, (200 if payload["ok"] else 400 if payload["error"] == "extent" else 503)
 
 
 @app.route("/api/map-lab/highlights")
