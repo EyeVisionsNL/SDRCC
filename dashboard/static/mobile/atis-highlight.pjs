@@ -1,4 +1,4 @@
-// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.7"}
+// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.8"}
 /*
  * SDRCC-ATIS-MOBILE-BRIDGE
  * Header version is the upstream plugin API contract (3..5), not the
@@ -30,7 +30,7 @@ if (typeof AISCatcher !== "undefined" &&
     var emergencySource = new ol.source.Vector();
     var emergencyLayer = new ol.layer.Vector({source: emergencySource, zIndex: 2450});
     var emergencyTargets = {};
-    var emergencyTimer = null;
+    var emergencyTimer = null, emergencyOpacityInitialized = false;
     AISCatcher.addOverlayLayer("SDRCC Emergency Vessels", emergencyLayer);
 
     function validCoords(lat, lon) {
@@ -141,6 +141,17 @@ if (typeof AISCatcher !== "undefined" &&
       emergencyLayer.setVisible(false);
     }
 
+    // Same smooth pulse and translucent fill as the ATIS ring.
+    function vesselPulse(hex, base, now) {
+      var rgb = [1,3,5].map(function(i){return parseInt(hex.slice(i,i+2),16);}).join(",");
+      var phase = (Math.sin(now / 1350 * 2 * Math.PI) + 1) / 2;
+      return new ol.style.Style({image:new ol.style.Circle({
+        radius:base + phase * 6,
+        stroke:new ol.style.Stroke({color:"rgba("+rgb+","+(0.85-phase*0.35).toFixed(3)+")",width:3}),
+        fill:new ol.style.Fill({color:"rgba("+rgb+",0.08)"})
+      })});
+    }
+
     function emergencyTick() {
       var keys = Object.keys(emergencyTargets);
       var now = Date.now();
@@ -155,23 +166,7 @@ if (typeof AISCatcher !== "undefined" &&
         if (validCoords(coords[1], coords[0])) {
           target.feature.getGeometry().setCoordinates(ol.proj.fromLonLat(coords));
         }
-        // KNRM uses white, not orange. Existing Rijnmond VTS sectors
-        // already use orange and purple; water police gets electric blue.
-        var hex = target.color || (target.category === "knrm" ? "#ffffff" : "#2499ff");
-        var rgb = [1,3,5].map(function(i){return parseInt(hex.slice(i,i+2),16);}).join(",");
-        var pulse = (Math.sin((now / 1450) * 2 * Math.PI) + 1) / 2;
-        target.feature.setStyle(new ol.style.Style({
-          image: new ol.style.Circle({
-            radius: 11 + pulse * 7,
-            stroke: new ol.style.Stroke({
-              color: "rgba(" + rgb + "," + (0.95 - pulse * 0.35).toFixed(3) + ")",
-              width: 3.2
-            }),
-            fill: new ol.style.Fill({
-              color: "rgba(" + rgb + ",0.09)"
-            })
-          })
-        }));
+        target.feature.setStyle(vesselPulse(target.color || (target.category === "knrm" ? "#ffffff" : "#2499ff"), 11, now));
       });
       if (!Object.keys(emergencyTargets).length) {
         endEmergency();
@@ -184,7 +179,7 @@ if (typeof AISCatcher !== "undefined" &&
     var fleetSource = new ol.source.Vector();
     var fleetLayer = new ol.layer.Vector({source:fleetSource,zIndex:2440});
     AISCatcher.addOverlayLayer("SDRCC Own Fleet", fleetLayer);
-    var fleetTargets = {}, fleetTimer = null, fleetDeadline = 0;
+    var fleetTargets = {}, fleetTimer = null, fleetDeadline = 0, fleetOpacityInitialized = false;
     function fleetTick() {
       if (Date.now() >= fleetDeadline) {
         fleetSource.clear(); fleetTargets = {};
@@ -196,12 +191,7 @@ if (typeof AISCatcher !== "undefined" &&
         var item = fleetTargets[id];
         var coords = coordinatesFor(id,item.latitude,item.longitude);
         if (validCoords(coords[1],coords[0])) item.feature.getGeometry().setCoordinates(ol.proj.fromLonLat(coords));
-        var hex = item.color || "#ffe600";
-        var rgb = [1,3,5].map(function(i){return parseInt(hex.slice(i,i+2),16);}).join(",");
-        item.feature.setStyle([
-          new ol.style.Style({image:new ol.style.Circle({radius:22,stroke:new ol.style.Stroke({color:"#172332",width:9})})}),
-          new ol.style.Style({image:new ol.style.Circle({radius:22,stroke:new ol.style.Stroke({color:"rgba("+rgb+","+(Math.floor(Date.now()/650)%2 ? 0.55 : 1)+")",width:6})})})
-        ]);
+        item.feature.setStyle(vesselPulse(item.color || "#ffe600", 16, Date.now()));
       });
       fleetLayer.setVisible(Object.keys(fleetTargets).length > 0);
     }
@@ -224,7 +214,10 @@ if (typeof AISCatcher !== "undefined" &&
       Object.keys(fleetTargets).forEach(function(id) {
         if (!present[id]) { fleetSource.removeFeature(fleetTargets[id].feature); delete fleetTargets[id]; }
       });
-      if (Object.keys(fleetTargets).length && fleetTimer===null) fleetTimer=window.setInterval(fleetTick,250);
+      if (Object.keys(fleetTargets).length && fleetTimer===null) {
+        if (!fleetOpacityInitialized) { fleetLayer.setOpacity(1); fleetOpacityInitialized = true; }
+        fleetTimer=window.setInterval(fleetTick,200);
+      }
       if (!Object.keys(fleetTargets).length && fleetTimer!==null) { window.clearInterval(fleetTimer); fleetTimer=null; }
       fleetTick();
     }
@@ -268,8 +261,9 @@ if (typeof AISCatcher !== "undefined" &&
         }
       });
       if (Object.keys(emergencyTargets).length && emergencyTimer === null) {
+        if (!emergencyOpacityInitialized) { emergencyLayer.setOpacity(1); emergencyOpacityInitialized = true; }
         emergencyLayer.setVisible(true);
-        emergencyTimer = window.setInterval(emergencyTick, 250);
+        emergencyTimer = window.setInterval(emergencyTick, 200);
       }
       emergencyTick();
     }

@@ -2217,25 +2217,22 @@
     // Transparent ring centres leave ships visible and selectable.
     function addAlertLayers() {
         map.addSource("sdrcc-own-fleet", {type:"geojson", data:empty});
-        map.addLayer({id:"sdrcc-own-fleet-outline", type:"circle", source:"sdrcc-own-fleet",
-            paint:{"circle-radius":20.5,"circle-color":"rgba(0,0,0,0)",
-                "circle-stroke-color":"#172332","circle-stroke-width":9,
-                "circle-pitch-alignment":"viewport","circle-pitch-scale":"viewport"}});
         map.addLayer({id:"sdrcc-own-fleet-ring", type:"circle", source:"sdrcc-own-fleet",
-            paint:{"circle-radius":22,"circle-color":"rgba(0,0,0,0)",
-                "circle-stroke-color":"#ffe600","circle-stroke-width":6,
-                "circle-stroke-opacity":0.95,"circle-pitch-alignment":"viewport",
+            paint:{"circle-radius":19,"circle-color":"#ffe600","circle-opacity":0.08,
+                "circle-stroke-color":"#ffe600","circle-stroke-width":3,
+                "circle-stroke-opacity":0.85,"circle-pitch-alignment":"viewport",
                 "circle-pitch-scale":"viewport"}});
         map.addSource("sdrcc-emergency", {type:"geojson", data:empty});
         map.addSource("sdrcc-atis", {type:"geojson", data:empty});
         map.addLayer({
             id:"sdrcc-emergency-ring", type:"circle", source:"sdrcc-emergency",
             paint: {
-                "circle-radius":13,
-                "circle-color":"rgba(0,0,0,0)",
+                "circle-radius":14,
+                "circle-color":["get","color"],
+                "circle-opacity":0.08,
                 "circle-stroke-color":["get","color"],
-                "circle-stroke-width":3.2,
-                "circle-stroke-opacity":0.92,
+                "circle-stroke-width":3,
+                "circle-stroke-opacity":0.85,
                 "circle-pitch-alignment":"viewport",
                 "circle-pitch-scale":"viewport",
             },
@@ -2255,9 +2252,7 @@
     }
     function setAlertVisibility() {
         if (!loaded) return;
-        for (const id of ["sdrcc-own-fleet-outline","sdrcc-own-fleet-ring"]) {
-            if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", el("layer-ais").checked ? "visible" : "none");
-        }
+        if (map.getLayer("sdrcc-own-fleet-ring")) map.setLayoutProperty("sdrcc-own-fleet-ring", "visibility", el("layer-ais").checked ? "visible" : "none");
         for (const [name, toggle] of [
             ["sdrcc-emergency-ring","layer-emergency"],
             ["sdrcc-atis-ring","layer-atis"],
@@ -2282,7 +2277,6 @@
             map.getSource("sdrcc-own-fleet").setData({type:"FeatureCollection",features:fleet.map(ship => ({
                 type:"Feature",geometry:{type:"Point",coordinates:[ship.lon,ship.lat]},properties:{}
             }))});
-            map.setPaintProperty("sdrcc-own-fleet-ring","circle-stroke-opacity", Math.floor(now/650)%2 ? 0.55 : 1);
             fleetDrawn = fleet.length;
         }
         const fleetStatus = el("own-fleet-status");
@@ -2326,11 +2320,21 @@
             : "No active match";
         // Subtle pulse, matching AIS-Catcher emergency and ATIS colours.
         const phase = (Math.sin(now / 1350 * Math.PI * 2) + 1) / 2;
-        if (emergencies.length && el("layer-emergency").checked) {
-            map.setPaintProperty("sdrcc-emergency-ring","circle-radius", 11 + phase * 6);
-        }
         if (atis.length && el("layer-atis").checked) {
             map.setPaintProperty("sdrcc-atis-ring","circle-radius", 12 + phase * 6);
+        }
+    }
+    // Animate paint only; keep GeoJSON and AIS position updates at their existing cadence.
+    function pulseVesselRings() {
+        if (!loaded || document.hidden || !el("layer-ais").checked) return;
+        const phase = (Math.sin(Date.now() / 1350 * Math.PI * 2) + 1) / 2;
+        for (const [id, active, radius] of [
+            ["sdrcc-own-fleet-ring", fleetDrawn > 0, 16],
+            ["sdrcc-emergency-ring", previouslyDrawnEmergency > 0 && el("layer-emergency").checked, 11],
+        ]) {
+            if (!active || !map.getLayer(id)) continue;
+            map.setPaintProperty(id, "circle-radius", radius + phase * 6);
+            map.setPaintProperty(id, "circle-stroke-opacity", 0.85 - phase * 0.35);
         }
     }
     function focusNewAtisMatch(match) {
@@ -2362,7 +2366,10 @@
             fleetExpires = now + 45000;
             const validColor = (value, fallback) => /^#[0-9a-f]{6}$/i.test(value || "") ? value : fallback;
             const fleetColor = validColor(data.own_fleet_color, "#ffe600");
-            if (map.getLayer("sdrcc-own-fleet-ring")) map.setPaintProperty("sdrcc-own-fleet-ring","circle-stroke-color",fleetColor);
+            if (map.getLayer("sdrcc-own-fleet-ring")) {
+                map.setPaintProperty("sdrcc-own-fleet-ring","circle-stroke-color",fleetColor);
+                map.setPaintProperty("sdrcc-own-fleet-ring","circle-color",fleetColor);
+            }
             el("own-fleet-swatch").style.color = fleetColor;
             el("knrm-ring-swatch").style.color = validColor(data.emergency_colors?.knrm,"#ffffff");
             el("police-ring-swatch").style.color = validColor(data.emergency_colors?.waterpolitie,"#2499ff");
@@ -2779,4 +2786,5 @@
     }
     window.setInterval(refresh, 10000);
     window.setInterval(tickHighlights, 650);
+    window.setInterval(pulseVesselRings, 200);
 })();
