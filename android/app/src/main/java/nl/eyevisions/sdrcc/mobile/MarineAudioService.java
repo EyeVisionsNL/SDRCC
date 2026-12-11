@@ -13,6 +13,7 @@ import android.media.AudioTrack;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.webkit.CookieManager;
 
 import java.io.EOFException;
 import java.io.IOException;
@@ -97,6 +98,7 @@ public final class MarineAudioService extends Service {
             case "LIVE": detail = "Marine VHF live audio"; break;
             case "WAITING": detail = "Waiting for VHF traffic"; break;
             case "RECONNECTING": detail = "Reconnecting audio stream"; break;
+            case "AUTH_REQUIRED": detail = "Sign in to SDRCC to resume Marine audio"; break;
             default: detail = "Connecting to SDRCC";
         }
         Intent open = new Intent(this, MainActivity.class)
@@ -187,21 +189,36 @@ public final class MarineAudioService extends Service {
         return cleanEnd ? "WAITING" : "RECONNECTING";
     }
 
+    static boolean authenticationRequired(int status) {
+        return status == HttpURLConnection.HTTP_UNAUTHORIZED
+                || status == HttpURLConnection.HTTP_FORBIDDEN;
+    }
+
     private void listen(String address, float volume, int ticket) {
         int failures = 0;
         while (valid(ticket)) {
             HttpURLConnection active = null;
             AudioTrack audio = null;
             boolean cleanEnd = false;
+            boolean authRequired = false;
             try {
                 active = (HttpURLConnection) new URL(address).openConnection();
                 connection = active;
                 active.setConnectTimeout(CONNECT_TIMEOUT_MS);
                 active.setReadTimeout(READ_TIMEOUT_MS);
                 active.setUseCaches(false);
+                // The WebView owns operator authentication. Retrieve its current
+                // cookie for this exact station URL on every connection attempt.
+                // Never follow redirects with credentials or store them in prefs.
+                active.setInstanceFollowRedirects(false);
+                String cookies = CookieManager.getInstance().getCookie(address);
+                if (cookies != null && !cookies.isEmpty())
+                    active.setRequestProperty("Cookie", cookies);
                 active.setRequestProperty("Accept", "audio/wav");
-                if (active.getResponseCode() != 200)
-                    throw new IOException("Stream HTTP " + active.getResponseCode());
+                int status = active.getResponseCode();
+                authRequired = authenticationRequired(status);
+                if (status != HttpURLConnection.HTTP_OK)
+                    throw new IOException("Stream HTTP " + status);
                 try (InputStream stream = active.getInputStream()) {
                     byte[] header = new byte[44];
                     readFull(stream, header);
@@ -264,8 +281,8 @@ public final class MarineAudioService extends Service {
                 if (active != null) active.disconnect();
             }
             if (!valid(ticket)) break;
-            setState(retryState(cleanEnd));
-            long pause = failures >= 5 ? 15000 : Math.min(6000, 1500L * Math.max(1, failures));
+            setState(authRequired ? "AUTH_REQUIRED" : retryState(cleanEnd));
+            long pause = authRequired || failures >= 5 ? 15000 : Math.min(6000, 1500L * Math.max(1, failures));
             try { Thread.sleep(pause); }
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); break; }
         }

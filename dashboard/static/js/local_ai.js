@@ -988,16 +988,20 @@
       if(key==="remember"&&!field.checked&&!voiceEnabled&&!voicePlaying){voiceRequested=false;saveVoicePreferences();paintVoiceOverview();}
     });
   }
-  function voiceAudioURL(code,engine,language,voice){
-    return "/api/local-ai/voice-audio/"+encodeURIComponent(code)+"?"+new URLSearchParams({engine,language,voice}).toString();
+  function voiceAudioURL(code,engine,language,voice,eventId="",namedTest=false){
+    const params=new URLSearchParams({engine,language,voice});
+    if(eventId)params.set("event",eventId);
+    if(namedTest)params.set("named_test","1");
+    return "/api/local-ai/voice-audio/"+encodeURIComponent(code)+"?"+params.toString();
   }
   function renderVoiceControls(s){
     const piper=voiceEngine.value==="piper",state=s?.voice||{},isReady=(state.ready||[]).includes(voiceChoice.value),
+      dynamicReady=(state.dynamic_ready||[]).includes(voiceChoice.value),
       unavailable=!s?.enabled||!s?.installed,preparing=!!state.preparing||voicePreparePending;
     voiceChoiceField.hidden=voicePrepare.hidden=voiceCredit.hidden=!piper;
     voiceChoice.disabled=voiceEngine.disabled=voiceLanguage.disabled=preparing;
-    voicePrepare.disabled=unavailable||preparing||!!s?.busy||isReady;
-    voicePrepare.textContent=isReady?"Voice prepared":"Prepare voice";
+    voicePrepare.disabled=unavailable||preparing||!!s?.busy||dynamicReady;
+    voicePrepare.textContent=dynamicReady?"Voice prepared":isReady?"Prepare named alerts":"Prepare voice";
     voiceToggle.disabled=voiceTest.disabled=unavailable||preparing||(piper&&!isReady);
     voiceVolumeValue.textContent=voiceVolume.value+"%";
     const option=(voiceOptions[voiceLanguage.value]||voiceOptions.en).find(v=>v[0]===voiceChoice.value);
@@ -1005,7 +1009,7 @@
       voiceCredit.href="https://huggingface.co/rhasspy/piper-voices/blob/"+option[3]+"/"+option[2]+"/MODEL_CARD";
       voiceCredit.textContent=option[0]==="jenny"?"Jenny · Dioco dataset / Bryce Beattie · model credit":option[1]+" · Piper model credit";
     }
-    voicePrepareStatus.textContent=preparing?(state.progress||"Starting voice preparation…"):piper?(state.error?state.error:isReady?"Ready · cached offline audio.":"Download only this voice and prepare offline audio."):(voiceLanguage.value==="nl"?"Basic Dutch voice requires eSpeak.":"Basic English · Flite or eSpeak.");
+    voicePrepareStatus.textContent=preparing?(state.progress||"Starting voice preparation…"):piper?(state.error?state.error:dynamicReady?"Ready · named vessel alerts + cached audio.":isReady?"Cached audio ready · prepare named alerts to speak vessel names.":"Prepare offline audio and named alerts."):(voiceLanguage.value==="nl"?"Basic Dutch voice requires eSpeak.":"Basic English · Flite or eSpeak.");
   }
   let voiceRequested=voicePrefs.enabled===true&&voiceCategoryFields.remember.checked,voiceRestoreAttempted=false;
   let voiceEnabled=false, voiceAudio=null, voiceBaseline=null, voiceSeen=new Map(),
@@ -1050,7 +1054,7 @@
     voiceToggle.textContent="Enable voice alerts";
     voiceStatus.textContent=message;paintVoiceOverview();
   }
-  function playVoice(code,done){
+  function playVoice(code,done,eventId="",namedTest=false){
     if(!voiceAudio)voiceAudio=new Audio();
     const generation=voiceGeneration;
     voicePlaying=true;
@@ -1058,16 +1062,16 @@
     const fail=()=>{if(generation===voiceGeneration)stopVoice("Voice unavailable or playback blocked. Use Enable voice alerts or Test voice to retry.");};
     voiceAudio.onerror=fail;
     voiceAudio.volume=Number(voiceVolume.value)/100;
-    voiceAudio.src=voiceAudioURL(code,voiceEngine.value,voiceLanguage.value,voiceChoice.value);
+    voiceAudio.src=voiceAudioURL(code,voiceEngine.value,voiceLanguage.value,voiceChoice.value,eventId,namedTest);
     try{Promise.resolve(voiceAudio.play()).catch(fail);}catch(_){fail();}
   }
   function drainVoice(){
     if(!voiceEnabled||voicePlaying||document.hidden||!voiceQueue.length)return;
     const event=voiceQueue.shift();
     if(!voiceAllowed(event.code,voiceCategories())){drainVoice();return;}
-    playVoice(event.code,drainVoice);
+    playVoice(event.code,drainVoice,event.named?event.id:"");
   }
-  function testVoice(arm){
+  function testVoice(arm,namedTest=false){
     if(arm){voiceRequested=true;voiceRestoreAttempted=true;saveVoicePreferences();}
     stopVoice();
     const generation=voiceGeneration;
@@ -1080,7 +1084,7 @@
         voiceStatus.textContent="Voice enabled · waiting for live alert baseline.";paintVoiceOverview();
         void updateAnomalyBadge();
       }else voiceStatus.textContent="Voice test finished · alerts off.";
-    });
+    },"",namedTest);
   }
   for(const field of [voiceEngine,voiceLanguage,voiceChoice])field.addEventListener("change",()=>{
     if(field===voiceLanguage)setVoiceOptions();
@@ -1092,10 +1096,10 @@
     voiceVolumeValue.textContent=voiceVolume.value+"%";saveVoicePreferences();
   });
   voicePrepare.addEventListener("click",async()=>{
-    if(voicePreparePending||!confirm("Download the selected Piper voice and install a temporary speech engine to pre-render the alerts? Internet is required only for preparation."))return;
+    if(voicePreparePending||!confirm("Download the selected Piper voice and retain a local speech engine for named vessel alerts? Internet is required only for preparation."))return;
     stopVoice();voicePreparePending=true;renderVoiceControls(snapshot);
     try{
-      const data=await api("voice-prepare",{voice:voiceChoice.value});
+      const data=await api("voice-prepare",{voice:voiceChoice.value,dynamic:true});
       if(snapshot)snapshot={...snapshot,voice:data.voice};
     }catch(err){
       voiceStatus.textContent=err.message;
@@ -1105,7 +1109,7 @@
     if(voiceEnabled||voicePlaying){voiceRequested=false;voiceRestoreAttempted=true;saveVoicePreferences();stopVoice();}
     else testVoice(true);
   });
-  voiceTest.addEventListener("click",()=>testVoice(voiceRequested||voiceEnabled));
+  voiceTest.addEventListener("click",()=>testVoice(voiceRequested||voiceEnabled,true));
   function restoreVoiceIfReady(s){
     if(!voiceRequested||voiceRestoreAttempted||voiceEnabled||voicePlaying||document.hidden||!s?.enabled||!s?.installed||voiceToggle.disabled)return;
     voiceRestoreAttempted=true;
@@ -1544,6 +1548,7 @@
     focusFeedOnce=!!focusedFeedId;
     if(focusedFeedId)feedCategory.value="all";
     view = next;
+    if(next==="settings")void refreshResources();
     overview.hidden=next!=="overview";settingsView.hidden=next!=="settings";
     by("local-ai-ask-view").hidden = next !== "ask";
     inspectView.hidden = next === "ask" || isOverviewView();
@@ -1614,6 +1619,35 @@
       throw error;
     }
     return data;
+  }
+  let resourceReading = false;
+  function paintResources(data) {
+    const node = by("local-ai-resource-usage");
+    if (!node) return;
+    const set = (id, value) => { by("local-ai-resource-" + id).textContent = value; };
+    const cpu = value => Number.isFinite(value) ? value.toFixed(1) + "%" : "—";
+    const ram = value => Number.isFinite(value) ? (value >= 1024**3 ? (value/1024**3).toFixed(2)+" GiB" : (value/1024**2).toFixed(1)+" MiB") : "—";
+    const peak = (prefix, item) => {
+      const c=item?.last_peak?.cpu_percent, r=item?.last_peak?.rss_bytes;
+      set(prefix+"-cpu",cpu(c));set(prefix+"-ram",ram(r));
+      for(const [suffix,value] of [["cpu",c],["ram",Number.isFinite(r)&&data?.ram_bytes>0?100*r/data.ram_bytes:null]]){
+        const bar=by("local-ai-resource-"+prefix+"-"+suffix+"-bar");
+        bar.hidden=!Number.isFinite(value);bar.value=Number.isFinite(value)?Math.min(100,Math.max(0,value)):0;
+      }
+    };
+    peak("peak",data?.ai);
+    peak("voice-peak",data?.voice);
+    set("host-ram", ram(data?.ram_bytes));
+  }
+  async function refreshResources() {
+    if (!by("local-ai-resource-usage") || view !== "settings" || !visible() || document.hidden || resourceReading) return;
+    resourceReading = true;
+    try {
+      const data = await api("resources");
+      if (view === "settings" && visible() && !document.hidden) paintResources(data);
+    } catch (_) {
+      if (view === "settings") paintResources(null);
+    } finally { resourceReading = false; }
   }
   function render() {
     const s = snapshot;
@@ -1869,6 +1903,7 @@
     else clearTimeout(timer);
   });
   render();
+  setInterval(refreshResources, 2000);
   if (visible()) refresh();
   updateAnomalyBadge();
   setInterval(()=>{if(!document.hidden){updateAnomalyBadge();updateReplayLinks();void refreshReplayAvailability();}},30000);

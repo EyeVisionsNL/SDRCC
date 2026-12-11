@@ -82,6 +82,7 @@ const root = path.join(__dirname, "..");
   const voiceURL=new URL(voiceAudioURL("test","piper","nl","nathalie"),"https://station.local");
   assert.equal(voiceURL.searchParams.get("voice"),"nathalie");
   assert.equal(voiceURL.searchParams.get("language"),"nl");
+  assert.equal(new URL(voiceAudioURL("ais_course_opened","piper","nl","nathalie","alert-ship-opened"),"https://station.local").searchParams.get("event"),"alert-ship-opened");
   assert(ui.includes("voiceAudio.volume=Number(voiceVolume.value)/100"));
   const source = ui.slice(ui.indexOf("  function checkLabel("), ui.indexOf("  function showEvidence("));
   const makeNode = tag => ({tagName:tag.toUpperCase(), textContent:"", children:[], append(...nodes){this.children.push(...nodes);}});

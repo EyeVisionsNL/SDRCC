@@ -78,6 +78,7 @@ def validate_view(value):
     }
     # Optional extensions keep 0.80.77/78 stored views and older operator tabs
     # readable. No URL, HTML, or command is accepted from a publisher.
+    # Ignore retired optional fields from saved views or older operator tabs.
     if "legend" in value:
         legend = value["legend"]
         if not isinstance(legend, dict) or set(legend) != {

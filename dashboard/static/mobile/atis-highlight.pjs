@@ -1,4 +1,4 @@
-// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency and anomaly replay bridge v3.3"}
+// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.8"}
 /*
  * SDRCC-ATIS-MOBILE-BRIDGE
  * Header version is the upstream plugin API contract (3..5), not the
@@ -30,7 +30,7 @@ if (typeof AISCatcher !== "undefined" &&
     var emergencySource = new ol.source.Vector();
     var emergencyLayer = new ol.layer.Vector({source: emergencySource, zIndex: 2450});
     var emergencyTargets = {};
-    var emergencyTimer = null;
+    var emergencyTimer = null, emergencyOpacityInitialized = false;
     AISCatcher.addOverlayLayer("SDRCC Emergency Vessels", emergencyLayer);
 
     function validCoords(lat, lon) {
@@ -124,7 +124,8 @@ if (typeof AISCatcher !== "undefined" &&
       layer.setOpacity(1);
       layer.setVisible(true);
       current = {mmsi: mmsi, lat: lat, lon: lon, start: Date.now(),
-                 expires: Date.now() + 30000};
+                 expires: Date.now() + (Number.isFinite(message.remaining_seconds)
+                   ? Math.max(0, Math.min(30, message.remaining_seconds)) * 1000 : 30000)};
       tick();
       pulseTimer = window.setInterval(tick, 200);
       reply("shown", {mmsi: mmsi, event_id: eventId});
@@ -138,6 +139,17 @@ if (typeof AISCatcher !== "undefined" &&
         emergencyTimer = null;
       }
       emergencyLayer.setVisible(false);
+    }
+
+    // Same smooth pulse and translucent fill as the ATIS ring.
+    function vesselPulse(hex, base, now) {
+      var rgb = [1,3,5].map(function(i){return parseInt(hex.slice(i,i+2),16);}).join(",");
+      var phase = (Math.sin(now / 1350 * 2 * Math.PI) + 1) / 2;
+      return new ol.style.Style({image:new ol.style.Circle({
+        radius:base + phase * 6,
+        stroke:new ol.style.Stroke({color:"rgba("+rgb+","+(0.85-phase*0.35).toFixed(3)+")",width:3}),
+        fill:new ol.style.Fill({color:"rgba("+rgb+",0.08)"})
+      })});
     }
 
     function emergencyTick() {
@@ -154,22 +166,7 @@ if (typeof AISCatcher !== "undefined" &&
         if (validCoords(coords[1], coords[0])) {
           target.feature.getGeometry().setCoordinates(ol.proj.fromLonLat(coords));
         }
-        // KNRM uses white, not orange. Existing Rijnmond VTS sectors
-        // already use orange and purple; water police gets electric blue.
-        var rgb = target.category === "knrm" ? "255,255,255" : "36,153,255";
-        var pulse = (Math.sin((now / 1450) * 2 * Math.PI) + 1) / 2;
-        target.feature.setStyle(new ol.style.Style({
-          image: new ol.style.Circle({
-            radius: 11 + pulse * 7,
-            stroke: new ol.style.Stroke({
-              color: "rgba(" + rgb + "," + (0.95 - pulse * 0.35).toFixed(3) + ")",
-              width: 3.2
-            }),
-            fill: new ol.style.Fill({
-              color: "rgba(" + rgb + ",0.09)"
-            })
-          })
-        }));
+        target.feature.setStyle(vesselPulse(target.color || (target.category === "knrm" ? "#ffffff" : "#2499ff"), 11, now));
       });
       if (!Object.keys(emergencyTargets).length) {
         endEmergency();
@@ -178,7 +175,55 @@ if (typeof AISCatcher !== "undefined" &&
       }
     }
 
+    // Independent identity overlay. Transport timeout only clears stale map data.
+    var fleetSource = new ol.source.Vector();
+    var fleetLayer = new ol.layer.Vector({source:fleetSource,zIndex:2440});
+    AISCatcher.addOverlayLayer("SDRCC Own Fleet", fleetLayer);
+    var fleetTargets = {}, fleetTimer = null, fleetDeadline = 0, fleetOpacityInitialized = false;
+    function fleetTick() {
+      if (Date.now() >= fleetDeadline) {
+        fleetSource.clear(); fleetTargets = {};
+        if (fleetTimer !== null) { window.clearInterval(fleetTimer); fleetTimer = null; }
+        fleetLayer.setVisible(false);
+        return;
+      }
+      Object.keys(fleetTargets).forEach(function (id) {
+        var item = fleetTargets[id];
+        var coords = coordinatesFor(id,item.latitude,item.longitude);
+        if (validCoords(coords[1],coords[0])) item.feature.getGeometry().setCoordinates(ol.proj.fromLonLat(coords));
+        item.feature.setStyle(vesselPulse(item.color || "#ffe600", 16, Date.now()));
+      });
+      fleetLayer.setVisible(Object.keys(fleetTargets).length > 0);
+    }
+    function fleetSync(rows) {
+      if (!Array.isArray(rows)) return;
+      fleetDeadline = Date.now()+45000;
+      var present = {};
+      rows.forEach(function (row) {
+        var id = String(row.mmsi||""),lat=Number(row.latitude),lon=Number(row.longitude);
+        if (!/^[0-9]{9}$/.test(id) || row.latitude==null || row.longitude==null || !validCoords(lat,lon)) return;
+        present[id]=true;
+        if (!fleetTargets[id]) {
+          var point = new ol.Feature({geometry:new ol.geom.Point(ol.proj.fromLonLat([lon,lat]))});
+          fleetSource.addFeature(point);
+          fleetTargets[id]={feature:point};
+        }
+        fleetTargets[id].latitude=lat; fleetTargets[id].longitude=lon;
+        fleetTargets[id].color=/^#[0-9a-f]{6}$/i.test(row.color || "") ? row.color : "#ffe600";
+      });
+      Object.keys(fleetTargets).forEach(function(id) {
+        if (!present[id]) { fleetSource.removeFeature(fleetTargets[id].feature); delete fleetTargets[id]; }
+      });
+      if (Object.keys(fleetTargets).length && fleetTimer===null) {
+        if (!fleetOpacityInitialized) { fleetLayer.setOpacity(1); fleetOpacityInitialized = true; }
+        fleetTimer=window.setInterval(fleetTick,200);
+      }
+      if (!Object.keys(fleetTargets).length && fleetTimer!==null) { window.clearInterval(fleetTimer); fleetTimer=null; }
+      fleetTick();
+    }
+
     function emergencySync(message) {
+      fleetSync(message.own_fleet || []);
       if (!Array.isArray(message.vessels)) return;
       var present = {};
       var now = Date.now();
@@ -204,6 +249,7 @@ if (typeof AISCatcher !== "undefined" &&
           emergencyTargets[mmsi] = existing;
         }
         existing.category = category;
+        existing.color = /^#[0-9a-f]{6}$/i.test(item.color || "") ? item.color : (category === "knrm" ? "#ffffff" : "#2499ff");
         existing.latitude = lat;
         existing.longitude = lon;
         existing.expires = now + left * 1000;
@@ -215,8 +261,9 @@ if (typeof AISCatcher !== "undefined" &&
         }
       });
       if (Object.keys(emergencyTargets).length && emergencyTimer === null) {
+        if (!emergencyOpacityInitialized) { emergencyLayer.setOpacity(1); emergencyOpacityInitialized = true; }
         emergencyLayer.setVisible(true);
-        emergencyTimer = window.setInterval(emergencyTick, 250);
+        emergencyTimer = window.setInterval(emergencyTick, 200);
       }
       emergencyTick();
     }
@@ -234,22 +281,20 @@ if (typeof AISCatcher !== "undefined" &&
       }
     });
 
-    // In an independent AIS-Catcher viewer (port 8119), there is no SDRCC
-    // parent iframe to relay events. Pull only the bounded read-only ring API
-    // on the same station's port 8080; CORS is limited to this station's viewer.
+    // Standalone viewer: authenticated, read-only polls; no parent iframe.
     if (window.parent === window) {
       var standaloneBusy = false;
       function standaloneEmergencySync() {
         if (standaloneBusy) return;
         standaloneBusy = true;
         fetch(trustedOrigin + "/api/emergency-monitor/map-highlights", {
-          cache: "no-store"
+          cache: "no-store", credentials: "include"
         }).then(function (response) {
           if (!response.ok) throw new Error("Emergency rings unavailable");
           return response.json();
         }).then(function (data) {
           if (data && data.ok === true && Array.isArray(data.vessels)) {
-            emergencySync({vessels: data.vessels});
+            emergencySync({vessels: data.vessels, own_fleet: data.own_fleet || []});
           }
         }).catch(function () {
           // The AIS map keeps working when SDRCC or its observer is offline.
@@ -260,6 +305,21 @@ if (typeof AISCatcher !== "undefined" &&
       }
       window.setTimeout(standaloneEmergencySync, 1200);
       window.setInterval(standaloneEmergencySync, 15000);
+      var atisBusy = false;
+      async function standaloneAtisSync() {
+        if (atisBusy) return;
+        atisBusy = true;
+        try {
+          var r = await fetch(trustedOrigin + "/api/emergency-monitor/map-highlights?atis_only=1",
+            {cache:"no-store", credentials:"include"});
+          if (r.ok) {
+            var d = await r.json(), m = d.atis_match;
+            if (d.ok && m && m.remaining_seconds > 0) highlight(m);
+          }
+        } catch (_) {} finally { atisBusy = false; }
+      }
+      window.setTimeout(standaloneAtisSync, 1000);
+      window.setInterval(standaloneAtisSync, 3000);
     }
 
     // Defer readiness until AIS-Catcher's synchronous map creation completes.

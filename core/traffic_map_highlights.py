@@ -7,6 +7,12 @@ from __future__ import annotations
 
 import math
 import re
+import json
+import os
+import tempfile
+from pathlib import Path
+from threading import RLock
+from core.features import feature_enabled
 
 from core import emergency_monitor, receiver_monitor, traffic_voice_atis, traffic_voice_audio
 
@@ -36,6 +42,7 @@ def _emergency_rows(payload: object) -> list[dict]:
             continue
         results.append({
             "mmsi": mmsi, "category": category,
+            "color": emergency_monitor.safe_ring_color(row.get("color"), category),
             "latitude": lat, "longitude": lon,
             "remaining_seconds": remaining,
         })
@@ -82,20 +89,127 @@ def _atis_event(status: object, matcher=receiver_monitor.match_ais_atis) -> dict
     }
 
 
+FLEET_PATH = Path(__file__).resolve().parent.parent / "config" / "own_fleet.json"
+FLEET_LOCK = RLock()
+MAX_FLEET = 200
+DEFAULT_FLEET_COLOR = "#ffe600"
+
+
+def fleet_color():
+    with FLEET_LOCK:
+        try:
+            raw = json.loads(FLEET_PATH.with_suffix(".color.json").read_text(encoding="utf-8"))
+            return emergency_monitor.ring_color(raw)
+        except (OSError, ValueError):
+            return DEFAULT_FLEET_COLOR
+
+
+def save_fleet_color(color):
+    color = emergency_monitor.ring_color(color)
+    with FLEET_LOCK:
+        emergency_monitor._atomic(FLEET_PATH.with_suffix(".color.json"), color)
+    return color
+
+
+def validate_fleet(rows):
+    if not isinstance(rows, list) or len(rows) > MAX_FLEET:
+        raise ValueError("Own Fleet supports up to 200 vessels")
+    clean, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"name", "mmsi"}:
+            raise ValueError("Each vessel needs a name and/or MMSI")
+        name, mmsi = row["name"], row["mmsi"]
+        if not isinstance(name, str) or not isinstance(mmsi, str):
+            raise ValueError("Name and MMSI must be text")
+        name, mmsi = " ".join(name.split()), mmsi.strip()
+        if len(name) > 70 or "|" in name or (mmsi and not re.fullmatch(r"[0-9]{9}", mmsi)) or not (name or mmsi):
+            raise ValueError("Use a ship name (max 70 characters) and/or a nine-digit MMSI")
+        key = ("mmsi", mmsi) if mmsi else ("name", name.casefold())
+        if key in seen:
+            raise ValueError("Duplicate Own Fleet vessel")
+        seen.add(key)
+        clean.append({"name": name, "mmsi": mmsi})
+    return clean
+
+
+def fleet_settings():
+    with FLEET_LOCK:
+        if not FLEET_PATH.exists():
+            return []
+        return validate_fleet(json.loads(FLEET_PATH.read_text(encoding="utf-8")))
+
+
+def save_fleet(rows):
+    clean = validate_fleet(rows)
+    with FLEET_LOCK:
+        FLEET_PATH.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".own-fleet-", dir=FLEET_PATH.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(clean, handle, ensure_ascii=False, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, FLEET_PATH)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    return clean
+
+
+def fleet_matches(rows, ships):
+    """Match exact MMSIs first; exact names only when no MMSI is configured."""
+    ids = {row["mmsi"] for row in rows if row["mmsi"]}
+    names = {row["name"].casefold() for row in rows if not row["mmsi"]}
+    result = []
+    for ship in ships:
+        mmsi = str(ship.get("id") or "")
+        name = " ".join(str(ship.get("name") or "").split()).casefold()
+        if (not re.fullmatch(r"[0-9]{9}", mmsi) or ship.get("position_stale") is True
+                or ship.get("is_offshore_structure") or ship.get("render_profile") == "ais_helicopter"
+                or ship.get("validation_state") == "unverified"
+                or (mmsi not in ids and (name == mmsi or name not in names))):
+            continue
+        lat, lon = ship.get("lat"), ship.get("lon")
+        if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+            continue
+        if not math.isfinite(lat) or not math.isfinite(lon) or not -90 <= lat <= 90 or not -180 <= lon <= 180:
+            continue
+        result.append({"mmsi": mmsi, "latitude": lat, "longitude": lon})
+    return result
+
+
+def fleet_highlights():
+    try:
+        if not feature_enabled("ais"):
+            return []
+        rows = fleet_settings()
+        if not rows:
+            return []
+        from core import traffic_map
+        payload, _ = receiver_monitor._read_ais_ships()
+        return [dict(row, color=fleet_color()) for row in fleet_matches(rows, traffic_map.vessels(payload))]
+    except Exception:
+        # Optional overlay cannot interrupt existing emergency or ATIS features.
+        return []
+
+
+def atis_highlight() -> dict | None:
+    """Read the existing observer; never claim or open SDR hardware."""
+    try:
+        traffic_voice_audio.ensure_listener()
+        return _atis_event(traffic_voice_atis.get_status())
+    except Exception:
+        return None
+
+
 def snapshot() -> dict:
     try:
         emergency = _emergency_rows(emergency_monitor.map_highlights())
     except Exception:
         emergency = []
-    try:
-        # The Marine Voice status route starts the shared UDP audio observer.
-        # Standalone Map Lab must also initialize it to receive decoded ATIS.
-        # This does not claim or open SDR hardware.
-        traffic_voice_audio.ensure_listener()
-        atis = _atis_event(traffic_voice_atis.get_status())
-    except Exception:
-        atis = None
+    atis = atis_highlight()
     return {
         "ok": True, "read_only": True, "emergency_vessels": emergency,
-        "atis_match": atis, "refresh_seconds": 10,
+        "atis_match": atis, "own_fleet": fleet_highlights(), "refresh_seconds": 10,
+        "own_fleet_color": fleet_color(), "emergency_colors": emergency_monitor.map_colors(),
     }

@@ -75,6 +75,12 @@ def validate() -> None:
             "while (valid(ticket))" in marine_service and
             "setAction(ACTION_STOP)" in marine_service,
             "Native foreground Marine playback and reconnect contract missing")
+    require("CookieManager.getInstance().getCookie(address)" in marine_service and
+            'setRequestProperty("Cookie", cookies)' in marine_service and
+            "setInstanceFollowRedirects(false)" in marine_service and
+            "authenticationRequired(status)" in marine_service and
+            "AUTH_REQUIRED" in marine_service,
+            "Native audio must reuse station authentication without forwarding redirects")
     require("startForegroundService(playback)" in java and
             '"sdrcc-audio".equals(uri.getScheme())' in java and
             "SDRCCAndroid/1" in java and

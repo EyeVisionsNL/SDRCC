@@ -3,13 +3,14 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const code = fs.readFileSync("dashboard/static/js/bridge_display.js", "utf8");
 
-async function fixture(initial, local = false) {
+async function fixture(initial, local = false, fleet = false) {
     const nodes = {}, calls = [], locations = [], parent = {open:false};
     const node = id => nodes[id] ||= {
         textContent:id==="bridge-display-result"?"Reading Bridge Display configuration…":"",
         value:"", dataset:{}, listeners:{},
         addEventListener(event,cb){this.listeners[event]=cb;},
-        closest(){return parent;},focus(){},select(){}
+        closest(){return parent;},focus(){},select(){},
+        querySelector(selector){assert.equal(selector,'button[type="submit"]');return node("own-fleet-save");}
     };
     const window = {
         location:{hostname:local?"127.0.0.1":"192.168.10.1",
@@ -19,13 +20,18 @@ async function fixture(initial, local = false) {
     };
     const fetch = async (url, opts={}) => {
         calls.push({url,opts});
+        if (url === "/api/own-fleet") {
+            const data = opts.method === "POST" ? JSON.parse(opts.body) :
+                {vessels:[{name:"Test vessel",mmsi:"244700365"}],color:"#ffe600"};
+            return {ok:true,status:200,json:async()=>({ok:true,...data})};
+        }
         const data = opts.method === "POST"
             ? (JSON.parse(opts.body).action === "disable" ? {ok:true,reload:true}
                 : {ok:true,login_required:true})
             : initial;
         return {ok:true,status:200,json:async()=>data};
     };
-    const document = {getElementById:node,hidden:false};
+    const document = {getElementById:id=>!fleet && id.startsWith("own-fleet") ? null : node(id),hidden:false};
     const navigator = {clipboard:{writeText:async value=>locations.push(value)}};
     new Function("window","document","fetch","navigator",code)(window,document,fetch,navigator);
     const flush = ()=>new Promise(resolve=>setImmediate(resolve));
@@ -60,5 +66,22 @@ async function fixture(initial, local = false) {
     assert.equal(JSON.parse(local.calls.at(-1).opts.body).action,"enable");
     assert.equal(local.locations.at(-1),"/bridge/login");
     assert.equal(local.node("bridge-display-password").value,"");
-    console.log("PASS: maintenance status, local setup, copy/open, password clearing and disable");
+    // Optional fleet card is absent on installations without AIS. On AIS
+    // installations it must load only when opened and save independently.
+    const fleet=await fixture({enabled:false,editable:true,following:false,csrf:"token"},true,true);
+    assert.equal(fleet.calls.filter(c=>c.url==="/api/own-fleet").length,0);
+    assert.equal(fleet.node("own-fleet-save").disabled,true);
+    fleet.node("own-fleet").open=true;
+    await fleet.node("own-fleet").listeners.toggle();
+    assert.equal(fleet.node("own-fleet-list").value,"Test vessel | 244700365");
+    assert.equal(fleet.node("own-fleet-save").disabled,false);
+    fleet.node("own-fleet-list").value="Bad vessel | 123";
+    await fleet.node("own-fleet-form").listeners.submit({preventDefault(){}});
+    assert.equal(fleet.calls.filter(c=>c.url==="/api/own-fleet"&&c.opts.method==="POST").length,0);
+    fleet.node("own-fleet-list").value="New vessel | 244700366";
+    fleet.node("own-fleet-color").value="#ff8800";
+    await fleet.node("own-fleet-form").listeners.submit({preventDefault(){}});
+    assert.deepEqual(JSON.parse(fleet.calls.at(-1).opts.body),{vessels:[{name:"New vessel",mmsi:"244700366"}],color:"#ff8800"});
+    assert.equal(fleet.node("own-fleet-count").textContent,"1 VESSELS");
+    console.log("PASS: maintenance, optional own fleet, local setup, copy/open, password clearing and disable");
 })().catch(err=>{console.error(err);process.exitCode=1;});

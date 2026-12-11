@@ -62,4 +62,37 @@ with tempfile.TemporaryDirectory() as directory:
     check("UNBOUND_ADSB preserved", "--device UNBOUND_ADSB" in text)
 
 
+# Diagnostic changes must preserve manual gain, serial and other options.
+for gain in ("--gain auto", "--gain=auto", "--gain auto-verbose", "--gain 38.6"):
+    original = f'RECEIVER_OPTIONS="--device 24006572 {gain} --ppm 0"\n'
+    expected = original.replace(gain, "--gain auto-verbose") if gain in ("--gain auto", "--gain=auto") else original
+    actual = module.render_diagnostics(original)
+    check(f"diagnostic gain: {gain}", actual == expected)
+    check("diagnostics idempotent", module.render_diagnostics(actual) == actual)
+
+check("packaged quiet command recognised",
+      module.diagnostic_exec_action("[Service]\nExecStart=" + module.VENDOR_EXEC) == "install")
+check("diagnostic drop-in recognised",
+      module.diagnostic_exec_action("[Service]\nExecStart=" + module.VENDOR_EXEC + "\n" + module.DIAGNOSTIC_UNIT) == "already")
+check("custom service preserved",
+      module.diagnostic_exec_action("[Service]\nExecStart=/custom/readsb --quiet") == "custom")
+check("quiet removed without changing other options",
+      "--quiet" not in module.VERBOSE_EXEC and module.VERBOSE_EXEC == module.VENDOR_EXEC.replace(" --quiet ", " "))
+
+check("gain config supports alternate variable and quotes",
+      module.replace_gain("DEVICE_OPTIONS='--device 24006572 --gain=auto --ppm 0'\n", "auto-verbose")
+      == "DEVICE_OPTIONS='--device 24006572 --gain auto-verbose --ppm 0'\n")
+check("manual gain accepted", module.gain_value("manual", "38.6", True) == "38.6")
+check("automatic logging off", module.gain_value("auto", "0", False) == "auto")
+check("logging removal preserves options", module.logging_command("/usr/bin/readsb --quiet $RECEIVER_OPTIONS --net", True).split()
+      == ["/usr/bin/readsb", "$RECEIVER_OPTIONS", "--net"])
+check("logging can be disabled again", module.logging_command("/usr/bin/readsb $RECEIVER_OPTIONS", False).endswith(" --quiet"))
+check("runtime verification", module.runtime_matches(["/usr/bin/readsb", "--gain", "auto-verbose"], "auto-verbose", True))
+check("quiet mismatch detected", not module.runtime_matches(["/usr/bin/readsb", "--quiet", "--gain", "auto-verbose"], "auto-verbose", True))
+try:
+    module.gain_value("manual", "nan", True)
+except module.SyncError:
+    pass
+else:
+    raise AssertionError("Invalid gain accepted")
 print("PASS: readsb Home Position regression suite")

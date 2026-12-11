@@ -53,6 +53,11 @@ class BridgeStateTests(unittest.TestCase):
                 bridge.validate_view({**extended, **bad})
         self.assertEqual(bridge.validate_view(view()), view())
 
+    def test_retired_building_flag_is_ignored(self):
+        for flag in (True, False, "true"):
+            self.assertEqual(bridge.validate_view({**view(), "nlBuildings": flag}), view())
+        self.assertNotIn("api_traffic_map_nl_buildings", bridge.PUBLIC_READ)
+
     def test_reject_invalid_values(self):
         for bad in ({"zoom":999}, {"pitch":float("nan")}, {"layers":{}},
                     {"trackMinutes":0}, {"center":[999,0]}, {"mode3d":"yes"}):

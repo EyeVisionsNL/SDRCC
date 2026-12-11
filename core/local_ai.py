@@ -24,7 +24,7 @@ import urllib.request
 
 import yaml
 from flask import Blueprint, Response, jsonify, request
-from core import features, local_ai_knowledge
+from core import features, local_ai_knowledge, local_ai_resources
 
 ROOT = features.PROJECT_ROOT
 AI_DIR = ROOT / "data" / "local_ai"
@@ -456,6 +456,7 @@ def infer(question, evidence=None, conversation=None):
     process = subprocess.Popen(cmd, cwd=server.parent, env=env,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=None)
+    resource_sample = local_ai_resources.start(process, "ai")
     try:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
@@ -735,13 +736,16 @@ def infer(question, evidence=None, conversation=None):
         log.warning("%s", detail)
         raise RuntimeError(detail) from exc
     finally:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+        try:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+        finally:
+            local_ai_resources.finish(resource_sample)
 
 
 _voice_preparing = None
@@ -752,6 +756,7 @@ _voice_error = ""
 def voice_status():
     from core import local_ai_voice
     return {"ready": [v for v in local_ai_voice.VOICES if local_ai_voice.ready(AI_DIR,v)],
+            "dynamic_ready": [v for v in local_ai_voice.VOICES if local_ai_voice.dynamic_ready(AI_DIR,v)],
             "preparing": _voice_preparing, "progress": _voice_progress, "error": _voice_error}
 
 
@@ -790,6 +795,18 @@ def change_allowed():
 @bp.get("/api/local-ai/status")
 def api_status():
     return jsonify(status())
+
+
+@bp.get("/api/local-ai/resources")
+def api_resources():
+    data = local_ai_resources.snapshot()
+    data["ram_bytes"] = hardware()[0]
+    data["ai_state"] = ("disabled" if not enabled() else "not installed" if not installed()
+                        else _progress if data["ai"]["active"] else "standby")
+    data["voice_preparing"] = bool(_voice_preparing)
+    response = jsonify(data)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @bp.post("/api/local-ai/action")
@@ -1168,7 +1185,8 @@ def api_voice_prepare():
         return jsonify(error="Unknown Piper voice."),400
     if not enabled() or not installed() or (ROOT/"data/state/update_service_state.json").exists():
         return jsonify(error="Local AI is unavailable or updating."),503
-    if local_ai_voice.ready(AI_DIR,voice):
+    dynamic = body.get("dynamic") is True
+    if local_ai_voice.ready(AI_DIR,voice) and (not dynamic or local_ai_voice.dynamic_ready(AI_DIR,voice)):
         return jsonify(voice=voice_status())
     if not LOCK.acquire(blocking=False):
         return jsonify(error="Local AI is busy."),409
@@ -1184,7 +1202,7 @@ def api_voice_prepare():
             check()
             if hardware()[1] < 2*GIB:
                 raise RuntimeError("Voice preparation requires at least 2 GiB available RAM.")
-            local_ai_voice.prepare_piper(AI_DIR,voice,progress,check)
+            local_ai_voice.prepare_piper(AI_DIR,voice,progress,check,dynamic=dynamic)
         except Exception as exc:
             _voice_error=str(exc)[:300]
             log.warning("Voice preparation failed: %s",exc)
@@ -1222,6 +1240,27 @@ def api_voice_audio(code):
     try:
         if engine=="piper":
             data,mimetype=local_ai_voice.cached_audio(AI_DIR,voice,code)
+            event_id = request.args.get("event", "")
+            named_test = code == "test" and request.args.get("named_test") == "1"
+            if ((event_id or named_test) and local_ai_voice.dynamic_ready(AI_DIR,voice)
+                    and LOCK.acquire(blocking=False)):
+                try:
+                    if hardware()[1] >= 2*GIB:
+                        text = None
+                        if named_test:
+                            text = ("Dit is een testmelding. Het voorbeeldschip Eendracht heeft een opvallende koerswijziging gemeld."
+                                    if language == "nl" else "This is a test alert. Example vessel Eendracht reported an unusual course change.")
+                        elif len(event_id) <= 100 and code in {rule+"_opened" for rule in local_ai_voice._NAMED_RULES}:
+                            from core import local_ai_anomaly
+                            text = local_ai_voice.resolve_named_event(
+                                local_ai_anomaly.instance(ROOT).snapshot(history_limit=40),
+                                features.intelligence_features(), event_id, code, language)
+                        if text:
+                            data,mimetype=local_ai_voice.dynamic_audio(AI_DIR,voice,text)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    log.warning("Named voice synthesis unavailable; using cached alert: %s",type(exc).__name__)
+                finally:
+                    LOCK.release()
         else:
             data,mimetype=local_ai_voice.audio(code) if language=="en" else local_ai_voice.audio(code,language)
         return Response(data,mimetype=mimetype,headers={"Cache-Control":"private, no-store"})

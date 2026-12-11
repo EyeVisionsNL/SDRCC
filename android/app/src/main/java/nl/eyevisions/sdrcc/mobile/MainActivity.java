@@ -924,11 +924,22 @@ public final class MainActivity extends Activity {
         updateNativeAudioUi();
     }
 
+    private boolean marineAuthNoticeShown;
+
     private void updateNativeAudioUi() {
         if (webView == null || currentPageUrl == null ||
                 !currentPageUrl.equals(webView.getUrl())) return;
+        String audioState = MarineAudioService.state();
+        boolean authRequired = "AUTH_REQUIRED".equals(audioState);
+        if (authRequired && !marineAuthNoticeShown) {
+            Toast.makeText(this, "Sign in to SDRCC to resume Marine audio.",
+                    Toast.LENGTH_LONG).show();
+        }
+        marineAuthNoticeShown = authRequired;
+        // Older station pages only understand RECONNECTING; retain their
+        // controls while showing the specific sign-in error natively.
         String code = "window.sdrccNativeAudioStatus && window.sdrccNativeAudioStatus("
-                + JSONObject.quote(MarineAudioService.state()) + ","
+                + JSONObject.quote(authRequired ? "RECONNECTING" : audioState) + ","
                 + MarineAudioService.isListening() + ");";
         webView.evaluateJavascript(code, null);
     }
