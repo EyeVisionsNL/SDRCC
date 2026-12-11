@@ -118,6 +118,18 @@ class OwnFleetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             highlights.validate_fleet([{"name": "X", "mmsi": ""}, {"name": "x", "mmsi": ""}])
 
+    def test_color_persistence_and_validation(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp, patch.object(highlights, "FLEET_PATH", Path(tmp) / "fleet.json"):
+            self.assertEqual(highlights.fleet_color(), "#ffe600")
+            highlights.save_fleet_color("#FF00D4")
+            self.assertEqual(highlights.fleet_color(), "#ff00d4")
+            with self.assertRaises(ValueError):
+                highlights.save_fleet_color("red")
+            self.assertEqual(highlights.fleet_color(), "#ff00d4")
+            self.assertEqual(highlights.emergency_monitor.safe_ring_color(None, "waterpolitie"), "#2499ff")
+
     def test_save_reload_and_clear(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

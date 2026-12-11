@@ -149,6 +149,7 @@
     if (!panel) return;
     const form = document.getElementById("own-fleet-form");
     const list = document.getElementById("own-fleet-list");
+    const color = document.getElementById("own-fleet-color");
     const submit = form.querySelector('button[type="submit"]');
     const status = document.getElementById("own-fleet-result");
     const count = document.getElementById("own-fleet-count");
@@ -156,10 +157,11 @@
     function render(data) {
         list.value = data.vessels.map(row => row.name && row.mmsi
             ? row.name + " | " + row.mmsi : row.name || row.mmsi).join("\n");
+        color.value = data.color || "#ffe600";
         count.textContent = data.vessels.length + " VESSELS";
         loaded = true;
     }
-    function controls() { list.disabled = submit.disabled = busy || !loaded; }
+    function controls() { list.disabled = color.disabled = submit.disabled = busy || !loaded; }
     async function load() {
         if (busy || loaded || !panel.open) return;
         busy = true; controls();
@@ -193,7 +195,7 @@
         busy = true; controls();
         try {
             const response = await fetch("/api/own-fleet", {method:"POST",
-                headers:{"Content-Type":"application/json"},body:JSON.stringify({vessels})});
+                headers:{"Content-Type":"application/json"},body:JSON.stringify({vessels, color:color.value})});
             const data = await response.json();
             if (!response.ok || !data.ok) throw new Error(data.message || "Save failed");
             render(data); status.textContent = "Own Fleet saved. Maps update automatically.";

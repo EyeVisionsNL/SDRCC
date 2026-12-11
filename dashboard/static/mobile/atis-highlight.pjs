@@ -1,4 +1,4 @@
-// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.4"}
+// {"author":"EyeVisionsNL","version":6,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.4"}
 /*
  * SDRCC-ATIS-MOBILE-BRIDGE
  * Header version is the upstream plugin API contract (3..5), not the
@@ -156,7 +156,8 @@ if (typeof AISCatcher !== "undefined" &&
         }
         // KNRM uses white, not orange. Existing Rijnmond VTS sectors
         // already use orange and purple; water police gets electric blue.
-        var rgb = target.category === "knrm" ? "255,255,255" : "36,153,255";
+        var hex = target.color || (target.category === "knrm" ? "#ffffff" : "#2499ff");
+        var rgb = [1,3,5].map(function(i){return parseInt(hex.slice(i,i+2),16);}).join(",");
         var pulse = (Math.sin((now / 1450) * 2 * Math.PI) + 1) / 2;
         target.feature.setStyle(new ol.style.Style({
           image: new ol.style.Circle({
@@ -194,11 +195,12 @@ if (typeof AISCatcher !== "undefined" &&
         var item = fleetTargets[id];
         var coords = coordinatesFor(id,item.latitude,item.longitude);
         if (validCoords(coords[1],coords[0])) item.feature.getGeometry().setCoordinates(ol.proj.fromLonLat(coords));
-        item.feature.setStyle(new ol.style.Style({image:new ol.style.Circle({
-          radius:22,stroke:new ol.style.Stroke({
-            color:Math.floor(Date.now()/650)%2 ? "rgba(22,128,60,0.18)" : "#16803c",width:4
-          }),fill:new ol.style.Fill({color:"rgba(0,0,0,0)"})
-        })}));
+        var hex = item.color || "#ffe600";
+        var rgb = [1,3,5].map(function(i){return parseInt(hex.slice(i,i+2),16);}).join(",");
+        item.feature.setStyle([
+          new ol.style.Style({image:new ol.style.Circle({radius:30,stroke:new ol.style.Stroke({color:"#172332",width:9})})}),
+          new ol.style.Style({image:new ol.style.Circle({radius:30,stroke:new ol.style.Stroke({color:"rgba("+rgb+","+(Math.floor(Date.now()/650)%2 ? 0.55 : 1)+")",width:6})})})
+        ]);
       });
       fleetLayer.setVisible(Object.keys(fleetTargets).length > 0);
     }
@@ -216,6 +218,7 @@ if (typeof AISCatcher !== "undefined" &&
           fleetTargets[id]={feature:point};
         }
         fleetTargets[id].latitude=lat; fleetTargets[id].longitude=lon;
+        fleetTargets[id].color=/^#[0-9a-f]{6}$/i.test(row.color || "") ? row.color : "#ffe600";
       });
       Object.keys(fleetTargets).forEach(function(id) {
         if (!present[id]) { fleetSource.removeFeature(fleetTargets[id].feature); delete fleetTargets[id]; }
@@ -252,6 +255,7 @@ if (typeof AISCatcher !== "undefined" &&
           emergencyTargets[mmsi] = existing;
         }
         existing.category = category;
+        existing.color = /^#[0-9a-f]{6}$/i.test(item.color || "") ? item.color : (category === "knrm" ? "#ffffff" : "#2499ff");
         existing.latitude = lat;
         existing.longitude = lon;
         existing.expires = now + left * 1000;

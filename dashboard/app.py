@@ -2699,12 +2699,16 @@ def api_own_fleet():
             if request.content_length is None or request.content_length > 65536:
                 return jsonify({"ok": False, "message": "Invalid fleet request size."}), 400
             payload = request.get_json(silent=True)
-            if not isinstance(payload, dict) or set(payload) != {"vessels"}:
+            if not isinstance(payload, dict) or ("vessels" not in payload or set(payload) - {"vessels", "color"}):
                 return jsonify({"ok": False, "message": "Invalid fleet settings."}), 400
+            if "color" in payload:
+                emergency_monitor.ring_color(payload["color"])
             rows = traffic_map_highlights.save_fleet(payload["vessels"])
+            if "color" in payload:
+                traffic_map_highlights.save_fleet_color(payload["color"])
         else:
             rows = traffic_map_highlights.fleet_settings()
-        return jsonify({"ok": True, "vessels": rows})
+        return jsonify({"ok": True, "vessels": rows, "color": traffic_map_highlights.fleet_color()})
     except ValueError as error:
         return jsonify({"ok": False, "message": str(error)}), 400
     except OSError:

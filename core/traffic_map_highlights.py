@@ -42,6 +42,7 @@ def _emergency_rows(payload: object) -> list[dict]:
             continue
         results.append({
             "mmsi": mmsi, "category": category,
+            "color": emergency_monitor.safe_ring_color(row.get("color"), category),
             "latitude": lat, "longitude": lon,
             "remaining_seconds": remaining,
         })
@@ -91,6 +92,23 @@ def _atis_event(status: object, matcher=receiver_monitor.match_ais_atis) -> dict
 FLEET_PATH = Path(__file__).resolve().parent.parent / "config" / "own_fleet.json"
 FLEET_LOCK = RLock()
 MAX_FLEET = 200
+DEFAULT_FLEET_COLOR = "#ffe600"
+
+
+def fleet_color():
+    with FLEET_LOCK:
+        try:
+            raw = json.loads(FLEET_PATH.with_suffix(".color.json").read_text(encoding="utf-8"))
+            return emergency_monitor.ring_color(raw)
+        except (OSError, ValueError):
+            return DEFAULT_FLEET_COLOR
+
+
+def save_fleet_color(color):
+    color = emergency_monitor.ring_color(color)
+    with FLEET_LOCK:
+        emergency_monitor._atomic(FLEET_PATH.with_suffix(".color.json"), color)
+    return color
 
 
 def validate_fleet(rows):
@@ -169,7 +187,7 @@ def fleet_highlights():
             return []
         from core import traffic_map
         payload, _ = receiver_monitor._read_ais_ships()
-        return fleet_matches(rows, traffic_map.vessels(payload))
+        return [dict(row, color=fleet_color()) for row in fleet_matches(rows, traffic_map.vessels(payload))]
     except Exception:
         # Optional overlay cannot interrupt existing emergency or ATIS features.
         return []
@@ -191,4 +209,5 @@ def snapshot() -> dict:
     return {
         "ok": True, "read_only": True, "emergency_vessels": emergency,
         "atis_match": atis, "own_fleet": fleet_highlights(), "refresh_seconds": 10,
+        "own_fleet_color": fleet_color(), "emergency_colors": emergency_monitor.map_colors(),
     }

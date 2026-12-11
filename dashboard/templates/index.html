@@ -392,6 +392,10 @@
                                     <label for="em-range-knrm">🚤 KNRM vessels (km)<input id="em-range-knrm" type="number" min="1" max="100" step="1" placeholder="General radius"></label>
                                     <label for="em-range-waterpolitie">🚤 Water police (km)<input id="em-range-waterpolitie" type="number" min="1" max="100" step="1" placeholder="General radius"></label>
                                 </div>
+                                <div class="em-category-radii">
+                                    <label for="em-color-knrm">KNRM ring color <input id="em-color-knrm" type="color" value="#ffffff"></label>
+                                    <label for="em-color-waterpolitie">Water police ring color <input id="em-color-waterpolitie" type="color" value="#2499ff"></label>
+                                </div>
                                 <label class="em-toggle em-motion-toggle" for="em-motion-only">
                                     <input id="em-motion-only" type="checkbox">
                                     <span><strong>Only alert when moving</strong><small>Suppress stationary vessels and parked helicopters. AIS ≥ 2 knots; ADS-B ≥ 30 knots. Unknown speed does not generate an alert when enabled.</small></span>
@@ -524,7 +528,7 @@
 {% if has_ais %}
                 <details class="system-maintenance-group-v0540f bridge-display-panel" id="own-fleet" aria-labelledby="own-fleet-title">
                     <summary class="bridge-display-summary">
-                        <span><strong id="own-fleet-title">⚓ Own Fleet</strong><small>Identify your vessels on AIS maps, moving or stationary.</small></span>
+                        <span><strong id="own-fleet-title">⚓ Own Fleet</strong> <small>Identify your vessels on AIS maps, moving or stationary.</small></span>
                         <span class="bridge-display-badge" id="own-fleet-count">0 VESSELS</span>
                     </summary>
                     <div class="bridge-display-content">
@@ -532,7 +536,8 @@
                         <form id="own-fleet-form" class="bridge-display-form">
                             <label for="own-fleet-list">Fleet vessels</label>
                             <textarea id="own-fleet-list" rows="7" maxlength="18000" placeholder="VESSEL NAME | 244123456&#10;ANOTHER VESSEL&#10;244654321" style="width:100%;box-sizing:border-box;background:#0b1928;color:#e5edf5;border:1px solid #34516a;border-radius:6px;padding:8px;resize:vertical" disabled></textarea>
-                            <p class="muted"><span style="color:#16803c">◉</span> Dark-green flashing ring · no speed or distance filter · only current AIS positions.</p>
+                            <label for="own-fleet-color">Ring color <input id="own-fleet-color" type="color" value="#ffe600" disabled></label>
+                             <p class="muted">Flashing ring · no speed or distance filter · only current AIS positions.</p>
                             <button type="submit" class="control-button" disabled>Save Own Fleet</button>
                         </form>
                         <p class="control-result" id="own-fleet-result" role="status" aria-live="polite">Open to load fleet.</p>

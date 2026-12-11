@@ -44,6 +44,7 @@ _DEFAULT = {
     # Optional category-specific distance (km); None preserves general range.
     "category_radius_km": {"lifeliner": None, "police_helicopter": None,
                            "knrm": None, "waterpolitie": None},
+    "ring_colors": {"knrm": "#ffffff", "waterpolitie": "#2499ff"},
     "motion_only": False,
     "categories": {"lifeliner": True, "police_helicopter": True, "knrm": True,
                    "waterpolitie": True},
@@ -81,11 +82,28 @@ def _atomic(path: Path, data: dict, *, private: bool = False) -> None:
         temp.unlink(missing_ok=True)
 
 
+def ring_color(value: Any) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        raise ValueError("Ring color must be a six-digit hex color.")
+    return value.lower()
+
+
+def safe_ring_color(value: Any, category: str) -> str:
+    try:
+        return ring_color(value)
+    except ValueError:
+        return _DEFAULT["ring_colors"].get(category, "#ffffff")
+
+
+def map_colors() -> dict:
+    return {key: safe_ring_color(value, key) for key, value in settings()["ring_colors"].items()}
+
+
 def settings() -> dict:
     data = deepcopy(_DEFAULT)
     stored = _read_json(SETTINGS_FILE)
     for key in data:
-        if key in ("categories", "aircraft_hex", "vessel_mmsi", "category_radius_km"):
+        if key in ("categories", "aircraft_hex", "vessel_mmsi", "category_radius_km", "ring_colors"):
             if isinstance(stored.get(key), dict):
                 for name, value in stored[key].items():
                     if name in data[key]:
@@ -149,6 +167,12 @@ def validate(payload: Any) -> dict:
                 raise ValueError("Category detection radius must be a whole number from 1 to 100 km.")
             else:
                 data["category_radius_km"][category] = radius
+    if "ring_colors" in payload:
+        colors = payload["ring_colors"]
+        if not isinstance(colors, dict) or set(colors) - set(_DEFAULT["ring_colors"]):
+            raise ValueError("Unknown emergency ring category.")
+        for category, color in colors.items():
+            data["ring_colors"][category] = ring_color(color)
     if "categories" in payload:
         value = payload["categories"]
         if not isinstance(value, dict) or set(value) - set(_DEFAULT["categories"]):
@@ -576,6 +600,7 @@ def map_highlights() -> dict:
                     continue
                 result.append({
                     "mmsi": mmsi, "category": item["category"],
+                    "color": safe_ring_color(data["ring_colors"].get(item["category"]), item["category"]),
                     "latitude": item["latitude"], "longitude": item["longitude"],
                     "speed_knots": item["speed_knots"],
                     "remaining_seconds": max(0, int(300 - (now - item["last_qualifying"]))),

@@ -2217,9 +2217,13 @@
     // Transparent ring centres leave ships visible and selectable.
     function addAlertLayers() {
         map.addSource("sdrcc-own-fleet", {type:"geojson", data:empty});
+        map.addLayer({id:"sdrcc-own-fleet-outline", type:"circle", source:"sdrcc-own-fleet",
+            paint:{"circle-radius":30,"circle-color":"rgba(0,0,0,0)",
+                "circle-stroke-color":"#172332","circle-stroke-width":9,
+                "circle-pitch-alignment":"viewport","circle-pitch-scale":"viewport"}});
         map.addLayer({id:"sdrcc-own-fleet-ring", type:"circle", source:"sdrcc-own-fleet",
-            paint:{"circle-radius":22,"circle-color":"rgba(0,0,0,0)",
-                "circle-stroke-color":"#16803c","circle-stroke-width":4,
+            paint:{"circle-radius":31.5,"circle-color":"rgba(0,0,0,0)",
+                "circle-stroke-color":"#ffe600","circle-stroke-width":6,
                 "circle-stroke-opacity":0.95,"circle-pitch-alignment":"viewport",
                 "circle-pitch-scale":"viewport"}});
         map.addSource("sdrcc-emergency", {type:"geojson", data:empty});
@@ -2229,8 +2233,7 @@
             paint: {
                 "circle-radius":13,
                 "circle-color":"rgba(0,0,0,0)",
-                "circle-stroke-color":["match",["get","category"],
-                    "knrm","#ffffff","waterpolitie","#2499ff","#ffffff"],
+                "circle-stroke-color":["get","color"],
                 "circle-stroke-width":3.2,
                 "circle-stroke-opacity":0.92,
                 "circle-pitch-alignment":"viewport",
@@ -2252,7 +2255,9 @@
     }
     function setAlertVisibility() {
         if (!loaded) return;
-        if (map.getLayer("sdrcc-own-fleet-ring")) map.setLayoutProperty("sdrcc-own-fleet-ring", "visibility", el("layer-ais").checked ? "visible" : "none");
+        for (const id of ["sdrcc-own-fleet-outline","sdrcc-own-fleet-ring"]) {
+            if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", el("layer-ais").checked ? "visible" : "none");
+        }
         for (const [name, toggle] of [
             ["sdrcc-emergency-ring","layer-emergency"],
             ["sdrcc-atis-ring","layer-atis"],
@@ -2277,7 +2282,7 @@
             map.getSource("sdrcc-own-fleet").setData({type:"FeatureCollection",features:fleet.map(ship => ({
                 type:"Feature",geometry:{type:"Point",coordinates:[ship.lon,ship.lat]},properties:{}
             }))});
-            map.setPaintProperty("sdrcc-own-fleet-ring","circle-stroke-opacity", Math.floor(now/650)%2 ? 0.18 : 1);
+            map.setPaintProperty("sdrcc-own-fleet-ring","circle-stroke-opacity", Math.floor(now/650)%2 ? 0.55 : 1);
             fleetDrawn = fleet.length;
         }
         const fleetStatus = el("own-fleet-status");
@@ -2305,7 +2310,8 @@
                 const longitude = ship?.lon ?? row.longitude;
                 return {type:"Feature", geometry:{
                     type:"Point", coordinates:[longitude, latitude],
-                }, properties:{mmsi:row.mmsi, category:row.category || category}};
+                }, properties:{mmsi:row.mmsi, category:row.category || category,
+                    color: /^#[0-9a-f]{6}$/i.test(row.color || "") ? row.color : (row.category === "waterpolitie" ? "#2499ff" : "#ffffff")}};
             });
         const emergencies = points(emergencyTargets, "emergency");
         const atis = points(atisTarget ? [atisTarget] : [], "atis", true);
@@ -2354,6 +2360,12 @@
             const now = Date.now();
             fleetMmsis = new Set((Array.isArray(data.own_fleet) ? data.own_fleet : []).map(row => String(row.mmsi || "")).filter(id => /^[0-9]{9}$/.test(id)));
             fleetExpires = now + 45000;
+            const validColor = (value, fallback) => /^#[0-9a-f]{6}$/i.test(value || "") ? value : fallback;
+            const fleetColor = validColor(data.own_fleet_color, "#ffe600");
+            if (map.getLayer("sdrcc-own-fleet-ring")) map.setPaintProperty("sdrcc-own-fleet-ring","circle-stroke-color",fleetColor);
+            el("own-fleet-swatch").style.color = fleetColor;
+            el("knrm-ring-swatch").style.color = validColor(data.emergency_colors?.knrm,"#ffffff");
+            el("police-ring-swatch").style.color = validColor(data.emergency_colors?.waterpolitie,"#2499ff");
             emergencyTargets = (Array.isArray(data.emergency_vessels)
                 ? data.emergency_vessels : []).slice(0,80)
                 .filter(row => row && /^\d{9}$/.test(String(row.mmsi || ""))

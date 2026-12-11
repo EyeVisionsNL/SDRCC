@@ -32,6 +32,8 @@
             $("em-range-" + category).value = settings.category_radius_km?.[category] ?? "";
         }
         $("em-motion-only").checked = Boolean(settings.motion_only);
+        $("em-color-knrm").value = settings.ring_colors?.knrm || "#ffffff";
+        $("em-color-waterpolitie").value = settings.ring_colors?.waterpolitie || "#2499ff";
         for (const category of categories) {
             $("em-cat-" + category).checked = Boolean(settings.categories?.[category]);
         }
@@ -60,6 +62,7 @@
                 return [category, raw === "" ? null : Number(raw)];
             })),
             motion_only: $("em-motion-only").checked,
+            ring_colors: {knrm: $("em-color-knrm").value, waterpolitie: $("em-color-waterpolitie").value},
             categories: Object.fromEntries(categories.map(c => [c, $("em-cat-" + c).checked])),
             ha_notifications: $("em-ha").checked,
             mqtt_host: $("em-host").value.trim(),
