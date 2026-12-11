@@ -55,6 +55,15 @@ public final class MarineAudioServiceTest {
     }
 
     @Test
+    public void distinguishesAuthenticationFailureFromNetworkFailure() {
+        assertTrue(MarineAudioService.authenticationRequired(401));
+        assertTrue(MarineAudioService.authenticationRequired(403));
+        assertFalse(MarineAudioService.authenticationRequired(200));
+        assertFalse(MarineAudioService.authenticationRequired(302));
+        assertFalse(MarineAudioService.authenticationRequired(500));
+    }
+
+    @Test
     public void readsActualSdrccWavRate() throws IOException {
         assertEquals(16000, MarineAudioService.wavSampleRate(header(16000)));
         assertEquals(8000, MarineAudioService.wavSampleRate(header(8000)));
