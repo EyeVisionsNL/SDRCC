@@ -45,6 +45,28 @@ No cloud account is required for reception or local AI. Initial installation, up
 
 ![SDRCC Radio View with aircraft, ships and satellites](https://eyevisionsnl.github.io/SDRCC/screenshots/radio-view.webp)
 
+## 🔧 Hardware requirements — before you install
+
+**SDRCC is a real radio reception station, not an online ship or aircraft tracker.** Live reception depends on your own SDR hardware, antennas and local RF conditions. Installing the software alone will not provide live radio signals.
+
+- **Computer:** an Ubuntu x86-64 PC or mini-PC with available USB ports. Local AI is optional; 16 GB RAM is recommended for it.
+- **Receivers:** at least one compatible RTL-SDR USB dongle for a single reception task; two receivers are recommended for simultaneous independent reception, for example AIS and Marine VHF or AIS and ADS-B.
+- **Antennas:** use antennas suited to the frequencies you want to receive. For useful range, an outdoor antenna mounted high and clear of obstructions (ideally on the roof, with a clear view of the horizon) is strongly recommended. Small indoor antennas can be used for initial testing but generally offer less coverage.
+- **RF connections:** either use two separate antennas for two receivers or share a suitable broadband antenna through a proper RF splitter. A splitter must cover the required frequencies and introduces signal loss; it does not turn one receiver into two.
+- **Coax and accessories:** use low-loss coaxial cable, suitable connectors and, where needed, band-specific filters or a low-noise amplifier (LNA). An amplifier is optional and excessive gain can overload a receiver.
+
+| Reception | Antenna / frequency considerations |
+| --- | --- |
+| AIS + Marine VHF / ATIS | VHF antenna suitable for the marine band (approximately 156–162 MHz); two SDRs for simultaneous AIS and voice |
+| Aviation voice | VHF airband antenna (approximately 118–137 MHz) |
+| ADS-B | Dedicated 1090 MHz antenna recommended |
+| Satellite reception | Antenna matched to the selected satellite frequency and polarization |
+| General radio | Antenna appropriate for the desired frequency range |
+
+A broadband antenna with a suitable splitter can be a practical starting point, but dedicated antennas often give better results, especially for ADS-B and satellite reception. Actual reception range depends on antenna placement, cable loss, local interference and terrain. Follow local rules and safe roof mounting, grounding and lightning-protection practices; use a qualified installer where needed.
+
+[Read the hardware and installation guide →](https://eyevisionsnl.github.io/SDRCC/installation.html#hardware-requirements)
+
 ## 🎛️ Choose your own ground station
 
 The graphical installer on Ubuntu Desktop lets you choose which components to install. Ubuntu Server users can make the choices in the terminal installer.
