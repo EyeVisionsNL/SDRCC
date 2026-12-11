@@ -174,18 +174,6 @@
     map.addControl(new maplibregl.ScaleControl({maxWidth: 130}), "bottom-left");
     let loaded = false;
     let mode3d = mobileEmbedded3d;
-    const nlBuildingsToggle = el("layer-nl-buildings");
-    const nlBuildingsStatus = el("nl-buildings-status");
-    const nlBuildingsKey = "sdrcc.mapLab.nlBuildings";
-    // Optional PDOK tiles: never load the renderer or data until explicitly enabled.
-    const NL_TILESET = "https://api.pdok.nl/kadaster/3d-basisvoorziening/ogc/v1/collections/gebouwen/3dtiles?f=json";
-    const NL_MIN_ZOOM = 12.5;
-    let nlOverlay = null, nlBusy = false, nlGeneration = 0, nlFailed = false;
-    let nlHasTiles = false, nlTimeout = null, nlModules = null;
-    let nlStage = "Idle", nlLastTileError = "";
-    if (!bridgeViewer) {
-        try { nlBuildingsToggle.checked = localStorage.getItem(nlBuildingsKey) === "1"; } catch (_) {}
-    }
     let stationCenter = [4.35, 51.91];
     let initialCenterSet = false;
     let inFlight = false;
@@ -1447,7 +1435,9 @@
             bearing: three ? -22 : 0,
             duration: 700,
         });
-        scheduleNlBuildings();
+        if (map.getLayer("sdrcc-buildings")) {
+            map.setLayoutProperty("sdrcc-buildings", "visibility", three ? "visible" : "none");
+        }
         setLayerVisibility("ais", el("layer-ais").checked);
         setLayerVisibility("adsb", el("layer-adsb").checked);
     }
@@ -2498,135 +2488,6 @@
         }
     }
 
-    // PDOK 3D Tiles stream detail according to the camera. The existing native
-    // building layer remains the fallback; AIS/ADS-B layers are never changed.
-    function nlEligible() {
-        if (!loaded || !mode3d || !nlBuildingsToggle.checked || document.hidden
-                || map.getZoom() < NL_MIN_ZOOM) return false;
-        const b = map.getBounds();
-        return b.getEast() >= 3.2 && b.getWest() <= 7.3
-            && b.getNorth() >= 50.7 && b.getSouth() <= 53.65;
-    }
-    function showNlBuildings(active) {
-        if (map.getLayer("sdrcc-buildings"))
-            map.setLayoutProperty("sdrcc-buildings","visibility",mode3d && !active ? "visible" : "none");
-    }
-    function stopNlBuildings() {
-        ++nlGeneration;
-        clearTimeout(nlTimeout);
-        nlBusy = false;
-        nlHasTiles = false;
-        const overlay = nlOverlay;
-        nlOverlay = null;
-        if (overlay) {
-            try { map.removeControl(overlay); }
-            catch (_) { try { overlay.finalize(); } catch (_) {} }
-        }
-        showNlBuildings(false);
-    }
-    function nlErrorText(error) {
-        return String(error?.message || error || "Unknown error").replace(/\s+/g," ").slice(0,240);
-    }
-    function nlProgress(stage) {
-        nlStage = stage;
-        nlBuildingsStatus.textContent = "PDOK · " + stage;
-        nlBuildingsStatus.title = nlBuildingsStatus.textContent;
-    }
-    function failNlBuildings(generation, error) {
-        if (generation !== nlGeneration) return;
-        console.warn("SDRCC PDOK buildings:", error);
-        nlFailed = true;
-        stopNlBuildings();
-        const detail = "Fallback · " + nlStage + ": " + nlErrorText(error);
-        nlBuildingsStatus.textContent = detail;
-        nlBuildingsStatus.title = detail;
-    }
-    function scheduleNlBuildings() {
-        if (!loaded) return;
-        if (!nlEligible()) {
-            if (nlOverlay || nlBusy) stopNlBuildings();
-            else showNlBuildings(false);
-            nlFailed = false;
-            nlBuildingsStatus.title = "";
-            nlBuildingsStatus.textContent = !nlBuildingsToggle.checked ? "Off"
-                : !mode3d ? "3D only" : document.hidden ? "Paused"
-                : map.getZoom() < NL_MIN_ZOOM ? "Zoom ≥ 12.5" : "Outside NL";
-            return;
-        }
-        if (nlFailed || nlBusy || nlOverlay) return;
-        void loadNlBuildings();
-    }
-    async function loadNlBuildings() {
-        const generation = ++nlGeneration;
-        nlBusy = true;
-        nlLastTileError = "";
-        nlProgress("Loading modules");
-        // Bound initial setup time; a failed external service must not affect traffic.
-        nlTimeout = setTimeout(() => failNlBuildings(generation, nlLastTileError || "No building tile loaded within 30 seconds"), 30000);
-        try {
-            if (!nlModules) {
-                nlModules = Promise.all([
-                    import("https://esm.sh/@deck.gl/maplibre@9.4.0?deps=@deck.gl/core@9.4.0,maplibre-gl@6.14.0")
-                        .catch(error => { throw new Error("MapLibreOverlay import: " + nlErrorText(error)); }),
-                    import("https://esm.sh/@deck.gl/geo-layers@9.4.0?deps=@deck.gl/core@9.4.0,@deck.gl/layers@9.4.0,@deck.gl/mesh-layers@9.4.0")
-                        .catch(error => { throw new Error("Tile3DLayer import: " + nlErrorText(error)); })
-                ]).catch(error => { nlModules = null; throw error; });
-            }
-            const [{MapLibreOverlay}, {Tile3DLayer}] = await nlModules;
-            if (generation !== nlGeneration || !nlEligible()) return;
-            if (typeof MapLibreOverlay !== "function" || typeof Tile3DLayer !== "function")
-                throw new Error("Missing deck.gl 3D Tiles exports");
-            nlProgress("Creating renderer");
-            const beforeId = map.getStyle().layers.find(layer =>
-                layer.type === "symbol" && layer.layout && layer.layout["text-field"])?.id;
-            const layer = new Tile3DLayer({
-                id: "sdrcc-pdok-buildings",
-                data: NL_TILESET,
-                beforeId,
-                pickable: false,
-                loadOptions: {tileset: {
-                    maximumScreenSpaceError: 32,
-                    maximumMemoryUsage: mobileEmbedded3d ? 64 : 128,
-                    maxRequests: mobileEmbedded3d ? 3 : 6,
-                    memoryAdjustedScreenSpaceError: true
-                }},
-                onTilesetLoad: () => {
-                    if (generation === nlGeneration && !nlHasTiles) nlProgress("Tileset loaded; waiting for geometry");
-                },
-                onTileLoad: tile => {
-                    if (generation !== nlGeneration || !nlEligible() || !tile?.content) return;
-                    clearTimeout(nlTimeout);
-                    nlHasTiles = true;
-                    // Defer native style mutation until outside the renderer callback.
-                    queueMicrotask(() => {
-                        if (generation !== nlGeneration || !nlEligible()) return;
-                        showNlBuildings(true);
-                        nlProgress("3D Tiles");
-                    });
-                },
-                onTileError: (_tile, url, message) => {
-                    if (generation !== nlGeneration) return;
-                    console.warn("SDRCC PDOK tile:", url, message);
-                    // A single missing tile is not a reason to reset a working tileset.
-                    nlLastTileError = nlErrorText(message || "Tile request failed") + " [" + String(url || "").slice(0,180) + "]";
-                    nlBuildingsStatus.textContent = (nlHasTiles ? "PDOK · partial: " : "PDOK · tile error: ") + nlLastTileError;
-                    nlBuildingsStatus.title = nlBuildingsStatus.textContent;
-                },
-                onError: error => queueMicrotask(() => failNlBuildings(generation, error))
-            });
-            nlOverlay = new MapLibreOverlay({
-                interleaved: true, layers: [layer],
-                onError: error => queueMicrotask(() => failNlBuildings(generation, error))
-            });
-            nlProgress("Loading tileset");
-            map.addControl(nlOverlay);
-        } catch (error) {
-            failNlBuildings(generation, error);
-        } finally {
-            if (generation === nlGeneration) nlBusy = false;
-        }
-    }
-
     async function refresh() {
         if (inFlight || document.hidden) return;
         inFlight = true;
@@ -2722,14 +2583,6 @@
             el("feed-status").textContent = "Basemap network warning; the existing SDRCC viewers remain available.";
         }
     });
-    map.on("moveend", scheduleNlBuildings);
-    document.addEventListener?.("visibilitychange", scheduleNlBuildings);
-    nlBuildingsToggle.addEventListener("change", () => {
-        if (bridgeViewer) return;
-        try { localStorage.setItem(nlBuildingsKey, nlBuildingsToggle.checked ? "1" : "0"); } catch (_) {}
-        nlFailed = false;
-        scheduleNlBuildings();
-    });
     el("mode-2d").addEventListener("click", () => setMode(false));
     el("mode-3d").addEventListener("click", () => setMode(true));
     el("layer-ais").addEventListener("change", () => {
@@ -2816,7 +2669,7 @@
         const lon = ((c.lng + 180) % 360 + 360) % 360 - 180;
         return {center:[lon,c.lat], zoom:map.getZoom(), pitch:map.getPitch(),
             bearing:((map.getBearing()+180)%360+360)%360-180,
-            mode3d, speaker:speakerVisible, trackMinutes, nlBuildings:nlBuildingsToggle.checked,
+            mode3d, speaker:speakerVisible, trackMinutes,
             legend:{open:!!legend?.open,traffic:!!trafficGroup?.open,
                 colours:!!coloursGroup?.open,scroll:Math.max(0,Math.round(legendContent?.scrollTop||0)),
                 autoFocus:atisAutoFocus,focusZoom:atisFocusZoom},
@@ -2830,7 +2683,6 @@
         const oldAis = el("layer-ais").checked;
         const oldMinutes = trackMinutes;
         for (const id of bridgeLayers) el(id).checked = view.layers[id];
-        nlBuildingsToggle.checked = view.nlBuildings === true;
         trackMinutes = view.trackMinutes;
         el("track-duration").value = String(trackMinutes);
         el("track-duration-value").textContent = trackMinutes + " min";
@@ -2872,7 +2724,6 @@
         tickHighlights();
         initialCenterSet = true;
         map.jumpTo({center:view.center,zoom:view.zoom,pitch:view.pitch,bearing:view.bearing});
-        scheduleNlBuildings();
         lastBridgeApplied = signature;
     }
     function bridgeTimeout() {

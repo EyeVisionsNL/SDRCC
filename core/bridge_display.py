@@ -26,7 +26,7 @@ LAYERS = ("layer-ais", "layer-adsb", "layer-tracks", "show-names",
 PUBLIC_READ = frozenset({
     "bridge_view", "bridge_state", "api_traffic_map_lab",
     "api_traffic_map_all_ais_tracks", "api_traffic_map_highlights",
-    "api_traffic_map_vts_sectors", "api_traffic_map_rws", "api_traffic_map_nl_buildings",
+    "api_traffic_map_vts_sectors", "api_traffic_map_rws",
     "api_traffic_voice_vessel_photo", "api_traffic_voice_rensen_driessen_photo",
 })
 PUBLIC_STATIC = frozenset({"js/traffic_map_lab.js", "js/traffic_map_rws.js"})
@@ -78,10 +78,7 @@ def validate_view(value):
     }
     # Optional extensions keep 0.80.77/78 stored views and older operator tabs
     # readable. No URL, HTML, or command is accepted from a publisher.
-    if "nlBuildings" in value:
-        if type(value["nlBuildings"]) is not bool:
-            raise ValueError("Invalid NL buildings flag")
-        result["nlBuildings"] = value["nlBuildings"]
+    # Ignore retired optional fields from saved views or older operator tabs.
     if "legend" in value:
         legend = value["legend"]
         if not isinstance(legend, dict) or set(legend) != {
