@@ -364,6 +364,91 @@
             </summary>
             <div class="system-maintenance-body-v0540f">
 
+                <details class="system-maintenance-group-v0540f system-maintenance-service-v0540q home-position-maintenance maintenance-disclosure" aria-labelledby="home-position-title">
+                    <summary class="home-position-maintenance-heading maintenance-disclosure-summary">
+                        <div class="home-position-maintenance-copy">
+                            <h3 id="home-position-title">📍 Home Position</h3>
+                            <p class="muted">Single station location used by Radio View, satellite pass planning and station-relative Doppler.</p>
+                        </div>
+                        <span class="system-maintenance-warning-v0540f">STATION SETUP</span>
+                    </summary>
+                    <div class="maintenance-disclosure-content">
+                    <form id="home-position-form" class="home-position-form">
+                        <div class="home-position-grid">
+                            <label class="home-position-field is-name">
+                                <span>Station name</span>
+                                <input id="home-position-station-name" type="text" maxlength="80" autocomplete="off" placeholder="SDRCC">
+                            </label>
+                            <label class="home-position-field is-name">
+                                <span>Location name</span>
+                                <input id="home-position-location" type="text" maxlength="80" autocomplete="off" placeholder="Home">
+                            </label>
+                            <label class="home-position-field">
+                                <span>Latitude</span>
+                                <input id="home-position-latitude" type="number" min="-90" max="90" step="0.000001" inputmode="decimal" required>
+                            </label>
+                            <label class="home-position-field">
+                                <span>Longitude</span>
+                                <input id="home-position-longitude" type="number" min="-180" max="180" step="0.000001" inputmode="decimal" required>
+                            </label>
+                            <label class="home-position-field">
+                                <span>Altitude ASL (m)</span>
+                                <input id="home-position-altitude" type="number" min="-500" max="10000" step="0.1" inputmode="decimal" required>
+                            </label>
+                            <div class="home-position-actions">
+                                <button id="home-position-browser" type="button" class="control-button">◎ Use browser location</button>
+                                <button id="home-position-save" type="submit" class="control-button">Save Home Position</button>
+                            </div>
+                        </div>
+                        <div class="home-position-footline">
+                            <p class="home-position-help">Browser location only fills latitude/longitude; Save applies the configured station position.</p>
+                            <p id="home-position-result" class="home-position-result" aria-live="polite">Loading configured Home Position...</p>
+                        </div>
+                    </form>
+                    </div>
+                </details>
+                <details class="system-maintenance-group-v0540f maintenance-disclosure" data-control-scope="sdrcc-update" aria-labelledby="sdrcc-update-title">
+                    <summary class="system-maintenance-heading-v0540f maintenance-disclosure-summary">
+                        <div>
+                            <h3 id="sdrcc-update-title">⬆ SDRCC Update</h3>
+                            <p class="muted">Checks the selected GitHub update channel at startup. Installation uses the managed rollback-aware updater and restarts SDRCC automatically.</p>
+                        </div>
+                        <span class="system-maintenance-warning-v0540f" id="sdrcc-update-badge">CHECKING</span>
+                    </summary>
+                    <div class="maintenance-disclosure-content">
+                    <div class="system-mission-tools-grid">
+                        <div><span class="muted">Installed</span><br><strong id="sdrcc-update-installed">-</strong></div>
+                        <div><span class="muted">Latest</span><br><strong id="sdrcc-update-latest">-</strong></div>
+                    </div>
+                    <label class="sdrcc-update-beta-toggle" for="sdrcc-update-beta">
+                        <input type="checkbox" id="sdrcc-update-beta">
+                        <span>
+                            <strong>Beta program</strong>
+                            <small>Use GitHub develop instead of main for update checks and installs.</small>
+                        </span>
+                    </label>
+                    <div class="system-mission-tools-grid">
+                        <button type="button" class="control-button" id="sdrcc-update-check">↻ Check for update</button>
+                        <button type="button" class="control-button" id="sdrcc-update-install" disabled>⬆ Install update</button>
+                    </div>
+                    <p class="control-result" id="sdrcc-update-result">Checking GitHub main for a newer SDRCC version...</p>
+                <section class="system-maintenance-group-v0540f maintenance-ais-protection" data-control-scope="ais-autostart" aria-labelledby="ais-autostart-title">
+                    <div class="system-maintenance-heading-v0540f">
+                        <div>
+                            <h3 id="ais-autostart-title"><span class="sdrcc-inline-icon" aria-hidden="true">🔒</span>AIS update protection</h3>
+                            <p class="muted">Use once after an AIS-Catcher update if it enabled boot autostart again. Current reception keeps running.</p>
+                        </div>
+                        <span class="system-maintenance-warning-v0540f">AFTER AIS UPDATE</span>
+                    </div>
+                    <div class="system-maintenance-ais-actions">
+                        <button type="button" class="control-button" data-action="disable_ais_autostart">Disable AIS autostart</button>
+                        <button type="button" class="control-button" data-open-port="8118" title="Open the AIS-Catcher Control configuration interface">⚙ Open AIS Control</button>
+                    </div>
+                    <p class="control-result" id="ais-autostart-result">No AIS autostart action started.</p>
+                </section>
+                    </div>
+                </details>
+
                 <details class="system-maintenance-group-v0540f em-monitor em-monitor-disclosure" id="em-monitor" aria-labelledby="em-monitor-title">
                     <summary class="em-header em-summary">
                         <div>
@@ -441,47 +526,25 @@
                         <p class="em-result" id="em-result" role="status">Emergency Monitor is opt-in and disabled by default.</p>
                     </form>
                 </details>
-                <section class="system-maintenance-group-v0540f system-maintenance-service-v0540q home-position-maintenance" aria-labelledby="home-position-title">
-                    <div class="home-position-maintenance-heading">
-                        <div class="home-position-maintenance-copy">
-                            <h3 id="home-position-title">📍 Home Position</h3>
-                            <p class="muted">Single station location used by Radio View, satellite pass planning and station-relative Doppler.</p>
-                        </div>
-                        <span class="system-maintenance-warning-v0540f">STATION SETUP</span>
+{% if has_ais %}
+                <details class="system-maintenance-group-v0540f bridge-display-panel" id="own-fleet" aria-labelledby="own-fleet-title">
+                    <summary class="bridge-display-summary">
+                        <span class="system-maintenance-copy-v0540f"><strong id="own-fleet-title">⚓ Own Fleet</strong> <small>Identify your vessels on AIS maps, moving or stationary.</small></span>
+                        <span class="bridge-display-badge" id="own-fleet-count">0 VESSELS</span>
+                    </summary>
+                    <div class="bridge-display-content">
+                        <p class="muted">Enter one vessel per line: ship name, nine-digit MMSI, or name | MMSI. MMSI takes precedence; names are matched exactly, ignoring case. Leave blank to remove all entries.</p>
+                        <form id="own-fleet-form" class="bridge-display-form">
+                            <label for="own-fleet-list">Fleet vessels</label>
+                            <textarea id="own-fleet-list" rows="7" maxlength="18000" placeholder="VESSEL NAME | 244123456&#10;ANOTHER VESSEL&#10;244654321" style="width:100%;box-sizing:border-box;background:#0b1928;color:#e5edf5;border:1px solid #34516a;border-radius:6px;padding:8px;resize:vertical" disabled></textarea>
+                            <label for="own-fleet-color">Ring color <input id="own-fleet-color" type="color" value="#ffe600" disabled></label>
+                             <p class="muted">Flashing ring · no speed or distance filter · only current AIS positions.</p>
+                            <button type="submit" class="control-button" disabled>Save Own Fleet</button>
+                        </form>
+                        <p class="control-result" id="own-fleet-result" role="status" aria-live="polite">Open to load fleet.</p>
                     </div>
-                    <form id="home-position-form" class="home-position-form">
-                        <div class="home-position-grid">
-                            <label class="home-position-field is-name">
-                                <span>Station name</span>
-                                <input id="home-position-station-name" type="text" maxlength="80" autocomplete="off" placeholder="SDRCC">
-                            </label>
-                            <label class="home-position-field is-name">
-                                <span>Location name</span>
-                                <input id="home-position-location" type="text" maxlength="80" autocomplete="off" placeholder="Home">
-                            </label>
-                            <label class="home-position-field">
-                                <span>Latitude</span>
-                                <input id="home-position-latitude" type="number" min="-90" max="90" step="0.000001" inputmode="decimal" required>
-                            </label>
-                            <label class="home-position-field">
-                                <span>Longitude</span>
-                                <input id="home-position-longitude" type="number" min="-180" max="180" step="0.000001" inputmode="decimal" required>
-                            </label>
-                            <label class="home-position-field">
-                                <span>Altitude ASL (m)</span>
-                                <input id="home-position-altitude" type="number" min="-500" max="10000" step="0.1" inputmode="decimal" required>
-                            </label>
-                            <div class="home-position-actions">
-                                <button id="home-position-browser" type="button" class="control-button">◎ Use browser location</button>
-                                <button id="home-position-save" type="submit" class="control-button">Save Home Position</button>
-                            </div>
-                        </div>
-                        <div class="home-position-footline">
-                            <p class="home-position-help">Browser location only fills latitude/longitude; Save applies the configured station position.</p>
-                            <p id="home-position-result" class="home-position-result" aria-live="polite">Loading configured Home Position...</p>
-                        </div>
-                    </form>
-                </section>
+                </details>
+{% endif %}
                 <details class="system-maintenance-group-v0540f bridge-display-panel" id="bridge-display" aria-labelledby="bridge-display-title">
                     <summary class="bridge-display-summary">
                         <span class="system-maintenance-copy-v0540f">
@@ -525,65 +588,6 @@
                         <p class="control-result" id="bridge-display-result" role="status" aria-live="polite">Reading Bridge Display configuration…</p>
                     </div>
                 </details>
-{% if has_ais %}
-                <details class="system-maintenance-group-v0540f bridge-display-panel" id="own-fleet" aria-labelledby="own-fleet-title">
-                    <summary class="bridge-display-summary">
-                        <span><strong id="own-fleet-title">⚓ Own Fleet</strong> <small>Identify your vessels on AIS maps, moving or stationary.</small></span>
-                        <span class="bridge-display-badge" id="own-fleet-count">0 VESSELS</span>
-                    </summary>
-                    <div class="bridge-display-content">
-                        <p class="muted">Enter one vessel per line: ship name, nine-digit MMSI, or name | MMSI. MMSI takes precedence; names are matched exactly, ignoring case. Leave blank to remove all entries.</p>
-                        <form id="own-fleet-form" class="bridge-display-form">
-                            <label for="own-fleet-list">Fleet vessels</label>
-                            <textarea id="own-fleet-list" rows="7" maxlength="18000" placeholder="VESSEL NAME | 244123456&#10;ANOTHER VESSEL&#10;244654321" style="width:100%;box-sizing:border-box;background:#0b1928;color:#e5edf5;border:1px solid #34516a;border-radius:6px;padding:8px;resize:vertical" disabled></textarea>
-                            <label for="own-fleet-color">Ring color <input id="own-fleet-color" type="color" value="#ffe600" disabled></label>
-                             <p class="muted">Flashing ring · no speed or distance filter · only current AIS positions.</p>
-                            <button type="submit" class="control-button" disabled>Save Own Fleet</button>
-                        </form>
-                        <p class="control-result" id="own-fleet-result" role="status" aria-live="polite">Open to load fleet.</p>
-                    </div>
-                </details>
-{% endif %}
-                <section class="system-maintenance-group-v0540f" data-control-scope="sdrcc-update" aria-labelledby="sdrcc-update-title">
-                    <div class="system-maintenance-heading-v0540f">
-                        <div>
-                            <h3 id="sdrcc-update-title">⬆ SDRCC Update</h3>
-                            <p class="muted">Checks the selected GitHub update channel at startup. Installation uses the managed rollback-aware updater and restarts SDRCC automatically.</p>
-                        </div>
-                        <span class="system-maintenance-warning-v0540f" id="sdrcc-update-badge">CHECKING</span>
-                    </div>
-                    <div class="system-mission-tools-grid">
-                        <div><span class="muted">Installed</span><br><strong id="sdrcc-update-installed">-</strong></div>
-                        <div><span class="muted">Latest</span><br><strong id="sdrcc-update-latest">-</strong></div>
-                    </div>
-                    <label class="sdrcc-update-beta-toggle" for="sdrcc-update-beta">
-                        <input type="checkbox" id="sdrcc-update-beta">
-                        <span>
-                            <strong>Beta program</strong>
-                            <small>Use GitHub develop instead of main for update checks and installs.</small>
-                        </span>
-                    </label>
-                    <div class="system-mission-tools-grid">
-                        <button type="button" class="control-button" id="sdrcc-update-check">↻ Check for update</button>
-                        <button type="button" class="control-button" id="sdrcc-update-install" disabled>⬆ Install update</button>
-                    </div>
-                    <p class="control-result" id="sdrcc-update-result">Checking GitHub main for a newer SDRCC version...</p>
-                </section>
-
-                <section class="system-maintenance-group-v0540f" data-control-scope="ais-autostart" aria-labelledby="ais-autostart-title">
-                    <div class="system-maintenance-heading-v0540f">
-                        <div>
-                            <h3 id="ais-autostart-title"><span class="sdrcc-inline-icon" aria-hidden="true">🔒</span>AIS update protection</h3>
-                            <p class="muted">Use once after an AIS-Catcher update if it enabled boot autostart again. Current reception keeps running.</p>
-                        </div>
-                        <span class="system-maintenance-warning-v0540f">AFTER AIS UPDATE</span>
-                    </div>
-                    <div class="system-maintenance-ais-actions">
-                        <button type="button" class="control-button" data-action="disable_ais_autostart">Disable AIS autostart</button>
-                        <button type="button" class="control-button" data-open-port="8118" title="Open the AIS-Catcher Control configuration interface">⚙ Open AIS Control</button>
-                    </div>
-                    <p class="control-result" id="ais-autostart-result">No AIS autostart action started.</p>
-                </section>
                 <details class="system-maintenance-group-v0540f mission-sounds-panel" id="mission-sounds-panel" aria-labelledby="mission-sounds-title">
                     <summary class="mission-sounds-summary">
                         <div class="mission-sounds-heading">
