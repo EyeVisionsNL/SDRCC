@@ -182,6 +182,7 @@
     const NL_MIN_ZOOM = 12.5;
     let nlOverlay = null, nlBusy = false, nlGeneration = 0, nlFailed = false;
     let nlHasTiles = false, nlTimeout = null, nlModules = null;
+    let nlStage = "Idle", nlLastTileError = "";
     if (!bridgeViewer) {
         try { nlBuildingsToggle.checked = localStorage.getItem(nlBuildingsKey) === "1"; } catch (_) {}
     }
@@ -2523,12 +2524,22 @@
         }
         showNlBuildings(false);
     }
+    function nlErrorText(error) {
+        return String(error?.message || error || "Unknown error").replace(/\s+/g," ").slice(0,240);
+    }
+    function nlProgress(stage) {
+        nlStage = stage;
+        nlBuildingsStatus.textContent = "PDOK · " + stage;
+        nlBuildingsStatus.title = nlBuildingsStatus.textContent;
+    }
     function failNlBuildings(generation, error) {
         if (generation !== nlGeneration) return;
         console.warn("SDRCC PDOK buildings:", error);
         nlFailed = true;
         stopNlBuildings();
-        nlBuildingsStatus.textContent = "Fallback · PDOK unavailable";
+        const detail = "Fallback · " + nlStage + ": " + nlErrorText(error);
+        nlBuildingsStatus.textContent = detail;
+        nlBuildingsStatus.title = detail;
     }
     function scheduleNlBuildings() {
         if (!loaded) return;
@@ -2536,6 +2547,7 @@
             if (nlOverlay || nlBusy) stopNlBuildings();
             else showNlBuildings(false);
             nlFailed = false;
+            nlBuildingsStatus.title = "";
             nlBuildingsStatus.textContent = !nlBuildingsToggle.checked ? "Off"
                 : !mode3d ? "3D only" : document.hidden ? "Paused"
                 : map.getZoom() < NL_MIN_ZOOM ? "Zoom ≥ 12.5" : "Outside NL";
@@ -2547,20 +2559,24 @@
     async function loadNlBuildings() {
         const generation = ++nlGeneration;
         nlBusy = true;
-        nlBuildingsStatus.textContent = "Loading PDOK…";
+        nlLastTileError = "";
+        nlProgress("Loading modules");
         // Bound initial setup time; a failed external service must not affect traffic.
-        nlTimeout = setTimeout(() => failNlBuildings(generation, "Initial tile timeout"), 30000);
+        nlTimeout = setTimeout(() => failNlBuildings(generation, nlLastTileError || "No building tile loaded within 30 seconds"), 30000);
         try {
             if (!nlModules) {
                 nlModules = Promise.all([
-                    import("https://esm.sh/@deck.gl/maplibre@9.4.0?deps=@deck.gl/core@9.4.0,maplibre-gl@6.14.0"),
+                    import("https://esm.sh/@deck.gl/maplibre@9.4.0?deps=@deck.gl/core@9.4.0,maplibre-gl@6.14.0")
+                        .catch(error => { throw new Error("MapLibreOverlay import: " + nlErrorText(error)); }),
                     import("https://esm.sh/@deck.gl/geo-layers@9.4.0?deps=@deck.gl/core@9.4.0,@deck.gl/layers@9.4.0,@deck.gl/mesh-layers@9.4.0")
+                        .catch(error => { throw new Error("Tile3DLayer import: " + nlErrorText(error)); })
                 ]).catch(error => { nlModules = null; throw error; });
             }
             const [{MapLibreOverlay}, {Tile3DLayer}] = await nlModules;
             if (generation !== nlGeneration || !nlEligible()) return;
             if (typeof MapLibreOverlay !== "function" || typeof Tile3DLayer !== "function")
                 throw new Error("Missing deck.gl 3D Tiles exports");
+            nlProgress("Creating renderer");
             const beforeId = map.getStyle().layers.find(layer =>
                 layer.type === "symbol" && layer.layout && layer.layout["text-field"])?.id;
             const layer = new Tile3DLayer({
@@ -2574,6 +2590,9 @@
                     maxRequests: mobileEmbedded3d ? 3 : 6,
                     memoryAdjustedScreenSpaceError: true
                 }},
+                onTilesetLoad: () => {
+                    if (generation === nlGeneration && !nlHasTiles) nlProgress("Tileset loaded; waiting for geometry");
+                },
                 onTileLoad: tile => {
                     if (generation !== nlGeneration || !nlEligible() || !tile?.content) return;
                     clearTimeout(nlTimeout);
@@ -2582,14 +2601,16 @@
                     queueMicrotask(() => {
                         if (generation !== nlGeneration || !nlEligible()) return;
                         showNlBuildings(true);
-                        nlBuildingsStatus.textContent = "PDOK · 3D Tiles";
+                        nlProgress("3D Tiles");
                     });
                 },
                 onTileError: (_tile, url, message) => {
                     if (generation !== nlGeneration) return;
                     console.warn("SDRCC PDOK tile:", url, message);
                     // A single missing tile is not a reason to reset a working tileset.
-                    if (nlHasTiles) nlBuildingsStatus.textContent = "PDOK · partial";
+                    nlLastTileError = nlErrorText(message || "Tile request failed") + " [" + String(url || "").slice(0,180) + "]";
+                    nlBuildingsStatus.textContent = (nlHasTiles ? "PDOK · partial: " : "PDOK · tile error: ") + nlLastTileError;
+                    nlBuildingsStatus.title = nlBuildingsStatus.textContent;
                 },
                 onError: error => queueMicrotask(() => failNlBuildings(generation, error))
             });
@@ -2597,6 +2618,7 @@
                 interleaved: true, layers: [layer],
                 onError: error => queueMicrotask(() => failNlBuildings(generation, error))
             });
+            nlProgress("Loading tileset");
             map.addControl(nlOverlay);
         } catch (error) {
             failNlBuildings(generation, error);
