@@ -424,7 +424,7 @@
                 if (result.ok !== true || !Array.isArray(result.vessels)) return;
                 frame.contentWindow.postMessage({
                     type: "sdrcc:emergency-highlight:sync", version: 1,
-                    vessels: result.vessels
+                    vessels: result.vessels, own_fleet: result.own_fleet || []
                 }, expectedOrigin);
             } catch (_error) {
                 // AIS map and normal Radio View remain available without this overlay.

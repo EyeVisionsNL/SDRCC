@@ -794,7 +794,7 @@ async function syncEmergencyAisRings(){
     const snapshot=await response.json();
     if(snapshot.ok!==true||!Array.isArray(snapshot.vessels))return;
     highlightFrame.contentWindow.postMessage({
-      type:"sdrcc:emergency-highlight:sync",version:1,vessels:snapshot.vessels
+      type:"sdrcc:emergency-highlight:sync",version:1,vessels:snapshot.vessels,own_fleet:snapshot.own_fleet||[]
     },origin);
   }catch(_){
     // No impact on maps, P2000, existing ATIS highlights or marine audio.

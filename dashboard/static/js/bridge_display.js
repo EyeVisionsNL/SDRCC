@@ -141,3 +141,64 @@
     void refresh();
     window.setInterval(() => {if (panel.open && !document.hidden) void refresh();},5000);
 })();
+
+
+// Own Fleet is independent of Bridge configuration; load only on disclosure.
+(() => {
+    const panel = document.getElementById("own-fleet");
+    if (!panel) return;
+    const form = document.getElementById("own-fleet-form");
+    const list = document.getElementById("own-fleet-list");
+    const submit = form.querySelector('button[type="submit"]');
+    const status = document.getElementById("own-fleet-result");
+    const count = document.getElementById("own-fleet-count");
+    let loaded = false, busy = false;
+    function render(data) {
+        list.value = data.vessels.map(row => row.name && row.mmsi
+            ? row.name + " | " + row.mmsi : row.name || row.mmsi).join("\n");
+        count.textContent = data.vessels.length + " VESSELS";
+        loaded = true;
+    }
+    function controls() { list.disabled = submit.disabled = busy || !loaded; }
+    async function load() {
+        if (busy || loaded || !panel.open) return;
+        busy = true; controls();
+        try {
+            const response = await fetch("/api/own-fleet", {cache:"no-store"});
+            const data = await response.json();
+            if (!response.ok || !data.ok) throw new Error(data.message || "Fleet unavailable");
+            render(data); status.textContent = "Fleet loaded.";
+        } catch (error) { status.textContent = error.message; }
+        finally { busy = false; controls(); }
+    }
+    panel.addEventListener("toggle", load);
+    form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (busy || !loaded) return;
+        const vessels = [];
+        for (const raw of list.value.split(/\r?\n/)) {
+            const line = raw.trim();
+            if (!line) continue;
+            const parts = line.split("|").map(value => value.trim());
+            if (parts.length > 2 || (parts.length === 2 && !/^[0-9]{9}$/.test(parts[1]))) {
+                status.textContent = "Invalid entry: use name | nine-digit MMSI.";
+                return;
+            }
+            if (parts.length === 2) vessels.push({name:parts[0],mmsi:parts[1]});
+            else if (/^[0-9]+$/.test(line)) {
+                if (!/^[0-9]{9}$/.test(line)) { status.textContent = "MMSI must contain nine digits."; return; }
+                vessels.push({name:"",mmsi:line});
+            } else vessels.push({name:line,mmsi:""});
+        }
+        busy = true; controls();
+        try {
+            const response = await fetch("/api/own-fleet", {method:"POST",
+                headers:{"Content-Type":"application/json"},body:JSON.stringify({vessels})});
+            const data = await response.json();
+            if (!response.ok || !data.ok) throw new Error(data.message || "Save failed");
+            render(data); status.textContent = "Own Fleet saved. Maps update automatically.";
+        } catch (error) { status.textContent = error.message; }
+        finally { busy = false; controls(); }
+    });
+    controls(); void load();
+})();

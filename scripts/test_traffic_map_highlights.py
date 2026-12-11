@@ -97,5 +97,38 @@ class MapAlertTests(unittest.TestCase):
         listener.assert_called_once_with()
 
 
+class OwnFleetTests(unittest.TestCase):
+    def test_stationary_and_moving_match_and_mmsi_takes_precedence(self):
+        rows = highlights.validate_fleet([
+            {"name": "Alpha", "mmsi": "244123456"},
+            {"name": "Bravo", "mmsi": ""},
+        ])
+        ships = [
+            {"id": "244123456", "name": "Changed name", "lat": 51.9, "lon": 4.3, "speed_knots": 0},
+            {"id": "244123457", "name": " bravo ", "lat": 51.9, "lon": 4.3, "speed_knots": 8},
+            {"id": "244123458", "name": "Alpha", "lat": 51.9, "lon": 4.3},
+            {"id": "244123459", "name": "Bravo", "lat": 51.9, "lon": 4.3, "position_stale": True},
+        ]
+        self.assertEqual([x["mmsi"] for x in highlights.fleet_matches(rows, ships)],
+                         ["244123456", "244123457"])
+
+    def test_invalid_mmsi_and_duplicate_rejected(self):
+        with self.assertRaises(ValueError):
+            highlights.validate_fleet([{"name": "X", "mmsi": "123"}])
+        with self.assertRaises(ValueError):
+            highlights.validate_fleet([{"name": "X", "mmsi": ""}, {"name": "x", "mmsi": ""}])
+
+    def test_save_reload_and_clear(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp, patch.object(highlights, "FLEET_PATH", Path(tmp) / "fleet.json"):
+            self.assertEqual(highlights.fleet_settings(), [])
+            rows = [{"name": "Test ship", "mmsi": "244123456"}]
+            highlights.save_fleet(rows)
+            self.assertEqual(highlights.fleet_settings(), rows)
+            highlights.save_fleet([])
+            self.assertEqual(highlights.fleet_settings(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

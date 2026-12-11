@@ -2689,6 +2689,28 @@ def api_traffic_map_ais_track(mmsi):
     return jsonify(result), (200 if result["ok"] else 400)
 
 
+@app.route("/api/own-fleet", methods=["GET", "POST"])
+def api_own_fleet():
+    """Operator-only local fleet configuration; never change receiver state."""
+    if not get_features().get("ais", True):
+        return jsonify({"ok": False, "message": "AIS is not installed."}), 404
+    try:
+        if request.method == "POST":
+            if request.content_length is None or request.content_length > 65536:
+                return jsonify({"ok": False, "message": "Invalid fleet request size."}), 400
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict) or set(payload) != {"vessels"}:
+                return jsonify({"ok": False, "message": "Invalid fleet settings."}), 400
+            rows = traffic_map_highlights.save_fleet(payload["vessels"])
+        else:
+            rows = traffic_map_highlights.fleet_settings()
+        return jsonify({"ok": True, "vessels": rows})
+    except ValueError as error:
+        return jsonify({"ok": False, "message": str(error)}), 400
+    except OSError:
+        return jsonify({"ok": False, "message": "Own Fleet storage unavailable."}), 500
+
+
 @app.route("/api/map-lab/highlights")
 def api_traffic_map_highlights():
     """Read-only emergency vessel and validated ATIS-AIS indicators."""
@@ -5543,7 +5565,9 @@ def api_emergency_monitor():
 @app.route("/api/emergency-monitor/map-highlights", methods=["GET"])
 def api_emergency_monitor_map_highlights():
     """Moving KNRM and waterpolitie overlay; no control over AIS-Catcher."""
-    result = jsonify(emergency_monitor.map_highlights())
+    payload = emergency_monitor.map_highlights()
+    payload["own_fleet"] = traffic_map_highlights.fleet_highlights()
+    result = jsonify(payload)
     result.headers["Cache-Control"] = "no-store"
     # Only AIS-Catcher on this station's configured viewer ports may fetch
     # this read-only overlay from a stand-alone viewer. Never allow generic

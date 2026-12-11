@@ -1,4 +1,4 @@
-// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency and anomaly replay bridge v3.3"}
+// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.4"}
 /*
  * SDRCC-ATIS-MOBILE-BRIDGE
  * Header version is the upstream plugin API contract (3..5), not the
@@ -178,7 +178,55 @@ if (typeof AISCatcher !== "undefined" &&
       }
     }
 
+    // Independent identity overlay. Transport timeout only clears stale map data.
+    var fleetSource = new ol.source.Vector();
+    var fleetLayer = new ol.layer.Vector({source:fleetSource,zIndex:2440});
+    AISCatcher.addOverlayLayer("SDRCC Own Fleet", fleetLayer);
+    var fleetTargets = {}, fleetTimer = null, fleetDeadline = 0;
+    function fleetTick() {
+      if (Date.now() >= fleetDeadline) {
+        fleetSource.clear(); fleetTargets = {};
+        if (fleetTimer !== null) { window.clearInterval(fleetTimer); fleetTimer = null; }
+        fleetLayer.setVisible(false);
+        return;
+      }
+      Object.keys(fleetTargets).forEach(function (id) {
+        var item = fleetTargets[id];
+        var coords = coordinatesFor(id,item.latitude,item.longitude);
+        if (validCoords(coords[1],coords[0])) item.feature.getGeometry().setCoordinates(ol.proj.fromLonLat(coords));
+        item.feature.setStyle(new ol.style.Style({image:new ol.style.Circle({
+          radius:22,stroke:new ol.style.Stroke({
+            color:Math.floor(Date.now()/650)%2 ? "rgba(22,128,60,0.18)" : "#16803c",width:4
+          }),fill:new ol.style.Fill({color:"rgba(0,0,0,0)"})
+        })}));
+      });
+      fleetLayer.setVisible(Object.keys(fleetTargets).length > 0);
+    }
+    function fleetSync(rows) {
+      if (!Array.isArray(rows)) return;
+      fleetDeadline = Date.now()+45000;
+      var present = {};
+      rows.forEach(function (row) {
+        var id = String(row.mmsi||""),lat=Number(row.latitude),lon=Number(row.longitude);
+        if (!/^[0-9]{9}$/.test(id) || row.latitude==null || row.longitude==null || !validCoords(lat,lon)) return;
+        present[id]=true;
+        if (!fleetTargets[id]) {
+          var point = new ol.Feature({geometry:new ol.geom.Point(ol.proj.fromLonLat([lon,lat]))});
+          fleetSource.addFeature(point);
+          fleetTargets[id]={feature:point};
+        }
+        fleetTargets[id].latitude=lat; fleetTargets[id].longitude=lon;
+      });
+      Object.keys(fleetTargets).forEach(function(id) {
+        if (!present[id]) { fleetSource.removeFeature(fleetTargets[id].feature); delete fleetTargets[id]; }
+      });
+      if (Object.keys(fleetTargets).length && fleetTimer===null) fleetTimer=window.setInterval(fleetTick,250);
+      if (!Object.keys(fleetTargets).length && fleetTimer!==null) { window.clearInterval(fleetTimer); fleetTimer=null; }
+      fleetTick();
+    }
+
     function emergencySync(message) {
+      fleetSync(message.own_fleet || []);
       if (!Array.isArray(message.vessels)) return;
       var present = {};
       var now = Date.now();
@@ -249,7 +297,7 @@ if (typeof AISCatcher !== "undefined" &&
           return response.json();
         }).then(function (data) {
           if (data && data.ok === true && Array.isArray(data.vessels)) {
-            emergencySync({vessels: data.vessels});
+            emergencySync({vessels: data.vessels, own_fleet: data.own_fleet || []});
           }
         }).catch(function () {
           // The AIS map keeps working when SDRCC or its observer is offline.

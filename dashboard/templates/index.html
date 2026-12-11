@@ -521,6 +521,24 @@
                         <p class="control-result" id="bridge-display-result" role="status" aria-live="polite">Reading Bridge Display configuration…</p>
                     </div>
                 </details>
+{% if has_ais %}
+                <details class="system-maintenance-group-v0540f bridge-display-panel" id="own-fleet" aria-labelledby="own-fleet-title">
+                    <summary class="bridge-display-summary">
+                        <span><strong id="own-fleet-title">⚓ Own Fleet</strong><small>Identify your vessels on AIS maps, moving or stationary.</small></span>
+                        <span class="bridge-display-badge" id="own-fleet-count">0 VESSELS</span>
+                    </summary>
+                    <div class="bridge-display-content">
+                        <p class="muted">Enter one vessel per line: ship name, nine-digit MMSI, or name | MMSI. MMSI takes precedence; names are matched exactly, ignoring case. Leave blank to remove all entries.</p>
+                        <form id="own-fleet-form" class="bridge-display-form">
+                            <label for="own-fleet-list">Fleet vessels</label>
+                            <textarea id="own-fleet-list" rows="7" maxlength="18000" placeholder="VESSEL NAME | 244123456&#10;ANOTHER VESSEL&#10;244654321" style="width:100%;box-sizing:border-box;background:#0b1928;color:#e5edf5;border:1px solid #34516a;border-radius:6px;padding:8px;resize:vertical" disabled></textarea>
+                            <p class="muted"><span style="color:#16803c">◉</span> Dark-green flashing ring · no speed or distance filter · only current AIS positions.</p>
+                            <button type="submit" class="control-button" disabled>Save Own Fleet</button>
+                        </form>
+                        <p class="control-result" id="own-fleet-result" role="status" aria-live="polite">Open to load fleet.</p>
+                    </div>
+                </details>
+{% endif %}
                 <section class="system-maintenance-group-v0540f" data-control-scope="sdrcc-update" aria-labelledby="sdrcc-update-title">
                     <div class="system-maintenance-heading-v0540f">
                         <div>

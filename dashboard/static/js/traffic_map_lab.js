@@ -180,6 +180,9 @@
     let overlayBusy = false;
     let latestShips = [];
     let emergencyTargets = [];
+    let fleetMmsis = new Set();
+    let fleetExpires = 0;
+    let fleetDrawn = 0;
     let atisTarget = null;
     // Opt-in: move the camera only once for each new ATIS match event.
     const atisFollowKey = "sdrcc.mapLab.atisAutoFocus";
@@ -2213,6 +2216,12 @@
     // Draw after AIS icons/hulls so 3D extrusions never hide their alert rings.
     // Transparent ring centres leave ships visible and selectable.
     function addAlertLayers() {
+        map.addSource("sdrcc-own-fleet", {type:"geojson", data:empty});
+        map.addLayer({id:"sdrcc-own-fleet-ring", type:"circle", source:"sdrcc-own-fleet",
+            paint:{"circle-radius":22,"circle-color":"rgba(0,0,0,0)",
+                "circle-stroke-color":"#16803c","circle-stroke-width":4,
+                "circle-stroke-opacity":0.95,"circle-pitch-alignment":"viewport",
+                "circle-pitch-scale":"viewport"}});
         map.addSource("sdrcc-emergency", {type:"geojson", data:empty});
         map.addSource("sdrcc-atis", {type:"geojson", data:empty});
         map.addLayer({
@@ -2243,6 +2252,7 @@
     }
     function setAlertVisibility() {
         if (!loaded) return;
+        if (map.getLayer("sdrcc-own-fleet-ring")) map.setLayoutProperty("sdrcc-own-fleet-ring", "visibility", el("layer-ais").checked ? "visible" : "none");
         for (const [name, toggle] of [
             ["sdrcc-emergency-ring","layer-emergency"],
             ["sdrcc-atis-ring","layer-atis"],
@@ -2261,6 +2271,17 @@
     function tickHighlights() {
         if (!loaded) return;
         const now = Date.now();
+        const fleet = now < fleetExpires ? latestShips.filter(ship =>
+            fleetMmsis.has(String(ship.id)) && ship.position_stale !== true) : [];
+        if (fleet.length || fleetDrawn) {
+            map.getSource("sdrcc-own-fleet").setData({type:"FeatureCollection",features:fleet.map(ship => ({
+                type:"Feature",geometry:{type:"Point",coordinates:[ship.lon,ship.lat]},properties:{}
+            }))});
+            map.setPaintProperty("sdrcc-own-fleet-ring","circle-stroke-opacity", Math.floor(now/650)%2 ? 0.18 : 1);
+            fleetDrawn = fleet.length;
+        }
+        const fleetStatus = el("own-fleet-status");
+        if (fleetStatus) fleetStatus.textContent = fleet.length ? fleet.length + " highlighted" : "None visible";
         const emergencyActive = emergencyTargets.some(row => now < row.expiresAt);
         const atisRetained = Boolean(atisTarget);
         // The last validated ATIS match is intentionally kept on this map
@@ -2331,6 +2352,8 @@
             const data = await response.json();
             if (!data || data.ok !== true) throw new Error("Highlight data unavailable");
             const now = Date.now();
+            fleetMmsis = new Set((Array.isArray(data.own_fleet) ? data.own_fleet : []).map(row => String(row.mmsi || "")).filter(id => /^[0-9]{9}$/.test(id)));
+            fleetExpires = now + 45000;
             emergencyTargets = (Array.isArray(data.emergency_vessels)
                 ? data.emergency_vessels : []).slice(0,80)
                 .filter(row => row && /^\d{9}$/.test(String(row.mmsi || ""))
