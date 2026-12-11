@@ -1,4 +1,4 @@
-// {"author":"EyeVisionsNL","version":6,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.4"}
+// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.5"}
 /*
  * SDRCC-ATIS-MOBILE-BRIDGE
  * Header version is the upstream plugin API contract (3..5), not the
