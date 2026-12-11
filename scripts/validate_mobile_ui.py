@@ -480,6 +480,68 @@ assert.equal(other.children[0].children[1].textContent, " · Binnenvaartspotter.
 console.log("PASS: mobile photographer credits and links");
 """
     subprocess.run(["node", "-e", node_test, script], check=True)
+    # Exercise the production status functions with controlled asynchronous GETs.
+    status_test = r"""
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const source = process.argv[1];
+function slice(start,end){
+  const a=source.indexOf(start),b=source.indexOf(end,a);
+  assert.ok(a>=0&&b>a);return source.slice(a,b);
+}
+const nodes={},pending=[];
+const node=id=>nodes[id]||=( {dataset:{},textContent:"",className:"",hidden:true} );
+const sandbox={
+  $:node,mobileNetworkEpoch:0,MOBILE_PROBE_TIMEOUT_MS:10000,
+  mobileIsOnline:()=>true,mayPollMobile:()=>true,
+  isMobileFeatureAvailable:()=>true,
+  setServiceIndicator:(node,label,tone)=>{node.textContent=label;node.tone=tone},
+  readMobileJson:(url,ms)=>new Promise((resolve,reject)=>pending.push({url,ms,resolve,reject}))
+};
+vm.createContext(sandbox);
+vm.runInContext(slice("let mobileStatusFlight=null","// Mutations are never automatically retried."),sandbox);
+vm.runInContext(slice("const serviceDefinitions=Object.freeze","async function runServiceAction("),sandbox);
+const healthy={ais:{lifecycle_state:"RUNNING",can_stop:true,detail:"Receiver verified"},adsb:{lifecycle_state:"RUNNING",can_stop:true}};
+(async()=>{
+  const a=sandbox.readMobileStatus(),b=sandbox.readMobileStatus();
+  assert.equal(a,b,"concurrent status consumers share one GET");
+  assert.equal(pending.length,1);
+  pending.shift().resolve(healthy);await a;
+  const refresh=sandbox.refreshServiceControls(true);
+  const timeout=Error("signal is aborted without reason");timeout.name="AbortError";
+  pending.shift().reject(timeout);await refresh;
+  const warning=node("ais-service-message");
+  assert.equal(warning.dataset.kind,"status");
+  assert.equal(warning.textContent,"Status refresh timed out. Retrying…");
+  assert.ok(!warning.className.includes("error"));
+  sandbox.renderServiceControls(healthy);
+  assert.equal(warning.dataset.kind,"status","cached redraw cannot clear a warning");
+  const adsb=node("adsb-service-message");
+  adsb.dataset.kind="action";adsb.textContent="Command failed";adsb.className="service-control-message error";
+  const recovered=sandbox.refreshServiceControls(true);pending.shift().resolve(healthy);await recovered;
+  assert.equal(warning.textContent,"");
+  assert.equal(warning.dataset.kind,undefined);
+  assert.equal(adsb.textContent,"Command failed","real action errors survive successful polling");
+  sandbox.renderServiceControls({...healthy,ais:{lifecycle_state:"FAILED",detail:"Receiver missing"}},true);
+  assert.equal(node("ais-service-state").textContent,"! FAILED");
+  assert.equal(node("ais-service-detail").textContent,"Receiver missing");
+  assert.equal(node("ais-service-stop").disabled,true);
+  const stale=sandbox.readMobileStatus();
+  const first=pending.shift();
+  vm.runInContext("mobileStatusRevision++",sandbox);
+  const latest=sandbox.readMobileStatus();
+  assert.notEqual(stale,latest,"post-command status must be a new GET");
+  first.resolve(healthy);
+  await assert.rejects(stale,{name:"StatusSuperseded"});
+  pending.shift().resolve(healthy);await latest;
+  const oldNetwork=sandbox.readMobileStatus();const previous=pending.shift();
+  sandbox.mobileNetworkEpoch++;
+  previous.resolve(healthy);await assert.rejects(oldNetwork,{name:"StatusSuperseded"});
+  console.log("PASS: shared status GET, transient warning recovery, real errors and stale response isolation");
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+    subprocess.run(["node", "-e", status_test, script], check=True)
+
     # Simulate AIS-Catcher's plugin bridge without a browser or RF device.
     # A new event replaces the previous feature and 30s expiry. It cannot pan.
     bridge_test = r"""

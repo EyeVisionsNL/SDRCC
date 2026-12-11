@@ -28,7 +28,7 @@ Build a dedicated marine station, an aircraft receiver, a radio listening statio
 
 No cloud account is required for reception or local AI. Initial installation, updates and optional online map, photo and model downloads require internet access.
 
-**Current stable release: v0.81.2** · **Android companion: v2.0.8**
+**Current stable release: v0.81.3** · **Android companion: v2.0.8**
 
 ### One station, several worlds
 
@@ -167,7 +167,7 @@ Special thanks to **Mbruins** for extensive testing and feedback. ❤️
 
 **Original SDRCC software:** GNU GPL-3.0-only — see [LICENSE](LICENSE). © 2026 EyeVisionsNL. The SDRCC logo, project branding and original project graphics are EyeVisionsNL assets. Third-party software, data and photographs have their own rights: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-**Stable:** SDRCC v0.81.2 · **Android:** v2.0.8 · Development happens on `develop`; stable releases use `main`.
+**Stable:** SDRCC v0.81.3 · **Android:** v2.0.8 · Development happens on `develop`; stable releases use `main`.
 
 **For monitoring, learning and experimentation only.** SDRCC, its AI assessments and its traffic maps are not certified navigation or safety systems.
 

@@ -559,6 +559,29 @@ async function readMobileJson(url,waitMs=12000){
     if(timeout!==null)clearTimeout(timeout);
   }
 }
+// Share one read-only status request across the health probe and other views.
+let mobileStatusFlight=null,mobileStatusRevision=0;
+function readMobileStatus(){
+  const epoch=mobileNetworkEpoch,revision=mobileStatusRevision;
+  if(mobileStatusFlight?.epoch===epoch&&mobileStatusFlight.revision===revision)return mobileStatusFlight.promise;
+  const entry={epoch,revision,promise:null};
+  entry.promise=readMobileJson("/api/status?include_logs=0",MOBILE_PROBE_TIMEOUT_MS).then(data=>{
+    if(epoch!==mobileNetworkEpoch||revision!==mobileStatusRevision){
+      const error=Error("Status request superseded");error.name="StatusSuperseded";throw error;
+    }
+    if(!data||typeof data!=="object"||!data.ais||!data.adsb)throw Error("Invalid SDRCC status");
+    return data;
+  }).finally(()=>{if(mobileStatusFlight===entry)mobileStatusFlight=null});
+  mobileStatusFlight=entry;
+  return entry.promise;
+}
+function mobileStatusError(error){
+  if(error?.name==="AbortError"||error?.name==="TimeoutError")
+    return "Status refresh timed out. Retrying…";
+  if(error?.name==="TypeError")
+    return "Status connection interrupted. Retrying…";
+  return "System status temporarily unavailable. Retrying…";
+}
 // Mutations are never automatically retried. A lost POST response is
 // ambiguous: the server could already have completed the action.
 async function postMobileJson(url,payload){
@@ -597,22 +620,15 @@ async function probeMobileConnection(force=false){
     return;
   }
   mobileProbeBusy=true;
-  const probeEpoch=mobileNetworkEpoch;
-  const controller=typeof AbortController==="function"?new AbortController():null;
-  const timeout=controller?setTimeout(()=>controller.abort(),MOBILE_PROBE_TIMEOUT_MS):null;
+  const probeEpoch=mobileNetworkEpoch,probeRevision=mobileStatusRevision;
   try{
-    const options={cache:"no-store"};
-    if(controller)options.signal=controller.signal;
-    const response=await fetch("/api/status?include_logs=0",options);
-    if(!response.ok)throw Error("HTTP "+response.status);
-    const data=await response.json();
-    if(!data||typeof data!=="object"||!data.ais||!data.adsb)throw Error("Invalid SDRCC status");
-    if(probeEpoch!==mobileNetworkEpoch||(typeof navigator!=="undefined"&&navigator.onLine===false))return;
+    const data=await readMobileStatus();
+    if(probeEpoch!==mobileNetworkEpoch||probeRevision!==mobileStatusRevision||(typeof navigator!=="undefined"&&navigator.onLine===false))return;
     const recovered=!mobileIsOnline();
     mobileConnectionFailures=0;
     mobileNextProbeAt=Date.now()+MOBILE_HEALTHY_POLL_MS;
     setConnectionState("online");
-    if(!serviceActionBusy)renderServiceControls(data);
+    if(!serviceActionBusy)renderServiceControls(data,true);
     if(recovered){
       // Read fresh *observations*, never replay past start/stop actions.
       refreshMobileCapabilities();
@@ -620,12 +636,11 @@ async function probeMobileConnection(force=false){
       refreshSecondary();
     }
   }catch(error){
-    if(probeEpoch!==mobileNetworkEpoch)return;
+    if(probeEpoch!==mobileNetworkEpoch||probeRevision!==mobileStatusRevision||error?.name==="StatusSuperseded")return;
     mobileConnectionFailures=Math.min(5,mobileConnectionFailures+1);
     mobileNextProbeAt=Date.now()+Math.min(30000,5000*2**(mobileConnectionFailures-1));
     setConnectionState("offline");
   }finally{
-    if(timeout!==null)clearTimeout(timeout);
     mobileProbeBusy=false;
     $("network-retry").disabled=false;
   }
@@ -1593,12 +1608,19 @@ function serviceStateTone(status){
   if(["STARTING","STOPPING"].includes(lifecycle))return"unknown";
   return status.can_stop?"bad":status.can_start?"off":"unknown";
 }
-function renderServiceControls(data){
+function renderServiceControls(data,fresh=false){
   serviceSnapshot=data&&typeof data==="object"?data:null;
   for(const plugin of ["ais","adsb"]){
     const status=serviceSnapshot?.[plugin],name=serviceDefinitions[plugin].name;
     const start=$(`${plugin}-service-start`),stop=$(`${plugin}-service-stop`);
     const badge=$(`${plugin}-service-state`),detail=$(`${plugin}-service-detail`);
+    const message=$(`${plugin}-service-message`);
+    // Only an authoritative new observation clears a transient status warning.
+    // Cached redraws and explicit command results must never erase it.
+    if(fresh&&status&&message.dataset.kind==="status"){
+      message.textContent="";message.className="service-control-message muted";
+      delete message.dataset.kind;
+    }
     const lifecycle=String(status?.lifecycle_state||"UNKNOWN").toUpperCase();
     const tone=serviceStateTone(status);
     const label=lifecycle==="RUNNING"?"● ACTIVE":lifecycle==="STOPPED"?"○ STOPPED":
@@ -1618,17 +1640,20 @@ function renderServiceControls(data){
 async function refreshServiceControls(force=false){
   if(!mayPollMobile()||serviceRefreshBusy||serviceActionBusy||(!force&&!$("system").hidden))return;
   serviceRefreshBusy=true;
+  const epoch=mobileNetworkEpoch,revision=mobileStatusRevision;
   try{
-    renderServiceControls(await readMobileJson("/api/status?include_logs=0"));
+    const data=await readMobileStatus();
+    if(epoch===mobileNetworkEpoch&&revision===mobileStatusRevision&&!serviceActionBusy)renderServiceControls(data,true);
   }catch(error){
+    if(epoch!==mobileNetworkEpoch||revision!==mobileStatusRevision||error?.name==="StatusSuperseded")return;
     // A failed secondary request does not prove the dashboard is offline.
     // The central health probe will decide and preserve the last snapshot.
     for(const plugin of ["ais","adsb"]){
       const message=$(`${plugin}-service-message`);
       if(!message.textContent||message.dataset.kind==="status"){
         message.dataset.kind="status";
-        message.className="service-control-message error";
-        message.textContent= "System status unavailable: "+error.message;
+        message.className="service-control-message service-control-wait";
+        message.textContent=mobileStatusError(error);
       }
     }
   }finally{serviceRefreshBusy=false}
@@ -1640,6 +1665,7 @@ async function runServiceAction(plugin,operation){
   if(!status||(operation==="start"&&status.can_start!==true)||(operation==="stop"&&status.can_stop!==true))return;
   const action=config[operation],message=$(`${plugin}-service-message`);
   serviceActionBusy=true;
+  mobileStatusRevision++; // Do not let a pre-command GET overwrite the result.
   message.dataset.kind="action";message.className="service-control-message service-control-wait";
   message.textContent=config.name+(operation==="start"?" starting…":" stopping…");
   renderServiceControls(serviceSnapshot);
@@ -1652,6 +1678,7 @@ async function runServiceAction(plugin,operation){
     message.textContent=config.name+": "+error.message;
   }finally{
     serviceActionBusy=false;
+    mobileStatusRevision++; // The verification must begin after the command.
     // The backend can report a verification problem even when systemd changed
     // service state; always request the authoritative status again.
     await refreshServiceControls(true);
@@ -1745,13 +1772,16 @@ async function refreshSystem(force=false){
   systemRequestBusy=true;
   const btn=$("system-refresh");btn.disabled=true;
   try{
+    const epoch=mobileNetworkEpoch,revision=mobileStatusRevision;
     const [data,updater]=await Promise.all([
-      readMobileJson("/api/status?include_logs=0"),
+      readMobileStatus().then(data=>{
+        if(epoch===mobileNetworkEpoch&&revision===mobileStatusRevision&&!serviceActionBusy)renderServiceControls(data,true);
+        return data;
+      }),
       readMobileJson("/api/update-status").catch(()=>null)
     ]);
-    renderServiceControls(data);
-    renderSystem(data,updater);
-  }catch(e){$("systemstatus").textContent= "System overview temporarily unavailable: "+e.message}
+    if(epoch===mobileNetworkEpoch&&revision===mobileStatusRevision)renderSystem(data,updater);
+  }catch(e){if(e?.name!=="StatusSuperseded")$("systemstatus").textContent=mobileStatusError(e)}
   finally{systemRequestBusy=false;btn.disabled=false}
 }
 async function refreshSecondary(){
@@ -1778,8 +1808,8 @@ setInterval(()=>{if(mayPollMobile())refreshMobileCapabilities()},60000);
 document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>{
   if(!mobileIsOnline()){mobileNextProbeAt=0;probeMobileConnection(true);return}
   refreshSecondary();
-  // The central health probe already refreshes AIS/ADS-B controls; this is a
-  // forced fresh observation on intentional navigation, not a service action.
-  if(b.dataset.tab==="marine"||b.dataset.tab==="adsb")refreshServiceControls();
+  // Respect the central health polling cadence when changing tabs.
+  // Never start a second independent AIS/ADS-B status request.
+  if(b.dataset.tab==="marine"||b.dataset.tab==="adsb")probeMobileConnection();
 }));
 </script></body></html>
