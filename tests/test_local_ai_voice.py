@@ -42,6 +42,25 @@ class VoiceTests(unittest.TestCase):
             result=voice.snapshot(root,data,{"ais":False,"adsb":False},now=now)
             self.assertEqual([e["code"] for e in result["events"]],["load_opened"])
 
+    def test_named_event_only_uses_fresh_retained_evidence(self):
+        now=1795887600
+        row={"id":"ship","rule":"ais_course","transition":"opened",
+             "timestamp":datetime.fromtimestamp(now-5,timezone.utc).isoformat(),
+             "detail":"untrusted raw text","local_vessels":[{"name":"EENDRACHT","mmsi":"123456789"}]}
+        anomaly={"enabled":True,"status":"monitoring","history":[row]}
+        with tempfile.TemporaryDirectory() as tmp:
+            data=voice.snapshot(Path(tmp),anomaly,{"ais":True},now=now)
+        self.assertTrue(data["events"][0]["named"])
+        self.assertNotIn("EENDRACHT",str(data))
+        text=voice.resolve_named_event(anomaly,{"ais":True},"alert-ship-opened","ais_course_opened","nl",now=now)
+        self.assertIn("EENDRACHT",text)
+        self.assertNotIn("untrusted",text)
+        for event,code,stamp in (("bad","ais_course_opened",now),
+                                 ("alert-ship-opened","ais_motion_opened",now),
+                                 ("alert-ship-opened","ais_course_opened",now+121)):
+            self.assertIsNone(voice.resolve_named_event(anomaly,{"ais":True},event,code,"nl",now=stamp))
+        self.assertIsNone(voice.resolve_named_event(anomaly,{"ais":False},"alert-ship-opened","ais_course_opened","nl",now=now))
+
     def test_recovery_events_use_classified_history_and_exclude_old_manual_retries(self):
         now=1795887600
         with tempfile.TemporaryDirectory() as tmp:

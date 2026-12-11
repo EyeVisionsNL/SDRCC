@@ -1,7 +1,7 @@
 """Offline spoken station alerts projected from existing incident history.
 
-Read-only; no detector, worker, receiver control, cloud request or model.
-Only fixed phrases are synthesized. Raw logs and user text are never spoken.
+Read-only incident projection; no detector or receiver control.
+Fixed cached alerts and bounded server-selected vessel names only; no user text.
 """
 from contextlib import closing
 from datetime import datetime
@@ -89,6 +89,67 @@ def _event(identifier,code,stamp,now,caps):
         return None
     return {"id":identifier,"code":code,"epoch":stamp}
 
+_NAMED_RULES = {"ais_course", "ais_motion", "ais_loop", "ais_consistency"}
+
+
+def named_phrase(row, language):
+    """Use only the retained vessel evidence, never arbitrary client text."""
+    rule = row.get("rule")
+    if row.get("transition") != "opened" or rule not in _NAMED_RULES:
+        return None
+    names = []
+    vessels = row.get("local_vessels", [])
+    if not isinstance(vessels, list):
+        return None
+    for vessel in vessels[:3]:
+        if not isinstance(vessel, dict):
+            continue
+        name = vessel.get("name")
+        if not isinstance(name, str) or not 1 <= len(name) <= 40:
+            continue
+        name = " ".join(re.sub(r"[^\w .'-]", " ", name, flags=re.UNICODE).split()).strip(" .'-_")
+        if not name or not any(c.isalpha() for c in name) or name in names:
+            continue
+        names.append(name)
+    if not names:
+        return None
+    name = names[0]
+    # One named example per incident; avoid attributing other vessels' evidence.
+    if language == "nl":
+        return {
+            "ais_course": f"Let op. Bij het schip {name} is een opvallende gemelde koerswijziging waargenomen.",
+            "ais_motion": f"Let op. Bij het schip {name} is een plotselinge gemelde snelheidsvermindering waargenomen.",
+            "ais_loop": f"Let op. Bij het schip {name} is een mogelijke cirkelbeweging waargenomen.",
+            "ais_consistency": f"Let op. Bij het schip {name} zijn afwijkende positie of snelheidsmeldingen waargenomen.",
+        }[rule]
+    if language == "en":
+        return {
+            "ais_course": f"Attention. An unusual reported course change was observed for vessel {name}.",
+            "ais_motion": f"Attention. A sudden reported speed reduction was observed for vessel {name}.",
+            "ais_loop": f"Attention. Possible circular movement was observed for vessel {name}.",
+            "ais_consistency": f"Attention. Inconsistent position or speed reports were observed for vessel {name}.",
+        }[rule]
+    return None
+
+
+def resolve_named_event(anomaly, caps, event_id, code, language, *, now=None):
+    if (not caps.get("ais") or not anomaly.get("enabled") or anomaly.get("status") != "monitoring"
+            or not isinstance(event_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", event_id)):
+        return None
+    now = time.time() if now is None else now
+    for row in anomaly.get("history", []):
+        if row.get("transition") != "opened" or row.get("rule", "") + "_opened" != code:
+            continue
+        if "alert-" + str(row.get("id")) + "-opened" != event_id:
+            continue
+        try:
+            stamp = datetime.fromisoformat(row["timestamp"]).timestamp()
+        except (ValueError, KeyError, TypeError, OverflowError):
+            return None
+        return named_phrase(row, language) if _event(event_id, code, stamp, now, caps) else None
+    return None
+
+
 def recovery_events(root,now,caps):
     """Reuse the classified recovery table; a missing or stale DB stays silent."""
     path=root/recovery.SOURCE
@@ -140,6 +201,8 @@ def snapshot(root,anomaly,caps,*,now=None):
             except (ValueError,TypeError,KeyError,OverflowError):
                 continue
             if event:
+                if named_phrase(row, "en"):
+                    event["named"] = True
                 events.append(event)
         events.extend(recovery_events(root,now,caps))
     return {"epoch":now,"events":sorted(events,key=lambda e:(e["epoch"],e["id"]))[-LIMIT:]}
@@ -291,6 +354,66 @@ def ready(ai_dir, voice):
     except (OSError,ValueError,RuntimeError,KeyError,TypeError):
         return False
 
+def _runtime_dir(ai_dir, voice):
+    if voice not in VOICES:
+        raise ValueError("Unknown Piper voice.")
+    parent = ai_dir / "voice-runtime-1"
+    path = parent / voice
+    if ai_dir.is_symlink() or parent.is_symlink() or path.is_symlink():
+        raise RuntimeError("Refusing symbolic voice runtime.")
+    return path
+
+
+def dynamic_ready(ai_dir, voice):
+    try:
+        path = _runtime_dir(ai_dir, voice)
+        model = VOICES[voice][1]
+        receipt = path / "receipt.json"
+        return (ready(ai_dir, voice) and not receipt.is_symlink()
+                and receipt.stat().st_size <= 4096 and json.loads(receipt.read_text()) == _receipt(voice)
+                and all(p.is_file() and not p.is_symlink() for p in (path/(model+".onnx"), path/(model+".onnx.json")))
+                and (path/"venv/bin/python").is_file())
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        return False
+
+
+_DYNAMIC_SCRIPT = """
+import sys, wave
+from piper import PiperVoice
+voice = PiperVoice.load(sys.argv[1], use_cuda=False)
+with wave.open(sys.argv[2], "wb") as output:
+    voice.synthesize_wav(sys.stdin.read(), output)
+"""
+
+
+def dynamic_audio(ai_dir, voice, text):
+    """Internal, bounded local synthesis. No model or runtime remains loaded."""
+    if not isinstance(text, str) or not 1 <= len(text) <= 240 or not dynamic_ready(ai_dir, voice):
+        raise RuntimeError("Dynamic speech unavailable.")
+    nice, taskset = shutil.which("nice"), shutil.which("taskset")
+    if not nice or not taskset or not hasattr(os, "sched_getaffinity"):
+        raise RuntimeError("One-core speech isolation unavailable.")
+    if not _SYNTH_LOCK.acquire(blocking=False):
+        raise RuntimeError("Voice engine busy.")
+    try:
+        path = _runtime_dir(ai_dir, voice)
+        model = path / (VOICES[voice][1] + ".onnx")
+        env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        with tempfile.TemporaryDirectory(prefix="sdrcc-voice-") as tmp:
+            output = Path(tmp) / "alert.wav"
+            _run_measured([nice, "-n", "15", taskset, "-c", str(min(os.sched_getaffinity(0))),
+                           str(path/"venv/bin/python"), "-c", _DYNAMIC_SCRIPT, str(model), str(output)],
+                          timeout=12, check=True, stdin=subprocess.PIPE, input=text.encode("utf-8"),
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+            data = _wav(output)
+            with wave.open(str(output), "rb") as wav:
+                if wav.getnchannels() != 1 or wav.getsampwidth() != 2 or not 0 < wav.getnframes()/wav.getframerate() <= 30:
+                    raise RuntimeError("Unexpected dynamic WAV format.")
+            return data, "audio/wav"
+    finally:
+        _SYNTH_LOCK.release()
+
+
 def cached_audio(ai_dir, voice, code):
     if voice not in VOICES or code not in phrases(VOICES[voice][0]):
         raise ValueError("Invalid Piper voice or alert.")
@@ -341,16 +464,19 @@ for code, text in json.loads(sys.argv[3]).items():
         voice.synthesize_wav(text, output)
 """
 
-def prepare_piper(ai_dir, voice, progress, check):
-    """Explicit opt-in setup; no engine/model loaded during incident playback."""
+def prepare_piper(ai_dir, voice, progress, check, *, dynamic=False):
+    """Preserve existing cached audio while adding an optional on-demand runtime."""
     path=_voice_dir(ai_dir,voice)
-    if ready(ai_dir,voice):
+    had_cache=ready(ai_dir,voice)
+    if had_cache and (not dynamic or dynamic_ready(ai_dir,voice)):
         return
     lang,model,folder,revision,strong=VOICES[voice]
     parent=path.parent
     parent.mkdir(exist_ok=True)
     if shutil.disk_usage(parent).free < 1536*1024**2:
         raise RuntimeError("At least 1.5 GiB free disk space is required for voice preparation.")
+    runtime_path = _runtime_dir(ai_dir, voice)
+    runtime_path.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".prepare-",dir=parent) as tmp:
         stage=Path(tmp)
         cache=stage/"ready"
@@ -374,10 +500,11 @@ def prepare_piper(ai_dir, voice, progress, check):
         if not nice:
             raise RuntimeError("Voice preparation requires nice.")
         env=dict(os.environ,OMP_NUM_THREADS="1",OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1")
-        def run(args,timeout):
+        def run(args,timeout,*,measure=False):
             check()
             try:
-                _run_measured([nice,"-n","15",*map(str,args)],check=True,timeout=timeout,
+                runner = _run_measured if measure else subprocess.run
+                runner([nice,"-n","15",*map(str,args)],check=True,timeout=timeout,
                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env)
             except (OSError,subprocess.SubprocessError) as exc:
                 raise RuntimeError("Piper setup or synthesis failed. Check Python venv, available wheels, network and free resources.") from exc
@@ -394,7 +521,7 @@ def prepare_piper(ai_dir, voice, progress, check):
         if taskset and hasattr(os,"sched_getaffinity"):
             runner=[taskset,"-c",str(min(os.sched_getaffinity(0)))]
         run([*runner,python,"-c",_RENDER_SCRIPT,stage/(model+".onnx"),cache,
-             json.dumps(phrases(lang),ensure_ascii=True)],600)
+             json.dumps(phrases(lang),ensure_ascii=True)],600,measure=True)
         for code in phrases(lang):
             audio_path=cache/(code+".wav")
             _wav(audio_path)
@@ -403,6 +530,19 @@ def prepare_piper(ai_dir, voice, progress, check):
                     raise RuntimeError("Unexpected Piper WAV format.")
         check()
         (cache/"receipt.json").write_text(json.dumps(_receipt(voice)),encoding="utf-8")
-        if path.exists():
-            shutil.rmtree(path)
-        os.replace(cache,path)
+        # The venv's Python executable uses its relative pyvenv.cfg; pip entry
+        # point scripts are not invoked after moving it.
+        runtime = stage / "runtime"
+        runtime.mkdir()
+        os.replace(stage/"venv", runtime/"venv")
+        for filename in (model+".onnx", model+".onnx.json"):
+            os.replace(stage/filename, runtime/filename)
+        (runtime/"receipt.json").write_text(json.dumps(_receipt(voice)),encoding="utf-8")
+        check()
+        if runtime_path.exists():
+            shutil.rmtree(runtime_path)
+        os.replace(runtime,runtime_path)
+        if not had_cache:
+            if path.exists():
+                shutil.rmtree(path)
+            os.replace(cache,path)

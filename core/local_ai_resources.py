@@ -69,7 +69,7 @@ class Sample:
                 self.peak_rss = max(self.peak_rss or 0, rss, hwm or 0)
 
     def loop(self):
-        while not self.stop.wait(_INTERVAL):
+        while not self.stop.wait(0.1 if self.group == "voice" else _INTERVAL):
             self.read()
 
 
@@ -122,13 +122,13 @@ def snapshot():
         return result
 
 
-def run_voice(args, *, timeout, check=False, **kwargs):
+def run_voice(args, *, timeout, check=False, input=None, **kwargs):
     """Equivalent to the existing bounded subprocess.run calls, with sampling."""
     with subprocess.Popen(args, **kwargs) as process:
         sample = start(process, "voice")
         try:
             try:
-                stdout, stderr = process.communicate(timeout=timeout)
+                stdout, stderr = process.communicate(input=input, timeout=timeout)
             except subprocess.TimeoutExpired as exc:
                 process.kill()
                 exc.stdout, exc.stderr = process.communicate()

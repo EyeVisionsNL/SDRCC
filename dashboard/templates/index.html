@@ -2046,19 +2046,17 @@
             </section>
             <section class="ai-card ai-resource-card" id="local-ai-resource-usage" aria-labelledby="local-ai-resource-title">
                 <div class="ai-heading"><h3 id="local-ai-resource-title">Resource Usage</h3></div>
-                <p class="ai-subtitle ai-resource-group ai-resource-model">Local AI · <span id="local-ai-resource-ai-state">Checking…</span></p>
+                <p class="ai-subtitle ai-resource-group ai-resource-model">Local AI · Last inference peak</p>
                 <div class="ai-metrics">
-                    <div class="ai-metric ai-resource-cpu"><span>CPU usage</span><strong id="local-ai-resource-ai-cpu">—</strong></div>
-                    <div class="ai-metric ai-resource-ram"><span>Resident RAM</span><strong id="local-ai-resource-ai-ram">—</strong></div>
-                    <div class="ai-metric ai-resource-peak"><span>Last AI peak CPU</span><strong id="local-ai-resource-peak-cpu">—</strong></div>
-                    <div class="ai-metric ai-resource-peak"><span>Last AI peak RAM</span><strong id="local-ai-resource-peak-ram">—</strong></div>
+                    <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-peak-cpu">—</strong><progress id="local-ai-resource-peak-cpu-bar" max="100" value="0" aria-label="AI peak CPU" hidden></progress></div>
+                    <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-peak-ram">—</strong><progress id="local-ai-resource-peak-ram-bar" max="100" value="0" aria-label="AI peak RAM" hidden></progress></div>
                 </div>
-                <p class="ai-subtitle ai-resource-group ai-resource-voice">Voice Alerts · <span id="local-ai-resource-voice-state">Checking…</span></p>
+                <p class="ai-subtitle ai-resource-group ai-resource-voice">Voice Alerts · Last synthesis peak</p>
                 <div class="ai-metrics">
-                    <div class="ai-metric ai-resource-cpu"><span>CPU usage</span><strong id="local-ai-resource-voice-cpu">—</strong></div>
-                    <div class="ai-metric ai-resource-ram"><span>Resident RAM</span><strong id="local-ai-resource-voice-ram">—</strong></div>
+                    <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-voice-peak-cpu">—</strong><progress id="local-ai-resource-voice-peak-cpu-bar" max="100" value="0" aria-label="Voice peak CPU" hidden></progress></div>
+                    <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-voice-peak-ram">—</strong><progress id="local-ai-resource-voice-peak-ram-bar" max="100" value="0" aria-label="Voice peak RAM" hidden></progress></div>
                 </div>
-                <p class="ai-note">Host RAM: <span id="local-ai-resource-host-ram">—</span> · CPU percentage of total host capacity. Engine processes only; browser playback, shared dashboard memory and child setup processes excluded. Peaks reset on service restart. Short jobs may finish between samples.</p>
+                <p class="ai-note" title="Sampled engine-process CPU and resident RAM only. CPU percentage of total host capacity. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next synthesis or inference. Cached audio needs no speech engine.</p>
             </section>
         </div>
         <section class="ai-card ai-observer" id="local-ai-inspect-view" hidden aria-labelledby="local-ai-inspect-title">
