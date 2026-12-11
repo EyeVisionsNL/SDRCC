@@ -1,5 +1,7 @@
 # 🔌 First steps
 
+Before you start, connect the correct antenna and coax to each RTL-SDR. For two simultaneous reception tasks use two physical receivers with separate antennas or a suitable RF splitter. See [hardware requirements and antenna examples](installation.html#hardware-requirements).
+
 ## 1. Assign receivers
 
 Under **System → Receiver hardware + bindings**, assign detected device serial numbers to **SDR1 / SDR2**, or select **None** for unused slots. USB indexes can change; serial numbers identify the SDR.
