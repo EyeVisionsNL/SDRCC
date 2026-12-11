@@ -15,6 +15,10 @@ import tempfile
 
 READSB_CONFIG = Path("/etc/default/readsb")
 READSB_SERVICE = "readsb.service"
+DIAGNOSTIC_DROPIN = Path("/etc/systemd/system/readsb.service.d/90-sdrcc-diagnostics.conf")
+VENDOR_EXEC = "/usr/bin/readsb --write-json /run/readsb --quiet $RECEIVER_OPTIONS $DECODER_OPTIONS $NET_OPTIONS $JSON_OPTIONS"
+VERBOSE_EXEC = VENDOR_EXEC.replace(" --quiet ", " ")
+DIAGNOSTIC_UNIT = f"[Service]\nExecStart=\nExecStart={VERBOSE_EXEC}\n"
 
 
 class SyncError(RuntimeError):
@@ -82,6 +86,60 @@ def render(text, latitude, longitude):
     return "".join(lines)
 
 
+def render_diagnostics(text):
+    """Enable verbose auto gain without changing a manually selected gain."""
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        match = re.fullmatch(r'(\s*RECEIVER_OPTIONS=")([^"\n]*)("[ \t]*\n?)', line)
+        if match:
+            options = re.sub(r'(?<!\S)--gain(?:=|[ \t]+)auto(?=[ \t]|$)',
+                             '--gain auto-verbose', match.group(2))
+            lines[index] = match.group(1) + options + match.group(3)
+    return "".join(lines)
+
+
+def diagnostic_exec_action(unit_text):
+    """Only override the known packaged command; preserve custom service units."""
+    commands = []
+    section = None
+    for line in unit_text.splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line
+        elif section == "[Service]" and line.startswith("ExecStart="):
+            value = line.partition("=")[2].strip()
+            if not value:
+                commands.clear()
+            else:
+                commands.append(" ".join(value.split()))
+    if commands == [VENDOR_EXEC]:
+        return "install"
+    if commands == [VERBOSE_EXEC]:
+        return "already"
+    return "custom"
+
+
+def install_diagnostic_dropin():
+    action = diagnostic_exec_action(systemctl("cat", READSB_SERVICE).stdout)
+    if action != "install":
+        return False, action
+    if DIAGNOSTIC_DROPIN.exists():
+        raise SyncError("Existing readsb diagnostic override not effective; preserved")
+    DIAGNOSTIC_DROPIN.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".sdrcc-diagnostics-", dir=DIAGNOSTIC_DROPIN.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(DIAGNOSTIC_UNIT)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, DIAGNOSTIC_DROPIN)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return True, "installed"
+
+
 def atomic_write(path, text):
     previous = path.stat()
 
@@ -110,12 +168,14 @@ def atomic_write(path, text):
             pass
 
 
-def sync_file(path, latitude, longitude):
+def sync_file(path, latitude, longitude, diagnostics=False):
     if not path.exists():
         raise SyncError(f"readsb configuration missing: {path}")
 
     original = path.read_text(encoding="utf-8")
     updated = render(original, latitude, longitude)
+    if diagnostics:
+        updated = render_diagnostics(updated)
 
     if updated == original:
         return False
@@ -142,6 +202,8 @@ def systemctl(*args, check=True):
 def main():
     if os.geteuid() != 0:
         raise SystemExit("FAIL: root rights required")
+    # Temporary develop diagnostics: also apply during an update from older code.
+    diagnostics = True
     if len(sys.argv) != 3:
         raise SystemExit(
             "Usage: sdrcc-sync-readsb-position LATITUDE LONGITUDE"
@@ -163,10 +225,16 @@ def main():
         systemctl("is-active", "--quiet", READSB_SERVICE, check=False).returncode == 0
     )
 
+    dropin_created = False
+    diagnostic_status = "not_requested"
     try:
-        changed = sync_file(READSB_CONFIG, latitude, longitude)
+        changed = sync_file(READSB_CONFIG, latitude, longitude, diagnostics)
+        if diagnostics:
+            dropin_created, diagnostic_status = install_diagnostic_dropin()
+            if dropin_created:
+                systemctl("daemon-reload")
 
-        if changed and was_active:
+        if (changed or dropin_created) and was_active:
             systemctl("restart", READSB_SERVICE)
             if (
                 systemctl(
@@ -178,16 +246,20 @@ def main():
 
         print(json.dumps({
             "ok": True,
-            "changed": changed,
+            "changed": changed or dropin_created,
+            "diagnostic_unit": diagnostic_status,
             "latitude": round(latitude, 6),
             "longitude": round(longitude, 6),
-            "readsb_restarted": bool(changed and was_active),
+            "readsb_restarted": bool((changed or dropin_created) and was_active),
         }))
         return 0
 
     except Exception as error:
         try:
             READSB_CONFIG.write_bytes(original)
+            if dropin_created:
+                DIAGNOSTIC_DROPIN.unlink(missing_ok=True)
+                systemctl("daemon-reload")
             if was_active:
                 systemctl("restart", READSB_SERVICE, check=False)
         except Exception:
