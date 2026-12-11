@@ -5,6 +5,7 @@
         assignment: {dirty: false, saving: false, focused: false},
         weather: {dirty: false, saving: false, focused: false},
         iss: {dirty: false, saving: false, focused: false},
+        adsb: {dirty: false, saving: false, focused: false},
     };
 
     let lastReceiverContexts = null;
@@ -234,6 +235,7 @@
             }
             if (!isEditing("weather")) populateWeather(data.weather_rf || {});
             if (!isEditing("iss")) populateIss(data.iss_voice_settings || {});
+            await updateAdsbSettings();
         } catch (error) {
             console.error("Radio Control:", error);
         }
@@ -304,6 +306,80 @@
         } finally {
             editing.assignment.saving = false;
             if (submit) submit.disabled = false;
+        }
+    });
+
+    const adsbForm = document.getElementById("adsb-settings-form");
+    let adsbLoaded = false;
+    const adsbMode = document.getElementById("adsb-gain-mode");
+    const adsbGain = document.getElementById("adsb-gain-db");
+    const adsbVerbose = document.getElementById("adsb-gain-verbose");
+    const adsbSubmit = adsbForm?.querySelector('button[type="submit"]');
+    bindEditing(adsbForm, "adsb");
+    function adsbControls() {
+        if (!adsbForm) return;
+        const unavailable = !adsbLoaded || editing.adsb.saving;
+        adsbMode.disabled = unavailable;
+        adsbVerbose.disabled = unavailable;
+        adsbGain.disabled = unavailable || adsbMode.value !== "manual";
+        adsbSubmit.disabled = unavailable;
+    }
+    function renderAdsb(data, force = false) {
+        adsbLoaded = true;
+        if (force || !isEditing("adsb")) {
+            adsbMode.value = data.gain_mode;
+            if (data.gain_db != null) adsbGain.value = data.gain_db;
+            adsbVerbose.checked = data.verbose;
+        }
+        setText("adsb-settings-state", data.running ? "RUNNING" : "STOPPED");
+        const metrics = data.metrics || {};
+        for (const [id, value, suffix] of [
+            ["adsb-current-gain", metrics.current_gain, " dB"],
+            ["adsb-current-signal", metrics.signal, " dBFS"],
+            ["adsb-current-noise", metrics.noise, " dBFS"],
+            ["adsb-current-messages", metrics.messages, ""]
+        ]) setText(id, value == null ? "—" : String(value) + suffix);
+        setText("adsb-runtime-verification", data.running
+            ? (data.runtime_verified ? "Runtime settings verified · " : "Runtime differs from saved settings · ") + (data.quiet ? "Quiet mode" : "Logging enabled")
+            : "Settings will be used at the next ADS-B start.");
+        adsbControls();
+    }
+    async function updateAdsbSettings() {
+        if (!adsbForm || editing.adsb.saving) return;
+        try {
+            const response = await fetch("/api/adsb/settings", {cache: "no-store"});
+            const data = await response.json();
+            if (!response.ok || !data.ok) throw new Error(data.message || "Settings unavailable");
+            if (!editing.adsb.saving) renderAdsb(data);
+        } catch (error) {
+            adsbLoaded = false;
+            adsbControls();
+            setText("adsb-settings-state", "UNAVAILABLE");
+            setText("adsb-settings-result", error.message);
+        }
+    }
+    adsbMode?.addEventListener("change", adsbControls);
+    adsbForm?.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (!adsbLoaded || editing.adsb.saving) return;
+        editing.adsb.saving = true;
+        adsbControls();
+        setText("adsb-settings-result", "Applying readsb settings...");
+        try {
+            const response = await fetch("/api/adsb/settings", {
+                method: "POST", headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({gain_mode: adsbMode.value, gain_db: Number(adsbGain.value), verbose: adsbVerbose.checked})
+            });
+            const data = await response.json();
+            if (!response.ok || !data.ok) throw new Error(data.message || "Apply failed");
+            editing.adsb.dirty = false;
+            renderAdsb(data, true);
+            setText("adsb-settings-result", data.readsb_restarted ? "Saved · ADS-B restarted and verified." : "Settings saved.");
+        } catch (error) {
+            setText("adsb-settings-result", "Apply failed: " + error.message);
+        } finally {
+            editing.adsb.saving = false;
+            adsbControls();
         }
     });
 

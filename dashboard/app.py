@@ -3686,6 +3686,57 @@ def _apply_receiver_assignment_changes(changes):
     return result, 200
 
 
+@app.route("/api/adsb/settings", methods=["GET", "POST"])
+@receiver_manager.service_control_serialized
+def api_adsb_settings():
+    """Read/adjust readsb only; existing receiver manager lock protects handovers."""
+    if not get_features().get("adsb", True):
+        return jsonify({"ok": False, "message": "ADS-B is not installed."}), 404
+    command = ["sudo", "-n", "/usr/local/sbin/sdrcc-sync-readsb-position"]
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or payload.get("gain_mode") not in ("auto", "manual") or type(payload.get("verbose")) is not bool:
+            return jsonify({"ok": False, "message": "Invalid ADS-B settings"}), 400
+        mode = payload["gain_mode"]
+        gain = payload.get("gain_db", 0)
+        if mode == "manual" and (type(gain) not in (int, float) or not 0 <= gain <= 59):
+            return jsonify({"ok": False, "message": "Gain must be between 0 and 59 dB"}), 400
+        block = receiver_manager.service_action_block("adsb", "restart")
+        if block or _receiver_assignment_block_reason():
+            return jsonify({"ok": False, "message": (block or {}).get("message") or "Receiver reserved or mission active."}), 409
+        delegation = execution_plan_consumer_core.delegate_service_action("adsb", "restart")
+        if not delegation.get("ok") or delegation.get("delegated_target") != "readsb.service":
+            return jsonify({"ok": False, "message": "ADS-B execution plan did not authorize readsb."}), 409
+        command += ["--gain", mode, str(gain if mode == "manual" else 0), "on" if payload["verbose"] else "off"]
+    else:
+        command += ["--status"]
+    try:
+        result = run_command(command, timeout=100 if request.method == "POST" else 10)
+        data = json.loads(result.stdout)
+        if result.returncode or not data.get("ok"):
+            return jsonify({"ok": False, "message": data.get("message") or "readsb settings unavailable"}), 409
+        if request.method == "POST":
+            write_log("ADS-B gain/logging settings applied: " + data["configured_gain"])
+            if data.get("readsb_restarted"):
+                receiver_manager.reset_crash_recovery("adsb")
+        data["metrics"] = {}
+        if data.get("running"):
+            try:
+                stats_path = Path("/run/readsb/stats.json")
+                if 0 <= time.time() - stats_path.stat().st_mtime <= 15:
+                    stats = json.loads(stats_path.read_text(encoding="utf-8"))
+                    minute = stats.get("last1min") or {}
+                    local = minute.get("local") or {}
+                    data["metrics"] = {"current_gain": stats.get("gain_db"),
+                        "signal": local.get("signal"), "noise": local.get("noise"),
+                        "messages": minute.get("messages_valid")}
+            except (OSError, ValueError, TypeError):
+                pass
+        return jsonify(data)
+    except Exception as error:
+        return jsonify({"ok": False, "message": str(error)}), 500
+
+
 @app.route("/api/receiver-assignments", methods=["GET", "POST"])
 def api_receiver_assignments():
     """Expose and change the single Receiver Assignment Authority."""

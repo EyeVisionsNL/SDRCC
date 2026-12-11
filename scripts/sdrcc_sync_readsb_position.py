@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 READSB_CONFIG = Path("/etc/default/readsb")
 READSB_SERVICE = "readsb.service"
@@ -199,77 +200,212 @@ def systemctl(*args, check=True):
     return result
 
 
+GAIN_RE = re.compile(r'(?<![\w-])--gain(?:=|[ \t]+)([^ \t\r\n"\']+)')
+QUIET_RE = re.compile(r'(?<!\S)--quiet(?=\s|$)')
+
+
+def gain_match(text):
+    matches = [(index, match) for index, line in enumerate(text.splitlines(keepends=True))
+               if not line.lstrip().startswith("#")
+               for match in GAIN_RE.finditer(line)]
+    if len(matches) != 1:
+        raise SyncError("Expected exactly one active readsb --gain option; configuration preserved")
+    return matches[0]
+
+
+def configured_gain(text):
+    return gain_match(text)[1].group(1)
+
+
+def replace_gain(text, value):
+    index, match = gain_match(text)
+    lines = text.splitlines(keepends=True)
+    lines[index] = lines[index][:match.start()] + "--gain " + value + lines[index][match.end():]
+    return "".join(lines)
+
+
+def gain_value(mode, value, verbose):
+    if mode == "auto":
+        return "auto-verbose" if verbose else "auto"
+    if mode != "manual":
+        raise SyncError("Unknown gain mode")
+    return f"{coordinate(value, 0, 59, 'Gain'):.1f}"
+
+
+def unit_command(text):
+    commands = []
+    section = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line
+        elif section == "[Service]" and line.startswith("ExecStart="):
+            value = line.partition("=")[2].strip()
+            if not value:
+                commands.clear()
+            else:
+                commands.append(value)
+    if len(commands) != 1 or not commands[0].startswith("/usr/bin/readsb ") or commands[0].endswith("\\"):
+        raise SyncError("Unsupported readsb ExecStart; configuration preserved")
+    return commands[0]
+
+
+def logging_command(command, verbose):
+    # Preserve the packaged or locally extended argument list, changing only quiet.
+    if verbose:
+        return QUIET_RE.sub("", command).strip()
+    if QUIET_RE.search(command):
+        return command
+    return command + " --quiet"
+
+
+def read_unit_command():
+    return unit_command(systemctl("cat", READSB_SERVICE).stdout)
+
+
+def runtime_arguments():
+    pid = systemctl("show", READSB_SERVICE, "--property=MainPID", "--value").stdout.strip()
+    if not pid.isdigit() or int(pid) == 0:
+        return []
+    try:
+        return [v.decode("utf-8", errors="replace") for v in
+                Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if v]
+    except OSError:
+        return []
+
+
+def runtime_matches(args, value, verbose):
+    for index, arg in enumerate(args):
+        if arg == "--gain" and index + 1 < len(args):
+            actual = args[index + 1]
+            break
+        if arg.startswith("--gain="):
+            actual = arg.partition("=")[2]
+            break
+    else:
+        return False
+    return actual == value and ("--quiet" not in args) == verbose
+
+
+def gain_snapshot():
+    value = configured_gain(READSB_CONFIG.read_text(encoding="utf-8"))
+    verbose = not bool(QUIET_RE.search(read_unit_command()))
+    mode = "auto" if value in ("auto", "auto-verbose") else "manual"
+    args = runtime_arguments()
+    return {"ok": True, "gain_mode": mode, "gain_db": None if mode == "auto" else coordinate(value, 0, 59, "Gain"),
+            "verbose": verbose and (mode != "auto" or value == "auto-verbose"),
+            "configured_gain": value, "running": bool(args),
+            "runtime_verified": runtime_matches(args, value, verbose) if args else None,
+            "quiet": "--quiet" in args if args else None}
+
+
+def write_override(command):
+    DIAGNOSTIC_DROPIN.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".sdrcc-diagnostics-", dir=DIAGNOSTIC_DROPIN.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(f"[Service]\nExecStart=\nExecStart={command}\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, DIAGNOSTIC_DROPIN)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def wait_runtime(value, verbose):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if runtime_matches(runtime_arguments(), value, verbose):
+            return
+        time.sleep(0.5)
+    raise SyncError("readsb runtime did not apply the requested gain/logging options")
+
+
+def apply_settings(updated, value, verbose, *, verify_active=True):
+    """Update the existing config and a single managed drop-in, with rollback."""
+    original = READSB_CONFIG.read_text(encoding="utf-8")
+    previous_unit = read_unit_command()
+    desired_unit = logging_command(previous_unit, verbose)
+    previous_override = DIAGNOSTIC_DROPIN.read_text(encoding="utf-8") if DIAGNOSTIC_DROPIN.exists() else None
+    service_state = systemctl("is-active", READSB_SERVICE, check=False).stdout.strip()
+    if service_state not in ("active", "inactive", "failed"):
+        raise SyncError("readsb is transitioning; retry after it settles")
+    was_active = service_state == "active"
+    config_changed = updated != original
+    unit_changed = desired_unit != previous_unit or previous_override is None
+    restarted = False
+    try:
+        if config_changed:
+            atomic_write(READSB_CONFIG, updated)
+        if unit_changed:
+            write_override(desired_unit)
+            systemctl("daemon-reload")
+            if read_unit_command() != desired_unit:
+                raise SyncError("A different systemd override takes precedence")
+        if was_active and (config_changed or unit_changed or not runtime_matches(runtime_arguments(), value, verbose)):
+            restarted = True
+            systemctl("restart", READSB_SERVICE)
+        if was_active and verify_active:
+            wait_runtime(value, verbose)
+        return {"changed": config_changed or unit_changed, "readsb_restarted": restarted}
+    except Exception as error:
+        try:
+            if config_changed:
+                atomic_write(READSB_CONFIG, original)
+            if unit_changed:
+                if previous_override is None:
+                    DIAGNOSTIC_DROPIN.unlink(missing_ok=True)
+                else:
+                    # Restore the previous trusted systemd override byte-for-byte.
+                    DIAGNOSTIC_DROPIN.write_text(previous_override, encoding="utf-8")
+                systemctl("daemon-reload")
+            if was_active and restarted:
+                systemctl("restart", READSB_SERVICE)
+        except Exception as rollback_error:
+            raise SyncError(f"{error}; rollback failed: {rollback_error}") from error
+        raise
+
+
 def main():
     if os.geteuid() != 0:
         raise SystemExit("FAIL: root rights required")
-    # Temporary develop diagnostics: also apply during an update from older code.
-    diagnostics = True
-    if len(sys.argv) != 3:
-        raise SystemExit(
-            "Usage: sdrcc-sync-readsb-position LATITUDE LONGITUDE"
-        )
-
-    latitude = coordinate(sys.argv[1], -90.0, 90.0, "Latitude")
-    longitude = coordinate(sys.argv[2], -180.0, 180.0, "Longitude")
-
-    # Old installations may legitimately have no readsb runtime. Never create
-    # its configuration on an update, and never suppress a missing config of
-    # an installed service.
-    if not READSB_CONFIG.exists():
-        load=systemctl("show",READSB_SERVICE,"--property=LoadState","--value",check=False)
-        if load.stdout.strip()=="not-found":
-            print(json.dumps({"ok":True,"changed":False,"skipped":"readsb not installed"}))
-            return 0
-    original = READSB_CONFIG.read_bytes()
-    was_active = (
-        systemctl("is-active", "--quiet", READSB_SERVICE, check=False).returncode == 0
-    )
-
-    dropin_created = False
-    diagnostic_status = "not_requested"
     try:
-        changed = sync_file(READSB_CONFIG, latitude, longitude, diagnostics)
-        if diagnostics:
-            dropin_created, diagnostic_status = install_diagnostic_dropin()
-            if dropin_created:
-                systemctl("daemon-reload")
-
-        if (changed or dropin_created) and was_active:
-            systemctl("restart", READSB_SERVICE)
-            if (
-                systemctl(
-                    "is-active", "--quiet", READSB_SERVICE, check=False
-                ).returncode
-                != 0
-            ):
-                raise SyncError("readsb did not become active after restart")
-
-        print(json.dumps({
-            "ok": True,
-            "changed": changed or dropin_created,
-            "diagnostic_unit": diagnostic_status,
-            "latitude": round(latitude, 6),
-            "longitude": round(longitude, 6),
-            "readsb_restarted": bool((changed or dropin_created) and was_active),
-        }))
+        if sys.argv[1:] == ["--status"]:
+            print(json.dumps(gain_snapshot()))
+            return 0
+        if len(sys.argv) == 5 and sys.argv[1] == "--gain":
+            mode, raw, detail = sys.argv[2:]
+            if detail not in ("on", "off"):
+                raise SyncError("Invalid logging setting")
+            verbose = detail == "on"
+            value = gain_value(mode, raw, verbose)
+            original = READSB_CONFIG.read_text(encoding="utf-8")
+            result = apply_settings(replace_gain(original, value), value, verbose)
+            print(json.dumps({**gain_snapshot(), **result}))
+            return 0
+        if len(sys.argv) != 3:
+            raise SyncError("Usage: sdrcc-sync-readsb-position LAT LON | --status | --gain auto|manual DB on|off")
+        latitude = coordinate(sys.argv[1], -90.0, 90.0, "Latitude")
+        longitude = coordinate(sys.argv[2], -180.0, 180.0, "Longitude")
+        if not READSB_CONFIG.exists():
+            load = systemctl("show", READSB_SERVICE, "--property=LoadState", "--value", check=False)
+            if load.stdout.strip() == "not-found":
+                print(json.dumps({"ok": True, "changed": False, "skipped": "readsb not installed"}))
+                return 0
+        original = READSB_CONFIG.read_text(encoding="utf-8")
+        value = configured_gain(original)
+        # First migration enables diagnostics; thereafter preserve the operator's choice.
+        verbose = not bool(QUIET_RE.search(read_unit_command())) if DIAGNOSTIC_DROPIN.exists() else True
+        if value in ("auto", "auto-verbose"):
+            value = gain_value("auto", "0", verbose)
+        result = apply_settings(replace_gain(render(original, latitude, longitude), value), value, verbose)
+        print(json.dumps({"ok": True, **result, "latitude": latitude, "longitude": longitude,
+                          "configured_gain": value, "verbose": verbose}))
         return 0
-
     except Exception as error:
-        try:
-            READSB_CONFIG.write_bytes(original)
-            if dropin_created:
-                DIAGNOSTIC_DROPIN.unlink(missing_ok=True)
-                systemctl("daemon-reload")
-            if was_active:
-                systemctl("restart", READSB_SERVICE, check=False)
-        except Exception:
-            pass
-
-        print(json.dumps({
-            "ok": False,
-            "message": str(error),
-            "rollback_performed": True,
-        }))
+        print(json.dumps({"ok": False, "message": str(error)}))
         return 1
 
 

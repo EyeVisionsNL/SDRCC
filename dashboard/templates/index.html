@@ -675,6 +675,38 @@
         </section>
 {% endif %}
 
+{% if has_adsb and features.adsb|default(true) %}
+        <section class="card radio-card rf-settings-card radio-panel-v0540g is-weather" aria-labelledby="adsb-settings-title">
+            <div class="section-heading-row radio-heading-v0540g">
+                <div>
+                    <h2 id="adsb-settings-title">📡 ADS-B Receiver Settings</h2>
+                    <p class="muted">1090 MHz · readsb · gain and reception diagnostics.</p>
+                </div>
+                <span id="adsb-settings-state" class="radio-status-v0540g">LOADING</span>
+            </div>
+            <form id="adsb-settings-form" class="rf-settings-form">
+                <fieldset>
+                    <legend>Receiver</legend>
+                    <label>Gain mode
+                        <select id="adsb-gain-mode" disabled><option value="auto">Automatic</option><option value="manual">Manual</option></select>
+                    </label>
+                    <label>Manual tuner gain (dB)
+                        <input id="adsb-gain-db" type="number" min="0" max="59" step="0.1" value="38.6" disabled>
+                    </label>
+                    <label class="rf-check"><input id="adsb-gain-verbose" type="checkbox" disabled> Enable detailed gain logging</label>
+                    <p class="rf-settings-help">Readsb selects the nearest supported tuner gain. Only active ADS-B reception briefly restarts after a change.</p>
+                </fieldset>
+                <fieldset>
+                    <legend>Live reception</legend>
+                    <p class="muted">Current gain: <strong id="adsb-current-gain">—</strong> · Signal: <strong id="adsb-current-signal">—</strong> · Noise: <strong id="adsb-current-noise">—</strong> · Messages/min: <strong id="adsb-current-messages">—</strong></p>
+                    <p id="adsb-runtime-verification" class="rf-settings-help">Waiting for readsb status.</p>
+                </fieldset>
+                <button type="submit" class="control-button" disabled>Apply ADS-B settings</button>
+            </form>
+            <p id="adsb-settings-result" class="radio-settings-result-v0540g" aria-live="polite"></p>
+        </section>
+{% endif %}
+
 {% if has_satellite %}
         <div class="radio-settings-grid-v0540g">
             <section class="card radio-card rf-settings-card radio-panel-v0540g is-weather">

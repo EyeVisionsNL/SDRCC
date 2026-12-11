@@ -79,4 +79,20 @@ check("custom service preserved",
 check("quiet removed without changing other options",
       "--quiet" not in module.VERBOSE_EXEC and module.VERBOSE_EXEC == module.VENDOR_EXEC.replace(" --quiet ", " "))
 
+check("gain config supports alternate variable and quotes",
+      module.replace_gain("DEVICE_OPTIONS='--device 24006572 --gain=auto --ppm 0'\n", "auto-verbose")
+      == "DEVICE_OPTIONS='--device 24006572 --gain auto-verbose --ppm 0'\n")
+check("manual gain accepted", module.gain_value("manual", "38.6", True) == "38.6")
+check("automatic logging off", module.gain_value("auto", "0", False) == "auto")
+check("logging removal preserves options", module.logging_command("/usr/bin/readsb --quiet $RECEIVER_OPTIONS --net", True).split()
+      == ["/usr/bin/readsb", "$RECEIVER_OPTIONS", "--net"])
+check("logging can be disabled again", module.logging_command("/usr/bin/readsb $RECEIVER_OPTIONS", False).endswith(" --quiet"))
+check("runtime verification", module.runtime_matches(["/usr/bin/readsb", "--gain", "auto-verbose"], "auto-verbose", True))
+check("quiet mismatch detected", not module.runtime_matches(["/usr/bin/readsb", "--quiet", "--gain", "auto-verbose"], "auto-verbose", True))
+try:
+    module.gain_value("manual", "nan", True)
+except module.SyncError:
+    pass
+else:
+    raise AssertionError("Invalid gain accepted")
 print("PASS: readsb Home Position regression suite")
