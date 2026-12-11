@@ -100,14 +100,21 @@ try {
     observer.hidden=true;settingsView.hidden=false;
     assert(rect(by("local-ai-anomaly-settings")).height>0 && rect(by("local-ai-voice-settings")).height>0,"Monitoring and voice settings unreachable");
     const management=ai.querySelector(".ai-management-card"),monitor=ai.querySelector(".ai-monitor-card"),voice=ai.querySelector(".ai-voice-card");
-    assert(management.parentElement===monitor.parentElement && monitor.parentElement===voice.parentElement,"Operational settings must share an independent column");
-    assert(monitor.nextElementSibling===voice,"Voice alerts must directly follow monitoring");
+    const resources=by("local-ai-resource-usage");
+    assert(management.parentElement===monitor.parentElement,"Management and monitoring must share a compact stack");
+    assert(voice.parentElement===settingsView && resources.parentElement===settingsView,"Voice and resources must be peer grid cards");
     assert(Math.abs(rect(voice).left-rect(monitor).left)<2,"Voice alerts not aligned below monitoring");
-    assert(rect(voice).top>=rect(monitor).bottom && rect(voice).top-rect(monitor).bottom<=12,"Unexpected gap below monitoring");
+    assert(rect(voice).top>=rect(monitor).bottom,"Voice overlaps monitoring");
     assert(rect(monitor).top>=rect(management).bottom && rect(monitor).top-rect(management).bottom<=12,"Empty row under management");
-    if(innerWidth>850) assert(rect(settings).left>rect(management).left && Math.abs(rect(settings).top-rect(management).top)<2,"AI model settings must occupy right column");
-    else assert(rect(settings).top>=rect(voice).bottom,"Narrow settings order must keep operational controls together");
-    for(const panel of [management,monitor,voice,settings,by("local-ai-panel"),overview,observer]){
+    if(innerWidth>850){
+        assert(rect(settings).left>rect(management).left && Math.abs(rect(settings).top-rect(management).top)<2,"AI model settings must occupy right column");
+        assert(rect(resources).left>rect(voice).left && Math.abs(rect(resources).top-rect(voice).top)<2,"Resource Usage must align beside Voice alerts");
+        assert(Math.abs(rect(resources).left-rect(settings).left)<2,"Resource Usage must occupy right column");
+    }else{
+        assert(rect(settings).top>=rect(voice).bottom,"Narrow settings order must keep operational controls together");
+        assert(rect(resources).top>=rect(settings).bottom,"Narrow resource card must follow AI Settings");
+    }
+    for(const panel of [management,monitor,voice,settings,resources,by("local-ai-panel"),overview,observer]){
         const corner=getComputedStyle(panel,"::after");
         assert(corner.content==='""' && corner.width==="53px" && corner.height==="31px" && corner.top==="0px" && corner.right==="0px" && corner.backgroundImage.includes("radial-gradient"),"Missing shared SDRCC corner accent");
         assert(corner.pointerEvents==="none" && corner.borderTopRightRadius==="8px","Corner must not intercept controls or overflow");

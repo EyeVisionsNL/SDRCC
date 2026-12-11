@@ -420,8 +420,7 @@
 #tab-intelligence .ai-card {isolation:isolate;}
 #tab-intelligence .ai-card > * {position:relative;z-index:1;}
 
-/* Independent column stacks remove the empty row beneath AI management.
-   On narrow screens the left-hand operational stack precedes model tuning. */
+/* Keep management and monitoring compact; align voice and resource cards in a second row. */
 #tab-intelligence .ai-settings-column {display:grid;min-width:0;gap:10px;align-content:start;}
 #tab-intelligence .ai-management-card {--ai-accent:var(--ai-cyan);}
 #tab-intelligence .ai-monitor-card {--ai-accent:#22c55e;}
@@ -480,3 +479,64 @@
 #tab-intelligence .ai-vessel-profile-chart .ai-compare-row {grid-template-columns:minmax(85px,120px) minmax(0,1fr) minmax(80px,auto);}
 #tab-intelligence .ai-maritime-columns .ai-technical-details {margin:0;min-width:0;}
 @media(max-width:850px){#tab-intelligence .ai-maritime-columns {grid-template-columns:minmax(0,1fr);}#tab-intelligence .ai-vessel-profile-chart {grid-row:auto;}}
+
+/* Intelligence Settings: two aligned desktop rows, operational-first mobile order.
+   Color accents identify sections and metric types, not measured health. */
+#tab-intelligence .ai-settings-page {
+    grid-template-areas:"operations model" "voice resources";
+}
+#tab-intelligence .ai-settings-page > .ai-settings-column {grid-area:operations;}
+#tab-intelligence .ai-settings-page > .ai-settings {grid-area:model;}
+#tab-intelligence .ai-settings-page > .ai-voice-card {grid-area:voice;}
+#tab-intelligence .ai-settings-page > .ai-resource-card {grid-area:resources;--ai-accent:#fbbf24;}
+#tab-intelligence .ai-settings-page .ai-card {
+    background:linear-gradient(145deg,color-mix(in srgb,var(--ai-accent) 11%,#0f172a),#0b1424 78%);
+    border-color:color-mix(in srgb,var(--ai-accent) 64%,#26364b);
+}
+#tab-intelligence .ai-settings-page .ai-heading {
+    border-bottom-color:color-mix(in srgb,var(--ai-accent) 30%,#26364b);
+}
+#tab-intelligence .ai-settings-page .ai-card::after {
+    background:radial-gradient(circle 38px at 38px -7px,
+        color-mix(in srgb,var(--ai-accent) 29%,transparent) 37.5px,transparent 38px);
+}
+#tab-intelligence .ai-settings-page .ai-field > span {
+    color:color-mix(in srgb,var(--ai-accent) 56%,#dbeafe);
+}
+#tab-intelligence .ai-settings-page select {
+    border-color:color-mix(in srgb,var(--ai-accent) 40%,#334b63);
+    background:color-mix(in srgb,var(--ai-accent) 6%,#07111f);
+}
+#tab-intelligence .ai-settings-page input[type="checkbox"],
+#tab-intelligence .ai-settings-page input[type="range"] {accent-color:var(--ai-accent);}
+#tab-intelligence .ai-settings-page .ai-secondary:not(:disabled) {
+    background:color-mix(in srgb,var(--ai-accent) 17%,#0b1424);
+    border-color:color-mix(in srgb,var(--ai-accent) 55%,#334b63);
+    color:color-mix(in srgb,var(--ai-accent) 35%,#f1f5f9);
+}
+#tab-intelligence .ai-settings-page .ai-secondary:hover:not(:disabled) {
+    background:color-mix(in srgb,var(--ai-accent) 29%,#0b1424);
+    border-color:var(--ai-accent);
+}
+#tab-intelligence .ai-settings-page .ai-metric {
+    --metric-accent:var(--ai-accent);
+    border-color:color-mix(in srgb,var(--metric-accent) 34%,#26364b);
+    border-left:3px solid var(--metric-accent);
+    background:linear-gradient(145deg,color-mix(in srgb,var(--metric-accent) 10%,#101a2b),#07111f);
+}
+#tab-intelligence .ai-settings-page .ai-metric strong {
+    color:color-mix(in srgb,var(--metric-accent) 65%,#f1f5f9);
+    font-size:.94rem;
+    font-variant-numeric:tabular-nums;
+}
+#tab-intelligence .ai-settings-page .ai-resource-cpu {--metric-accent:#38bdf8;}
+#tab-intelligence .ai-settings-page .ai-resource-ram {--metric-accent:#a78bfa;}
+#tab-intelligence .ai-settings-page .ai-resource-peak {--metric-accent:#fbbf24;}
+#tab-intelligence .ai-resource-group {font-weight:600;margin:10px 0 6px;}
+#tab-intelligence .ai-resource-model {color:#c4b5fd;}
+#tab-intelligence .ai-resource-voice {color:#93c5fd;}
+@media(max-width:850px){
+    #tab-intelligence .ai-settings-page {
+        grid-template-areas:"operations" "voice" "model" "resources";
+    }
+}
