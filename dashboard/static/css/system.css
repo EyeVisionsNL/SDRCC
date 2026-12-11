@@ -579,3 +579,77 @@
     gap: 3px;
 }
 #tab-system .maintenance-disclosure .home-position-maintenance-copy p { white-space: normal; }
+
+/* Advanced Maintenance: one consistent panel rail and summary layout. */
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f {
+    --maintenance-identity: #38bdf8;
+    --maintenance-corner: var(--maintenance-identity);
+    --service-identity: var(--maintenance-identity);
+    --bridge-accent: var(--maintenance-identity);
+    display: block;
+    padding: 0;
+    border-color: color-mix(in srgb, var(--maintenance-identity) 48%, #24364d);
+    background: linear-gradient(120deg, color-mix(in srgb, var(--maintenance-identity) 9%, #07101f), #020712 74%);
+    box-shadow: inset 3px 0 0 var(--maintenance-identity), 0 0 12px color-mix(in srgb, var(--maintenance-identity) 6%, transparent);
+}
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f.home-position-maintenance { --maintenance-identity: #a78bfa; }
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f[data-control-scope="sdrcc-update"] { --maintenance-identity: #fbbf24; }
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f[id="em-monitor"] { --maintenance-identity: #fb7185; }
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f[id="own-fleet"] { --maintenance-identity: #34d399; }
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f[id="bridge-display"] { --maintenance-identity: #38bdf8; }
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f.mission-sounds-panel { --maintenance-identity: #e879f9; }
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 12px;
+    min-height: 60px;
+    box-sizing: border-box;
+    padding: 12px 18px;
+    margin: 0;
+    border-bottom: 1px solid transparent;
+    list-style: none;
+    cursor: pointer;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--maintenance-identity) 6%, transparent), transparent 70%);
+}
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f[open] > summary { border-bottom-color: color-mix(in srgb, var(--maintenance-identity) 27%, #24364d); }
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > summary > :first-child { flex: 1 1 auto; min-width: 0; }
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > summary :is(h3, .system-maintenance-copy-v0540f > strong) {
+    color: color-mix(in srgb, var(--maintenance-identity) 78%, #f8fafc);
+    font-size: .9rem;
+    line-height: 1.3;
+    font-weight: 750;
+    margin: 0;
+}
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > summary :is(p, .system-maintenance-copy-v0540f > small) {
+    color: color-mix(in srgb, var(--maintenance-identity) 22%, #b8c5d5);
+    font-size: .7rem;
+    font-weight: 400;
+    line-height: 1.4;
+    margin: 3px 0 0;
+    white-space: normal;
+    overflow: visible;
+}
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > summary .system-maintenance-copy-v0540f,
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > summary .home-position-maintenance-copy { display: flex; flex-direction: column; align-items: flex-start; gap: 0; }
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > summary::after {
+    content: "▸";
+    color: var(--maintenance-identity);
+    font-size: 1rem;
+    flex: 0 0 auto;
+    margin: 0;
+    order: 3;
+    transition: transform .2s ease;
+}
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f[open] > summary::after { transform: rotate(90deg); }
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > summary:focus-visible { outline: 2px solid var(--maintenance-identity); outline-offset: -3px; }
+#tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > :is(.maintenance-disclosure-content, .bridge-display-content, .mission-sounds-content, #em-form) {
+    padding: 14px 18px 16px;
+    border-top: 0;
+}
+@media (max-width: 650px) {
+    #tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > summary { padding: 12px 14px; gap: 7px; }
+    #tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > :is(.maintenance-disclosure-content, .bridge-display-content, .mission-sounds-content, #em-form) { padding: 12px 14px; }
+    #tab-system .system-maintenance-card-v0540f > .system-maintenance-body-v0540f > details.system-maintenance-group-v0540f > summary > :is(.system-maintenance-warning-v0540f, .bridge-display-badge, .em-status) { font-size: .58rem; white-space: normal; text-align: center; }
+}
