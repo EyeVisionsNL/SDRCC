@@ -1710,7 +1710,14 @@
     };
     peak("peak",data?.ai);
     peak("voice-peak",data?.voice);
-    if (by("local-ai-resource-asr-peak-cpu")) peak("asr-peak",data?.asr);
+    if (by("local-ai-resource-asr-peak-cpu")) {
+      peak("asr-peak",data?.asr);
+      const asr=data?.asr, gpu=asr?.active?asr.gpu_peak_active:asr?.last_peak?.gpu_percent;
+      const bar=by("local-ai-resource-asr-peak-gpu-bar");
+      set("asr-peak-gpu",Number.isFinite(gpu)?cpu(gpu):asr?.active?"Measuring…":"—");
+      bar.hidden=!Number.isFinite(gpu);bar.value=Number.isFinite(gpu)?Math.min(100,Math.max(0,gpu)):0;
+      set("asr-gpu-state",Number.isFinite(gpu)?(asr.active?"Current transcription peak":"Last transcription peak"):(asr?.active?"Waiting for GPU counters":"No GPU measurement"));
+    }
     set("host-ram", ram(data?.ram_bytes));
   }
   async function refreshResources() {

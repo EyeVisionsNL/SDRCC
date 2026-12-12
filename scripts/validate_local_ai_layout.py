@@ -106,6 +106,8 @@ try {
     assert([...left,...right].every(card=>card.parentElement===settingsView),"Each card must occupy its own grid cell");
     const engines=[...resources.querySelectorAll(".ai-resource-engine")];
     assert(engines.length===3,"All three resource groups must remain visible");
+    assert(by("local-ai-resource-asr-peak-gpu") && rect(by("local-ai-resource-asr-peak-gpu")).width>0,"Marine Speech GPU metric missing");
+    assert(by("local-ai-resource-asr-peak-gpu-bar").hidden,"Unavailable GPU must not show a zero bar");
     assert(rect(engines[1]).top>=rect(engines[0]).bottom && rect(engines[2]).top>=rect(engines[1]).bottom,"Resource groups must stack inside the left card");
     for(let i=1;i<left.length;i++)assert(rect(left[i]).top>=rect(left[i-1]).bottom,"Left cards out of order or overlapping");
     for(let i=1;i<right.length;i++)assert(rect(right[i]).top>=rect(right[i-1]).bottom,"Right cards out of order or overlapping");
@@ -202,6 +204,7 @@ window.fetch=async (url,options={})=>{
     requests.push([route,body]);
     let response;
     if(route==="status")response=enabledStatus;
+    else if(route==="resources")response={ram_bytes:16*1024**3,asr:{active:false,last_peak:{cpu_percent:12.3,rss_bytes:1024**2,gpu_percent:87.5}}};
     else if(route==="anomaly-status")response={enabled:true,active_count:0,status:"monitoring"};
     else if(route==="inspect"&&body.kind==="anomaly_detection")response={evidence:current};
     else if(route==="anomaly-settings"){Object.assign(current,body);response={evidence:current};}
@@ -236,6 +239,8 @@ CONTROLLER_TEST = """
     assert(requests.filter(([route,body])=>route==="inspect"&&body.question).length===0,"Overview invoked inference");
     assert(by("local-ai-settings-view").hidden,"Settings initially visible");
     go("settings");
+    await until(()=>by("local-ai-resource-asr-peak-gpu").textContent==="87.5%","GPU peak not rendered");
+    assert(by("local-ai-resource-asr-peak-gpu-bar").value===87.5,"GPU progress mismatch");
     await until(()=>!by("local-ai-anomaly-save").disabled,"Saved monitoring settings not ready");
     assert(by("local-ai-anomaly-enabled").checked&&by("local-ai-anomaly-auto").checked,"Monitor preferences not loaded");
     assert(!by("local-ai-anomaly-mqtt").checked,"Unexpected MQTT state");

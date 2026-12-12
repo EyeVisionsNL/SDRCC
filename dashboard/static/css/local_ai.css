@@ -495,6 +495,8 @@
 #tab-intelligence .ai-resource-grid {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:start;}
 #tab-intelligence .ai-resource-engine {min-width:0;}
 #tab-intelligence .ai-resource-engine .ai-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}
+#tab-intelligence .ai-resource-engine .ai-resource-asr-metrics {grid-template-columns:repeat(3,minmax(0,1fr));}
+@media(max-width:480px){#tab-intelligence .ai-resource-engine .ai-resource-asr-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}}
 #tab-intelligence .ai-resource-engine .ai-resource-group {overflow-wrap:anywhere;}
 #tab-intelligence .ai-settings-page .ai-card {
     background:linear-gradient(145deg,color-mix(in srgb,var(--ai-accent) 11%,#0f172a),#0b1424 78%);
@@ -538,6 +540,8 @@
 }
 #tab-intelligence .ai-settings-page .ai-resource-cpu {--metric-accent:#38bdf8;}
 #tab-intelligence .ai-settings-page .ai-resource-ram {--metric-accent:#a78bfa;}
+#tab-intelligence .ai-settings-page .ai-resource-gpu {--metric-accent:#34d399;}
+#tab-intelligence #local-ai-resource-asr-gpu-state {font-size:10px;overflow-wrap:anywhere;}
 #tab-intelligence .ai-settings-page .ai-resource-peak {--metric-accent:#fbbf24;}
 #tab-intelligence .ai-resource-group {font-weight:600;margin:10px 0 6px;}
 #tab-intelligence .ai-resource-model {color:#c4b5fd;}

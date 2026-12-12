@@ -2,6 +2,8 @@ import subprocess
 import sys
 import time
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 from core import local_ai_resources as resources
 
@@ -45,6 +47,44 @@ class ResourceTests(unittest.TestCase):
         data = resources.snapshot()["asr"]
         self.assertFalse(data["active"])
         self.assertGreater(data["last_peak"]["rss_bytes"], 0)
+
+    def test_drm_counters_deduplicate_and_normalize(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fdinfo = root / "42" / "fdinfo"
+            fdinfo.mkdir(parents=True)
+            data = ("drm-driver: i915\n"
+                    "drm-pdev: 0000:00:02.0\n"
+                    "drm-client-id: 7\n"
+                    "drm-engine-render: 100000000 ns\n"
+                    "drm-engine-video: 200000000 ns\n"
+                    "drm-engine-capacity-video: 2\n")
+            (fdinfo / "3").write_text(data)
+            (fdinfo / "4").write_text(data)
+            old = resources._gpu_counters(42, root)
+            self.assertEqual(len(old), 2)
+            updated = data.replace("100000000 ns", "400000000 ns").replace("200000000 ns", "600000000 ns")
+            (fdinfo / "3").write_text(updated)
+            (fdinfo / "4").write_text(updated)
+            new = resources._gpu_counters(42, root)
+            self.assertAlmostEqual(resources._gpu_percent(old, new, 0.5), 60)
+            self.assertIsNone(resources._gpu_percent({}, new, 0.5))
+            self.assertIsNone(resources._gpu_percent(new, old, 0.5))
+            self.assertEqual(resources._gpu_counters(99, root), {})
+
+    def test_gpu_peak_retained_after_transcription(self):
+        from types import SimpleNamespace
+        key = ("i915", "0000:00:02.0", "7", "render")
+        with patch.object(resources, "_read", return_value=(1, 0, 100, 100)), patch.object(resources, "_gpu_counters", side_effect=[{key: (0, 1)}, {key: (400000000, 1)}, {key: (500000000, 1)}]), patch.object(resources.time, "monotonic", side_effect=[0, 0, 0.5, 0.5, 1.0, 1.0]):
+            sample = resources.Sample(SimpleNamespace(pid=42), "asr")
+            sample.read()
+            sample.read()
+            sample.read()
+        self.assertAlmostEqual(sample.peak_gpu, 80)
+        self.assertAlmostEqual(sample.gpu, 20)
+        resources.finish(sample)
+        self.assertEqual(resources.snapshot()["asr"]["last_peak"]["gpu_percent"], 80)
+        self.assertIsNone(resources.snapshot()["asr"]["gpu_percent"])
 
     def test_missing_procfs(self):
         with patch.object(resources, "_read", return_value=None):

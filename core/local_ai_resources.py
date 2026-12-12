@@ -4,10 +4,13 @@ CPU is a sampled percentage of total logical host CPU capacity. RSS is
 resident process memory (not the configured address-space limit). Peaks are
 retained in memory until the next completed subprocess or service restart.
 Only explicitly tracked engine processes are measured, not the dashboard.
+Marine Speech GPU peaks use Linux DRM per-client engine busy-time counters,
+not global GPU load; unsupported drivers report no measurement.
 """
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import subprocess
 import threading
@@ -34,6 +37,53 @@ def _read(pid):
     except (OSError, ValueError, IndexError):
         return None
 
+def _gpu_counters(pid, proc_root=Path("/proc")):
+    """Read cumulative nanosecond engine counters, deduplicating shared DRM FDs."""
+    result = {}
+    try:
+        entries = list((proc_root / str(pid) / "fdinfo").iterdir())
+    except OSError:
+        return result
+    for entry in entries:
+        try:
+            fields = dict(line.split(":", 1) for line in entry.read_text().splitlines() if ":" in line)
+            client = fields.get("drm-client-id", "").strip()
+            driver = fields.get("drm-driver", "").strip()
+            device = fields.get("drm-pdev", "").strip() or driver
+            if not client or not driver:
+                continue
+            for key, raw in fields.items():
+                if not key.startswith("drm-engine-") or key.startswith("drm-engine-capacity-"):
+                    continue
+                match = re.fullmatch(r"\s*(\d+)\s+ns\s*", raw)
+                if not match:
+                    continue
+                engine = key[len("drm-engine-"):]
+                capacity = int(fields.get("drm-engine-capacity-" + engine, "1").strip())
+                if capacity < 1:
+                    continue
+                ident = (driver, device, client, engine)
+                busy = int(match.group(1))
+                if ident not in result or busy > result[ident][0]:
+                    result[ident] = (busy, capacity)
+        except (OSError, ValueError):
+            continue
+    return result
+
+
+def _gpu_percent(previous, current, elapsed):
+    """Busiest engine class as a percent of that class's capacity."""
+    if elapsed < 0.05:
+        return None
+    engines = {}
+    for key, (busy, capacity) in current.items():
+        old = previous.get(key)
+        if old is None or old[1] != capacity or busy < old[0]:
+            continue
+        engine = (key[0], key[1], key[3])
+        engines[engine] = engines.get(engine, 0.0) + (busy - old[0]) / (elapsed * 1e9 * capacity)
+    return min(100.0, 100.0 * max(engines.values())) if engines else None
+
 
 class Sample:
     def __init__(self, process, group):
@@ -43,6 +93,8 @@ class Sample:
         self.previous = None
         self.cpu = self.rss = None
         self.peak_cpu = self.peak_rss = None
+        self.gpu = self.peak_gpu = None
+        self.gpu_previous = None
         self.thread = None
 
     def read(self):
@@ -51,6 +103,8 @@ class Sample:
             return
         identity, ticks, rss, hwm = row
         now = time.monotonic()
+        counters = _gpu_counters(self.pid) if self.group == "asr" else {}
+        gpu_now = time.monotonic()
         with _LOCK:
             if self.previous is not None:
                 old_id, old_ticks, old_time = self.previous
@@ -64,6 +118,13 @@ class Sample:
                 elif elapsed < 0.05:
                     now, ticks = old_time, old_ticks
             self.previous = identity, ticks, now
+            if self.group == "asr":
+                if self.gpu_previous is not None:
+                    old_counters, old_time = self.gpu_previous
+                    self.gpu = _gpu_percent(old_counters, counters, gpu_now - old_time)
+                    if self.gpu is not None:
+                        self.peak_gpu = max(self.peak_gpu or 0, self.gpu)
+                self.gpu_previous = counters, gpu_now
             self.rss = rss
             if rss is not None:
                 self.peak_rss = max(self.peak_rss or 0, rss, hwm or 0)
@@ -103,6 +164,7 @@ def finish(sample):
         _LAST[sample.group] = {
             "cpu_percent": round(sample.peak_cpu, 1) if sample.peak_cpu is not None else None,
             "rss_bytes": sample.peak_rss,
+            "gpu_percent": round(sample.peak_gpu, 1) if sample.peak_gpu is not None else None,
         }
 
 
@@ -118,6 +180,10 @@ def snapshot():
                 "cpu_percent": round(min(100.0, sum(cpu)), 1) if all(v is not None for v in cpu) else None,
                 "rss_bytes": sum(rss) if all(v is not None for v in rss) else None,
                 "last_peak": dict(_LAST[group]) if _LAST[group] is not None else None,
+                "gpu_percent": round(max(s.gpu for s in samples if s.gpu is not None), 1)
+                    if any(s.gpu is not None for s in samples) else None,
+                "gpu_peak_active": round(max(s.peak_gpu for s in samples if s.peak_gpu is not None), 1)
+                    if any(s.peak_gpu is not None for s in samples) else None,
             }
         return result
 

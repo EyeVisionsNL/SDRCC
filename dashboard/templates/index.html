@@ -2061,13 +2061,14 @@
                     </div>
                     <div class="ai-resource-engine">
                 <p class="ai-subtitle ai-resource-group ai-resource-model">Marine Speech Recognition · Last transcription peak</p>
-                <div class="ai-metrics">
+                <div class="ai-metrics ai-resource-asr-metrics">
                     <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-asr-peak-cpu">—</strong><progress id="local-ai-resource-asr-peak-cpu-bar" max="100" value="0" aria-label="Whisper peak CPU" hidden></progress></div>
                     <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-asr-peak-ram">—</strong><progress id="local-ai-resource-asr-peak-ram-bar" max="100" value="0" aria-label="Whisper peak RAM" hidden></progress></div>
+                    <div class="ai-metric ai-resource-gpu" title="Whisper only: busiest GPU engine class, sampled via Linux DRM counters. Not whole-system GPU usage."><span>Peak GPU</span><strong id="local-ai-resource-asr-peak-gpu">—</strong><progress id="local-ai-resource-asr-peak-gpu-bar" max="100" value="0" aria-label="Whisper peak GPU" hidden></progress><span id="local-ai-resource-asr-gpu-state">No GPU measurement</span></div>
                 </div>
                     </div>
                 </div>
-                <p class="ai-note" title="Sampled engine-process CPU and resident RAM only. CPU percentage of total host capacity. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next completed engine job. Cached audio needs no speech engine.</p>
+                <p class="ai-note" title="Sampled engine-process CPU, resident RAM and Marine Speech GPU counters. CPU percentage of total host capacity. GPU: busiest engine class used by Whisper. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next completed engine job. Cached audio needs no speech engine.</p>
             </section>
             {% if features.traffic_voice|default(false) %}
             <section class="ai-card ai-settings" id="marine-asr-settings" aria-labelledby="marine-asr-title">
