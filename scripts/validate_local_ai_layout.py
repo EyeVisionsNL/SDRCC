@@ -101,18 +101,22 @@ try {
     assert(rect(by("local-ai-anomaly-settings")).height>0 && rect(by("local-ai-voice-settings")).height>0,"Monitoring and voice settings unreachable");
     const management=ai.querySelector(".ai-management-card"),monitor=ai.querySelector(".ai-monitor-card"),voice=ai.querySelector(".ai-voice-card");
     const resources=by("local-ai-resource-usage");
-    assert(management.parentElement===monitor.parentElement,"Management and monitoring must share a compact stack");
-    assert(voice.parentElement===settingsView && resources.parentElement===settingsView,"Voice and resources must be peer grid cards");
-    assert(Math.abs(rect(voice).left-rect(monitor).left)<2,"Voice alerts not aligned below monitoring");
-    assert(rect(voice).top>=rect(monitor).bottom,"Voice overlaps monitoring");
-    assert(rect(monitor).top>=rect(management).bottom && rect(monitor).top-rect(management).bottom<=12,"Empty row under management");
+    const marine=by("marine-asr-settings"), left=voice.parentElement, right=monitor.parentElement;
+    assert(left!==right && management.parentElement===left && settings.parentElement===left,"Settings must use independent columns");
+    assert(resources.parentElement===settingsView,"Resource Usage must be a full-width grid card");
+    assert(rect(voice).top<rect(management).top && rect(management).top>=rect(voice).bottom,"Voice alerts must be first");
+    assert(rect(settings).top>=rect(management).bottom,"AI Settings must not overlap management");
+    assert(rect(resources).top>=Math.max(rect(left).bottom,rect(right).bottom),"Resources must be below both columns");
+    assert(Math.abs(rect(resources).left-rect(settingsView).left)<2 && Math.abs(rect(resources).width-rect(settingsView).width)<2,"Resource Usage must span the full width");
+    const engines=[...resources.querySelectorAll(".ai-resource-engine")];
+    assert(engines.length===3,"All three resource groups must remain visible");
     if(innerWidth>850){
-        assert(rect(settings).left>rect(management).left && Math.abs(rect(settings).top-rect(management).top)<2,"AI model settings must occupy right column");
-        assert(rect(resources).left>rect(voice).left && Math.abs(rect(resources).top-rect(voice).top)<2,"Resource Usage must align beside Voice alerts");
-        assert(Math.abs(rect(resources).left-rect(settings).left)<2,"Resource Usage must occupy right column");
+        assert(rect(right).left>rect(left).left && Math.abs(rect(right).top-rect(left).top)<2,"Desktop columns must align");
+        if(marine)assert(marine.parentElement===right && rect(monitor).top>=rect(marine).bottom,"Marine settings and monitoring must not overlap");
+        assert(rect(engines[1]).left>rect(engines[0]).left && rect(engines[2]).left>rect(engines[1]).left,"Desktop resource groups must be side by side");
     }else{
-        assert(rect(settings).top>=rect(voice).bottom,"Narrow settings order must keep operational controls together");
-        assert(rect(resources).top>=rect(settings).bottom,"Narrow resource card must follow AI Settings");
+        assert(rect(right).top>=rect(left).bottom,"Narrow settings columns must stack");
+        assert(rect(engines[1]).top>=rect(engines[0]).bottom && rect(engines[2]).top>=rect(engines[1]).bottom,"Narrow resource groups must stack");
     }
     for(const panel of [management,monitor,voice,settings,resources,by("local-ai-panel"),overview,observer]){
         const corner=getComputedStyle(panel,"::after");

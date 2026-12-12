@@ -480,15 +480,18 @@
 #tab-intelligence .ai-maritime-columns .ai-technical-details {margin:0;min-width:0;}
 @media(max-width:850px){#tab-intelligence .ai-maritime-columns {grid-template-columns:minmax(0,1fr);}#tab-intelligence .ai-vessel-profile-chart {grid-row:auto;}}
 
-/* Intelligence Settings: two aligned desktop rows, operational-first mobile order.
-   Color accents identify sections and metric types, not measured health. */
+/* Independent settings columns keep short cards compact and prevent overlap.
+   Resource Usage spans the entire page below both columns. */
 #tab-intelligence .ai-settings-page {
-    grid-template-areas:"operations model" "voice resources";
+    grid-template-areas:"left right" "resources resources";
 }
-#tab-intelligence .ai-settings-page > .ai-settings-column {grid-area:operations;}
-#tab-intelligence .ai-settings-page > .ai-settings {grid-area:model;}
-#tab-intelligence .ai-settings-page > .ai-voice-card {grid-area:voice;}
-#tab-intelligence .ai-settings-page > .ai-resource-card {grid-area:resources;--ai-accent:#fbbf24;}
+#tab-intelligence .ai-settings-page > .ai-settings-left {grid-area:left;}
+#tab-intelligence .ai-settings-page > .ai-settings-right {grid-area:right;}
+#tab-intelligence .ai-settings-page > .ai-resource-card {grid-area:resources;--ai-accent:#fbbf24;min-width:0;}
+#tab-intelligence .ai-resource-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start;}
+#tab-intelligence .ai-resource-engine {min-width:0;}
+#tab-intelligence .ai-resource-engine .ai-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}
+#tab-intelligence .ai-resource-engine .ai-resource-group {overflow-wrap:anywhere;}
 #tab-intelligence .ai-settings-page .ai-card {
     background:linear-gradient(145deg,color-mix(in srgb,var(--ai-accent) 11%,#0f172a),#0b1424 78%);
     border-color:color-mix(in srgb,var(--ai-accent) 64%,#26364b);
@@ -537,13 +540,12 @@
 #tab-intelligence .ai-resource-voice {color:#93c5fd;}
 @media(max-width:850px){
     #tab-intelligence .ai-settings-page {
-        grid-template-areas:"operations" "voice" "model" "resources";
+        grid-template-areas:"left" "right" "resources";
     }
+    #tab-intelligence .ai-resource-grid {grid-template-columns:minmax(0,1fr);gap:8px;}
 }
 
-/* Equal-height lower row; independent full-width cards on narrow screens. */
-#tab-intelligence .ai-settings-page > .ai-voice-card,
-#tab-intelligence .ai-settings-page > .ai-resource-card {align-self:stretch;}
+#tab-intelligence .ai-resource-card {padding-bottom:14px;}
 #tab-intelligence .ai-resource-card progress {
     display:block;width:100%;height:7px;margin-top:7px;border:0;border-radius:6px;overflow:hidden;
     background:#203044;accent-color:var(--metric-accent);

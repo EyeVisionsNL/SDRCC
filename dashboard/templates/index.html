@@ -1961,30 +1961,8 @@
 
         </div>
         <div class="ai-settings-page" id="local-ai-settings-view" hidden>
-            <div class="ai-settings-column">
-                <section class="ai-card ai-management-card"><div class="ai-heading"><h3>Local AI management</h3></div>
-                    <div class="ai-actions">
-                        <button type="button" class="control-button" data-local-ai-control id="local-ai-install" hidden disabled>Install AI (~2.5 GB)</button>
-                        <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-toggle" disabled>Enable Local AI</button>
-                        <button type="button" class="control-button ai-danger" data-local-ai-control id="local-ai-remove" disabled>Remove Local AI</button>
-                    </div>
-                    <p class="ai-note">The local model is optional. Reception always has priority.</p>
-                </section>
-                <section class="ai-card ai-monitor-card"><div class="ai-heading"><h3>Monitoring &amp; recovery</h3></div>
-                <div class="ai-anomaly-settings" id="local-ai-anomaly-settings">
-                    <label><input type="checkbox" id="local-ai-anomaly-enabled"> Monitor every minute</label>
-                    <label><input type="checkbox" id="local-ai-anomaly-mqtt" title="MQTT technical / maritime alerts"> MQTT alerts</label>
-                    <label><input type="checkbox" id="local-ai-anomaly-auto" title="Automatic AI incident analysis"> Auto AI analysis</label>
-                    <label data-ai-requires-adsb><input type="checkbox" id="local-ai-anomaly-recovery" title="Automatic ADS-B sample-flow restart"> Auto ADS-B restart</label>
-                    <label data-ai-requires="ais"><input type="checkbox" id="local-ai-anomaly-ais-recovery" title="Automatic AIS restart only when native raw-input flow is confirmed stalled"> Auto AIS restart</label>
-                    <div class="ai-monitor-save-row"><button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-anomaly-save">Save</button>
-                    <span class="ai-subtitle" title="MQTT uses the existing Emergency Monitor broker on a separate topic. Auto AI: new alerts only, max one per 15 min. Receiver ownership and update guards apply to automatic restarts.">Auto restart: confirmed raw input stall only, once per incident, 15 min cooldown per decoder.</span></div>
-                </div>
-    
-                    <p class="ai-subtitle" id="local-ai-monitor-settings-status" role="status">Reading saved monitoring preferences.</p>
-                </section>
-            </div>
-            <section class="ai-card ai-voice-card"><div class="ai-heading"><h3>Voice alerts</h3></div>
+            <div class="ai-settings-column ai-settings-left">
+                <section class="ai-card ai-voice-card"><div class="ai-heading"><h3>Voice alerts</h3></div>
                 <div class="ai-anomaly-settings" id="local-ai-voice-settings">
                     <label class="ai-field"><span>Speech engine</span><select id="local-ai-voice-engine"><option value="basic">Basic TTS</option><option value="piper">Piper Neural TTS</option></select></label>
                     <label class="ai-field"><span>Language</span><select id="local-ai-voice-language"><option value="en">English</option><option value="nl">Nederlands</option></select></label>
@@ -2008,7 +1986,15 @@
                 </div>
     
             </section>
-            <section class="ai-card ai-settings" aria-labelledby="local-ai-settings-title">
+                <section class="ai-card ai-management-card"><div class="ai-heading"><h3>Local AI management</h3></div>
+                    <div class="ai-actions">
+                        <button type="button" class="control-button" data-local-ai-control id="local-ai-install" hidden disabled>Install AI (~2.5 GB)</button>
+                        <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-toggle" disabled>Enable Local AI</button>
+                        <button type="button" class="control-button ai-danger" data-local-ai-control id="local-ai-remove" disabled>Remove Local AI</button>
+                    </div>
+                    <p class="ai-note">The local model is optional. Reception always has priority.</p>
+                </section>
+                <section class="ai-card ai-settings" aria-labelledby="local-ai-settings-title">
                 <div class="ai-heading">
                     <h3 id="local-ai-settings-title">AI Settings</h3>
                 </div>
@@ -2044,8 +2030,10 @@
                 </div>
                 <p class="ai-note">Optional AI · Thinking off · Reception always has priority. No live data or receiver controls.</p>
             </section>
-            {% if features.traffic_voice|default(false) %}
-            <section class="ai-card ai-settings" id="marine-asr-settings" aria-labelledby="marine-asr-title">
+            </div>
+            <div class="ai-settings-column ai-settings-right">
+                {% if features.traffic_voice|default(false) %}
+                <section class="ai-card ai-settings" id="marine-asr-settings" aria-labelledby="marine-asr-title">
                 <div class="ai-heading"><h3 id="marine-asr-title">🎙 Marine Speech Recognition</h3></div>
                 <p class="ai-subtitle" id="marine-asr-status" role="status">Reading settings…</p>
                 <div class="ai-settings-fields">
@@ -2084,23 +2072,45 @@
                 </div>
                 <p class="ai-note">Changes apply to the next transcription. Original recordings and ATIS are unchanged. AIS context can bias recognition. Downloaded models are never selected automatically.</p>
             </section>
-            {% endif %}
+                {% endif %}
+                <section class="ai-card ai-monitor-card"><div class="ai-heading"><h3>Monitoring &amp; recovery</h3></div>
+                <div class="ai-anomaly-settings" id="local-ai-anomaly-settings">
+                    <label><input type="checkbox" id="local-ai-anomaly-enabled"> Monitor every minute</label>
+                    <label><input type="checkbox" id="local-ai-anomaly-mqtt" title="MQTT technical / maritime alerts"> MQTT alerts</label>
+                    <label><input type="checkbox" id="local-ai-anomaly-auto" title="Automatic AI incident analysis"> Auto AI analysis</label>
+                    <label data-ai-requires-adsb><input type="checkbox" id="local-ai-anomaly-recovery" title="Automatic ADS-B sample-flow restart"> Auto ADS-B restart</label>
+                    <label data-ai-requires="ais"><input type="checkbox" id="local-ai-anomaly-ais-recovery" title="Automatic AIS restart only when native raw-input flow is confirmed stalled"> Auto AIS restart</label>
+                    <div class="ai-monitor-save-row"><button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-anomaly-save">Save</button>
+                    <span class="ai-subtitle" title="MQTT uses the existing Emergency Monitor broker on a separate topic. Auto AI: new alerts only, max one per 15 min. Receiver ownership and update guards apply to automatic restarts.">Auto restart: confirmed raw input stall only, once per incident, 15 min cooldown per decoder.</span></div>
+                </div>
+    
+                    <p class="ai-subtitle" id="local-ai-monitor-settings-status" role="status">Reading saved monitoring preferences.</p>
+                </section>
+            </div>
             <section class="ai-card ai-resource-card" id="local-ai-resource-usage" aria-labelledby="local-ai-resource-title">
                 <div class="ai-heading"><h3 id="local-ai-resource-title">Resource Usage</h3></div>
+                <div class="ai-resource-grid">
+                    <div class="ai-resource-engine">
                 <p class="ai-subtitle ai-resource-group ai-resource-model">Local AI · Last inference peak</p>
                 <div class="ai-metrics">
                     <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-peak-cpu">—</strong><progress id="local-ai-resource-peak-cpu-bar" max="100" value="0" aria-label="AI peak CPU" hidden></progress></div>
                     <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-peak-ram">—</strong><progress id="local-ai-resource-peak-ram-bar" max="100" value="0" aria-label="AI peak RAM" hidden></progress></div>
                 </div>
+                    </div>
+                    <div class="ai-resource-engine">
                 <p class="ai-subtitle ai-resource-group ai-resource-voice">Voice Alerts · Last synthesis peak</p>
                 <div class="ai-metrics">
                     <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-voice-peak-cpu">—</strong><progress id="local-ai-resource-voice-peak-cpu-bar" max="100" value="0" aria-label="Voice peak CPU" hidden></progress></div>
                     <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-voice-peak-ram">—</strong><progress id="local-ai-resource-voice-peak-ram-bar" max="100" value="0" aria-label="Voice peak RAM" hidden></progress></div>
                 </div>
+                    </div>
+                    <div class="ai-resource-engine">
                 <p class="ai-subtitle ai-resource-group ai-resource-model">Marine Speech Recognition · Last transcription peak</p>
                 <div class="ai-metrics">
                     <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-asr-peak-cpu">—</strong><progress id="local-ai-resource-asr-peak-cpu-bar" max="100" value="0" aria-label="Whisper peak CPU" hidden></progress></div>
                     <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-asr-peak-ram">—</strong><progress id="local-ai-resource-asr-peak-ram-bar" max="100" value="0" aria-label="Whisper peak RAM" hidden></progress></div>
+                </div>
+                    </div>
                 </div>
                 <p class="ai-note" title="Sampled engine-process CPU and resident RAM only. CPU percentage of total host capacity. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next completed engine job. Cached audio needs no speech engine.</p>
             </section>
