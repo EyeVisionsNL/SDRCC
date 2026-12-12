@@ -480,15 +480,19 @@
 #tab-intelligence .ai-maritime-columns .ai-technical-details {margin:0;min-width:0;}
 @media(max-width:850px){#tab-intelligence .ai-maritime-columns {grid-template-columns:minmax(0,1fr);}#tab-intelligence .ai-vessel-profile-chart {grid-row:auto;}}
 
-/* Independent settings columns keep short cards compact and prevent overlap.
-   Resource Usage spans the entire page below both columns. */
+/* Three paired rows: each card stretches to match its opposite card.
+   Rows grow with their content; no fixed heights or clipped controls. */
 #tab-intelligence .ai-settings-page {
-    grid-template-areas:"left right" "resources resources";
+    grid-template-areas:"management model" "monitor voice" "resources marine";
+    align-items:stretch;
 }
-#tab-intelligence .ai-settings-page > .ai-settings-left {grid-area:left;}
-#tab-intelligence .ai-settings-page > .ai-settings-right {grid-area:right;}
+#tab-intelligence .ai-settings-page > .ai-management-card {grid-area:management;}
+#tab-intelligence .ai-settings-page > [aria-labelledby="local-ai-settings-title"] {grid-area:model;}
+#tab-intelligence .ai-settings-page > .ai-monitor-card {grid-area:monitor;}
+#tab-intelligence .ai-settings-page > .ai-voice-card {grid-area:voice;}
+#tab-intelligence .ai-settings-page > #marine-asr-settings {grid-area:marine;}
 #tab-intelligence .ai-settings-page > .ai-resource-card {grid-area:resources;--ai-accent:#fbbf24;min-width:0;}
-#tab-intelligence .ai-resource-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start;}
+#tab-intelligence .ai-resource-grid {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:start;}
 #tab-intelligence .ai-resource-engine {min-width:0;}
 #tab-intelligence .ai-resource-engine .ai-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}
 #tab-intelligence .ai-resource-engine .ai-resource-group {overflow-wrap:anywhere;}
@@ -540,9 +544,9 @@
 #tab-intelligence .ai-resource-voice {color:#93c5fd;}
 @media(max-width:850px){
     #tab-intelligence .ai-settings-page {
-        grid-template-areas:"left" "right" "resources";
+        grid-template-areas:"management" "monitor" "resources" "model" "voice" "marine";
+        align-items:start;
     }
-    #tab-intelligence .ai-resource-grid {grid-template-columns:minmax(0,1fr);gap:8px;}
 }
 
 #tab-intelligence .ai-resource-card {padding-bottom:14px;}
