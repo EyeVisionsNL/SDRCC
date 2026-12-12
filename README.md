@@ -28,7 +28,7 @@ Build a dedicated marine station, an aircraft receiver, a radio listening statio
 
 No cloud account is required for reception or local AI. Initial installation, updates and optional online map, photo and model downloads require internet access.
 
-**Current stable release: v0.81.3** · **Android companion: v2.0.8**
+**Current stable release: v0.81.5** · **Android companion: v2.0.8**
 
 ### One station, several worlds
 
@@ -149,7 +149,14 @@ bash install.sh
 
 **Run `bash install.sh` without `sudo`.** On a fresh Ubuntu Desktop installation the graphical SDRCC Installer opens automatically. Select only the features you want; on headless systems follow the terminal prompts.
 
-If AIS is selected, complete the AIS-catcher wizard, select the intended receiver, save its configuration and click **Verify AIS setup**. You can also defer AIS setup and resume later with `bash install.sh --ais-setup`. If AIS is not selected, the AIS wizard is skipped.
+If AIS is selected, the AIS-catcher wizard opens automatically. Use **Copy setup code** in the SDRCC Installer when the wizard asks for its setup code, choose an RTL-SDR input (or NONE without connected hardware), configure the password and outputs, and click **Save & Close**. Return to SDRCC and click **Verify AIS setup**. The serial number is optional; bind receivers later. If needed, use **Open AIS wizard**, or defer setup and resume later with `bash install.sh --ais-setup`. If AIS is not selected, the wizard is skipped.
+
+<p align="center">
+  <img src="https://eyevisionsnl.github.io/SDRCC/screenshots/installer-feature-selection.webp" alt="Graphical feature selection" width="475">
+  <img src="https://eyevisionsnl.github.io/SDRCC/screenshots/installer-ais-setup.webp" alt="AIS setup and copy setup code (code redacted)" width="475">
+</p>
+
+SDRCC starts automatically at boot. Installation without SDR receivers is supported; actual reception requires connected hardware and valid bindings.
 
 Set Home Position and check receiver bindings for the features you selected. No satellite or aircraft installation is required for a marine-only station.
 
@@ -169,7 +176,7 @@ The optional **Android companion** connects to your running SDRCC station over t
 
 ## 🍓 Raspberry Pi & existing AIS stations
 
-For a marine-only **Ubuntu x86-64 PC**, you can now choose AIS and Traffic Voice directly in the SDRCC installer, leaving the other components unselected.
+For a marine-only **Ubuntu x86-64 PC**, select AIS and Traffic Voice directly in the SDRCC installer, optionally add Radio Receiver, and leave ADS-B and Satellites unchecked. Without ADS-B, Traffic Voice displays the full-width Marine Voice + AIS workspace rather than the aviation panel.
 
 For **Raspberry Pi OS 64-bit**, or an existing lightweight AIS-catcher station on Ubuntu, use **[AIS-ATIS Bridge](https://github.com/EyeVisionsNL/AIS-ATIS-Bridge)**. It is a separate project for Marine VHF, ATIS decoding and AIS vessel matching. Keep your existing AIS-catcher receiver running and use a second RTL-SDR for simultaneous voice reception. It does not install AIS-catcher or require full SDRCC.
 
@@ -189,7 +196,7 @@ Special thanks to **Mbruins** for extensive testing and feedback. ❤️
 
 **Original SDRCC software:** GNU GPL-3.0-only — see [LICENSE](LICENSE). © 2026 EyeVisionsNL. The SDRCC logo, project branding and original project graphics are EyeVisionsNL assets. Third-party software, data and photographs have their own rights: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-**Stable:** SDRCC v0.81.3 · **Android:** v2.0.8 · Development happens on `develop`; stable releases use `main`.
+**Stable:** SDRCC v0.81.5 · **Android:** v2.0.8 · Development happens on `develop`; stable releases use `main`.
 
 **For monitoring, learning and experimentation only.** SDRCC, its AI assessments and its traffic maps are not certified navigation or safety systems.
 
