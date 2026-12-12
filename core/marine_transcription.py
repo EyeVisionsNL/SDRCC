@@ -17,7 +17,7 @@ import tempfile
 import time
 from typing import Any
 
-from core import local_ai_resources, traffic_voice_denoise
+from core import local_ai_resources, traffic_voice_denoise, marine_vocabulary
 
 LOG = logging.getLogger(__name__)
 RUNTIME = Path(__file__).resolve().parents[1] / "data" / "traffic_voice" / "whisper"
@@ -29,7 +29,8 @@ MODELS = {
     "large-v3-turbo-q5_0": ("ggml-large-v3-turbo-q5_0.bin", "e050f7970618a659205450ad97eb95a18d69c9ee", 547),
 }
 DEFAULTS = {"model": "small-q5_1", "threads": 2, "language": "auto",
-            "denoise": False, "vocabulary": False, "ais_context": False}
+            "denoise": False, "vocabulary": False, "ais_context": False,
+            "vocabulary_profile": "rotterdam_rijnmond", "custom_vocabulary": ""}
 _LOCK = threading.RLock()
 _download = None
 
@@ -51,6 +52,9 @@ def normalize_settings(data):
         raise ValueError("Invalid language.")
     if any(type(result[key]) is not bool for key in ("denoise", "vocabulary", "ais_context")):
         raise ValueError("Invalid toggle.")
+    if result["vocabulary_profile"] not in marine_vocabulary.PROFILES:
+        raise ValueError("Unknown vocabulary profile.")
+    marine_vocabulary.custom_terms(result["custom_vocabulary"])
     return result
 
 def settings():
@@ -91,7 +95,8 @@ def model_status():
                 "max_threads": max_threads(),
                 "models": {key: {"installed": model_path(key).is_file(), "mib": row[2]}
                            for key, row in MODELS.items()},
-                "download": dict(_download) if _download else None}
+                "download": dict(_download) if _download else None,
+                "regional_terms": list(marine_vocabulary.ALL_REGIONAL)}
 
 def start_download(model):
     global _download
@@ -153,7 +158,6 @@ CLI = RUNTIME / "src" / "build" / "bin" / "whisper-cli"
 ENABLED = RUNTIME / "enabled"
 THREADS = 2
 TIMEOUT = 180
-MARITIME_TERMS = "VHF, ATIS, VTS, verkeerspost, sector, stuurboord, bakboord, opvarend, afvarend, loods, sluis, pilot, port side, starboard, over."
 MAX_AIS_NAMES = 6
 MAX_AIS_AGE = 120
 MAX_AIS_DISTANCE_NM = 5
@@ -191,7 +195,7 @@ def ais_names(payload: Any) -> list[str]:
     return names
 
 
-def spelling_prompt(prefs) -> str:
+def spelling_prompt(prefs, channel=None, recording_id="") -> str:
     names = []
     if prefs["ais_context"]:
         try:
@@ -200,8 +204,7 @@ def spelling_prompt(prefs) -> str:
             names = ais_names(payload)
         except Exception:
             LOG.debug("AIS spelling context unavailable", exc_info=True)
-    terms = MARITIME_TERMS if prefs["vocabulary"] else ""
-    return " ".join(part for part in (terms, ", ".join(names) + "." if names else "") if part)
+    return marine_vocabulary.build_prompt(prefs, channel, recording_id, names)
 
 
 def preprocess(wav: bytes) -> bytes:
@@ -236,7 +239,7 @@ def preprocess(wav: bytes) -> bytes:
                 LOG.debug("Marine denoise cleanup failed", exc_info=True)
 
 
-def transcribe(wav: bytes) -> dict[str, str]:
+def transcribe(wav: bytes, channel=None, recording_id="") -> dict[str, str]:
     """Run one low-priority CPU inference; clean up temporary audio and text."""
     try:
         with tempfile.TemporaryDirectory(prefix="sdrcc-marine-asr-") as directory:
@@ -244,7 +247,7 @@ def transcribe(wav: bytes) -> dict[str, str]:
             output = Path(directory) / "transcript"
             prefs = settings()
             source.write_bytes(preprocess(wav) if prefs["denoise"] else wav)
-            prompt = spelling_prompt(prefs)
+            prompt = spelling_prompt(prefs, channel, recording_id)
             prompt_args = ["--prompt", prompt] if prompt else []
             with (Path(directory) / "whisper.log").open("wb") as error_log:
                 result = local_ai_resources.run_tracked(
@@ -277,7 +280,8 @@ def run_worker(store: Any) -> None:
                 job = store.claim_transcription()
                 if job:
                     recording_id, wav = job
-                    store.set_transcription(recording_id, transcribe(wav))
+                    channel = store.get_recording_channel(recording_id)
+                    store.set_transcription(recording_id, transcribe(wav, channel, recording_id))
         except Exception:
             LOG.exception("Marine transcription worker")
         time.sleep(0.5)

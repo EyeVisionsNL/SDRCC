@@ -1620,7 +1620,7 @@
     }
     return data;
   }
-  const marineFields = ["model","language","threads","enabled","denoise","vocabulary","ais_context"];
+  const marineFields = ["model","language","threads","enabled","denoise","vocabulary","ais_context","vocabulary_profile","custom_vocabulary"];
   const marineNode = id => by("marine-asr-"+id);
   let marineState=null, marineDirty=false, marineReading=false, marineSaving=false, marineMessage="";
   const marineValue = key => ["enabled","denoise","vocabulary","ais_context"].includes(key)
@@ -1638,6 +1638,10 @@
     }
     marineState=data;
     for(const key of marineFields)marineNode(key).disabled=marineSaving;
+    marineNode("regional-terms").textContent=(data.regional_terms||[]).join(", ");
+    marineNode("regional-details").hidden=marineValue("vocabulary_profile")!=="rotterdam_rijnmond";
+    marineNode("vocabulary_profile").disabled=marineSaving||!marineValue("vocabulary");
+    marineNode("custom_vocabulary").disabled=marineSaving||!marineValue("vocabulary");
     const model=marineValue("model");
     const installed=!!data.models[model]?.installed;
     const transfer=data.download;
@@ -1674,7 +1678,7 @@
     }catch(err){marineSaving=false;marineMessage=err.message;paintMarineSpeech(marineState);}
   }
   if(marineNode("settings")){
-    for(const key of marineFields)marineNode(key).addEventListener("change",()=>{marineDirty=true;marineMessage="";if(marineState)paintMarineSpeech(marineState);});
+    for(const key of marineFields)marineNode(key).addEventListener(key==="custom_vocabulary"?"input":"change",()=>{marineDirty=true;marineMessage="";if(marineState)paintMarineSpeech(marineState);});
     marineNode("save").addEventListener("click",()=>marineAction("save"));
     marineNode("download").addEventListener("click",()=>marineAction("download"));
     marineNode("reset").addEventListener("click",()=>{

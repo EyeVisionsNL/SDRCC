@@ -283,6 +283,13 @@ class MarineRecordingStore:
                     clip["transcription"] = dict(result)
                     return
 
+    def get_recording_channel(self, recording_id: str) -> str | None:
+        with self._lock:
+            for clip in self._completed:
+                if clip["id"] == recording_id:
+                    return clip.get("channel")
+        return None
+
     def get_transcription(self, recording_id: str) -> dict[str, Any]:
         with self._lock:
             for clip in self._completed:

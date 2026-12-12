@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core import marine_transcription as asr
+from core import marine_transcription as asr, marine_vocabulary as vocabulary
 from core import traffic_voice_audio as audio
 from core.traffic_voice_audio import MarineRecordingStore
 
@@ -58,6 +58,45 @@ class MarineTranscriptionTests(unittest.TestCase):
             asr.normalize_settings({"threads": 99})
         with self.assertRaises(ValueError):
             asr.normalize_settings({"model": "../../wrong"})
+
+    def test_regional_vocabulary_uses_recorded_channel(self):
+        prefs = {**asr.DEFAULTS, "vocabulary": True, "custom_vocabulary": "Testkade\nTestsluis"}
+        botlek = vocabulary.build_prompt(prefs, "VHF61-H", "clip")
+        self.assertIn("Sector Botlek", botlek)
+        self.assertIn("Delta Hotel", botlek)
+        self.assertIn("Laurenshaven", botlek)
+        self.assertIn("Testkade", botlek)
+        maassluis = vocabulary.build_prompt(prefs, "VHF80 - Verkeersbegeleiding", "clip")
+        self.assertIn("Sector Maassluis", maassluis)
+        self.assertIn("veer Maassluis-Rozenburg", maassluis)
+        self.assertNotIn("Sector Botlek", maassluis)
+        self.assertLessEqual(len(botlek), vocabulary.MAX_PROMPT_CHARS)
+
+    def test_unknown_channel_and_general_profile(self):
+        prefs = {**asr.DEFAULTS, "vocabulary": True}
+        unknown = vocabulary.build_prompt(prefs, "Marine scan · channel unknown")
+        self.assertIn("Delta Hotel", unknown)
+        self.assertIn("Maassluis", unknown)
+        self.assertNotIn("Sector Botlek", unknown)
+        general = vocabulary.build_prompt({**prefs, "vocabulary_profile": "general"}, "VHF61")
+        self.assertNotIn("Delta Hotel", general)
+        self.assertNotIn("Sector Botlek", general)
+        self.assertIn("opvaart", general)
+        self.assertEqual(vocabulary.build_prompt(asr.DEFAULTS, "VHF61"), "")
+        self.assertIsNone(vocabulary.channel_number("VHF613"))
+        self.assertEqual(vocabulary.channel_number("VHF61-H"), 61)
+
+    def test_vocabulary_limits_and_migration(self):
+        self.assertEqual(asr.normalize_settings({"model": "small-q5_1"})["vocabulary_profile"], "rotterdam_rijnmond")
+        with self.assertRaises(ValueError):
+            asr.normalize_settings({"custom_vocabulary": "x" * 2001})
+        with self.assertRaises(ValueError):
+            asr.normalize_settings({"vocabulary_profile": "unknown"})
+        self.assertEqual(vocabulary.custom_terms("1e Pet,\n1e Pet;2e Pet"), ["1e Pet", "2e Pet"])
+        store = MarineRecordingStore()
+        key, _ = store.observe_gated_chunk(b"\x00\x00" * 16000, 1, {"channel": "VHF61-H"})
+        store.finish_if_idle(2)
+        self.assertEqual(store.get_recording_channel(key), "VHF61-H")
 
     def test_settings_persist(self):
         with tempfile.TemporaryDirectory() as directory:

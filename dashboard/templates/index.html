@@ -2063,6 +2063,18 @@
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-denoise" disabled> SpeexDSP noise reduction</label>
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-vocabulary" disabled> Maritime vocabulary</label>
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-ais_context" disabled> Live AIS vessel context</label>
+                    <label class="ai-field ai-wide"><span>Vocabulary region</span><select id="marine-asr-vocabulary_profile" disabled>
+                        <option value="rotterdam_rijnmond">Rotterdam – Rijnmond (Vlaardingen / Maassluis)</option>
+                        <option value="general">General marine / other regions</option>
+                    </select></label>
+                    <label class="ai-field ai-wide" for="marine-asr-custom_vocabulary"><span>Custom vocabulary · comma or newline separated</span>
+                        <textarea id="marine-asr-custom_vocabulary" rows="5" maxlength="2000" placeholder="Delta Hotel, 1e Pet, Laurenshaven, local reporting points…" disabled style="width:100%;box-sizing:border-box;resize:vertical;background:var(--card-bg,#0b1726);color:inherit;border:1px solid #41546b;border-radius:6px;padding:8px;font:inherit"></textarea>
+                    </label>
+                    <details class="ai-wide" id="marine-asr-regional-details">
+                        <summary>Included Rotterdam–Rijnmond vocabulary</summary>
+                        <p class="ai-note" id="marine-asr-regional-terms" style="overflow-wrap:anywhere;max-height:12rem;overflow:auto"></p>
+                    </details>
+                    <p class="ai-note ai-wide">Enable Maritime vocabulary to use this profile and your own terms. Only a short, channel-aware selection is passed to Whisper per recording. Unknown channels use local fallback terms.</p>
                 </div>
                 <progress id="marine-asr-download-progress" max="100" value="0" hidden></progress>
                 <div class="ai-settings-footer">
