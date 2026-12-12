@@ -3120,6 +3120,9 @@ def api_traffic_voice_action():
             "message": f"Niet-ondersteunde Traffic Voice-actie: {action or '<leeg>'}.",
             "supported_actions": ["start_marine", "start_airband", "stop", "apply_settings"],
         }), 400
+    if action == "start_airband" and not get_features()["adsb"]:
+        return jsonify({"ok": False, "action": action,
+                        "message": "Airband + ADS-B is not installed."}), 400
     try:
         if action == "start_marine":
             traffic_voice_audio.ensure_listener()

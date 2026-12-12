@@ -118,10 +118,11 @@ sudo password there.</div>
 not a precise time estimate.</p>
 <div id="aisPanel" class="note hidden">
 <div id="aisExplanation"><strong>Finish setup in the AIS-catcher browser tab</strong>.
-Choose one RTL-SDR input and save with <strong>Save &amp; Close</strong>.
+Choose one RTL-SDR input (or NONE if no receiver is connected) and save with <strong>Save &amp; Close</strong>.
 <strong>An SDR serial number is optional</strong>; you can assign or change the
 receiver binding later in SDRCC. Then click <strong>Verify AIS setup</strong> here.</div>
 <div class="actions">
+<a class="secondary hidden" id="aisWizardLink" target="_blank" rel="noopener noreferrer">Open AIS wizard ↗</a>
 <button id="verify" disabled>Verify AIS setup</button>
 <button class="secondary" id="defer" disabled>Finish without AIS setup</button>
 </div>
@@ -185,6 +186,9 @@ async function refresh() {
    lastLogs = newLogs;
   }
   by("aisPanel").classList.toggle("hidden", !s.ais_stage || s.finished);
+  const wizardLink = by("aisWizardLink");
+  wizardLink.classList.toggle("hidden", !s.ais_url || !s.awaiting_ais || preview);
+  if (s.ais_url) wizardLink.href = s.ais_url;
   by("verify").disabled = !s.awaiting_ais;
   by("defer").disabled = !s.awaiting_ais;
   by("aisHelp").textContent = preview ?
@@ -240,6 +244,7 @@ class InstallState:
         self.finished = False
         self.awaiting_ais = False
         self.ais_stage = False
+        self.ais_url = None
         self.exit_code = None
         self.percent = 0
         self.stage = "Choose features"
@@ -254,6 +259,7 @@ class InstallState:
                 "finished": self.finished,
                 "awaiting_ais": self.awaiting_ais,
                 "ais_stage": self.ais_stage,
+                "ais_url": self.ais_url,
                 "exit_code": self.exit_code,
                 "percent": self.percent,
                 "stage": self.stage,
@@ -266,6 +272,9 @@ class InstallState:
             return
         with self.lock:
             self.lines.append(clean[-5000:])
+            match = re.fullmatch(r"AIS setup on this machine: (http://(?:[0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5})", clean)
+            if match:
+                self.ais_url = match.group(1) + "/"
             for marker, (stage, pct) in MARKERS.items():
                 if marker in clean:
                     self.stage = stage

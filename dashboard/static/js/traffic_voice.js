@@ -396,12 +396,17 @@
             .find(mode => mode.selected) || {};
     }
 
+    function airbandEnabled() {
+        return document.querySelector(".traffic-voice-mode-grid")?.dataset.airbandEnabled !== "false";
+    }
+
     function updateHeaderBanner(payload) {
         const header = document.querySelector(".topbar");
         const trafficTab = document.querySelector('.tab-button[data-tab="traffic-voice"].active');
         if (!header || !trafficTab) return;
         const selected = selectedMode(payload);
-        if (!payload.service?.active || !selected.id) header.dataset.bannerScene = "traffic";
+        if (!airbandEnabled()) header.dataset.bannerScene = "marine";
+        else if (!payload.service?.active || !selected.id) header.dataset.bannerScene = "traffic";
         else if (selected.id === "marine_ais") header.dataset.bannerScene = "marine";
         else if (selected.id === "airband_adsb") header.dataset.bannerScene = "aviation";
         else header.dataset.bannerScene = "traffic";
@@ -979,11 +984,11 @@
             ? selected.id
             : "";
         const modeGrid = document.querySelector(".traffic-voice-mode-grid");
-        if (modeGrid) modeGrid.classList.toggle("is-mode-focused", Boolean(focusedModeId));
+        if (modeGrid) modeGrid.classList.toggle("is-mode-focused", !airbandEnabled() || Boolean(focusedModeId));
 
         if (status) {
             status.textContent = payload.ok
-                ? "MARINE + AIRBAND READY"
+                ? (airbandEnabled() ? "MARINE + AIRBAND READY" : "MARINE READY")
                 : "ATTENTION";
             status.classList.toggle("is-foundation", Boolean(payload.ok));
             status.classList.toggle("is-attention", !payload.ok);
@@ -1043,13 +1048,13 @@
         const startAirband = byId("traffic-voice-start-airband");
         const stop = byId("traffic-voice-stop");
         if (start) {
-            const switchingToAirband = running && selected.id === "marine_ais";
+            const switchingToAirband = airbandEnabled() && running && selected.id === "marine_ais";
             start.textContent = switchingToAirband
                 ? "Switch to Airband + ADS-B"
                 : "Start Marine + AIS";
             start.classList.toggle("is-start", !switchingToAirband);
             start.classList.toggle("is-airband", switchingToAirband);
-            start.disabled = actionBusy || !payload.ok || (running && selected.id !== "marine_ais");
+            start.disabled = actionBusy || !payload.ok || (running && (!airbandEnabled() || selected.id !== "marine_ais"));
         }
         if (startAirband) {
             const switchingToMarine = running && selected.id === "airband_adsb";
@@ -1240,7 +1245,7 @@
             ?.addEventListener("click", () => window.setTimeout(() => refresh(true), 0));
         byId("traffic-voice-start")?.addEventListener("click", () => {
             const activeMode = selectedMode(lastPayload || {}).id;
-            const switching = Boolean(lastPayload?.service?.active) && activeMode === "marine_ais";
+            const switching = airbandEnabled() && Boolean(lastPayload?.service?.active) && activeMode === "marine_ais";
             runAction(switching ? "start_airband" : "start_marine");
         });
         byId("traffic-voice-start-airband")?.addEventListener("click", () => {

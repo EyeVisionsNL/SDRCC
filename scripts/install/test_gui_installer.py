@@ -57,6 +57,14 @@ class InstallerTests(unittest.TestCase):
         state.add_line("==> Preflight")
         self.assertEqual(state.percent, 94)
 
+    def test_wizard_link_uses_local_address_only(self):
+        state = gui.InstallState()
+        state.add_line("AIS setup on this machine: http://127.0.0.1:8118")
+        state.add_line("AIS setup from your browser: http://192.0.2.1:8118")
+        self.assertEqual(state.snapshot()["ais_url"], "http://127.0.0.1:8118/")
+        state.add_line("AIS setup on this machine: javascript:alert(1)")
+        self.assertEqual(state.snapshot()["ais_url"], "http://127.0.0.1:8118/")
+
     def test_selection_validation_prevents_running(self):
         state = gui.InstallState()
         with self.assertRaises(ValueError):

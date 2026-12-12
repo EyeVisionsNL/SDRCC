@@ -246,6 +246,33 @@ class WizardFlow(unittest.TestCase):
             value['receiver'] = receiver
             self.assertTrue(setup.configured(value))
 
+    def test_saved_none_is_prepared_for_later_binding(self):
+        def finish(prompt):
+            value = ready()
+            value['engine'] = 'on'
+            value['receiver'] = [{'input': 'NONE', 'rtlsdr': {'biastee': False}}]
+            self.put(value)
+            return ''
+        with patch('builtins.input', finish):
+            self.assertTrue(setup.setup())
+        self.assert_final_state()
+        value = json.loads(self.config.read_text())
+        self.assertEqual(value['receiver'], [{'input': 'RTLSDR', 'rtlsdr': {'biastee': False}}])
+        self.assertEqual(value['control']['password'], ready()['control']['password'])
+        self.assertTrue(setup.configured(value))
+
+    def test_none_requires_explicit_completed_wizard(self):
+        value = ready()
+        value['receiver'] = [{'input': 'NONE'}]
+        self.assertFalse(setup.saved_without_receiver(value))
+        value['engine'] = 'on'
+        self.assertTrue(setup.saved_without_receiver(value))
+        value['control']['wizard'] = True
+        self.assertFalse(setup.saved_without_receiver(value))
+        value['control']['wizard'] = False
+        value['receiver'][0]['serial'] = 'UNBOUND_AIS'
+        self.assertFalse(setup.saved_without_receiver(value))
+
     def test_incomplete_or_multiple_inputs_not_ready(self):
         for receiver in ([], [{'input': 'RTLSDR', 'serial': 'UNBOUND_AIS'}],
                          [{'input': 'SERIALPORT', 'serial': 'TEST'}],
