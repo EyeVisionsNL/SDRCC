@@ -1620,10 +1620,10 @@
     }
     return data;
   }
-  const marineFields = ["model","language","threads","device","enabled","denoise","vocabulary","ais_context","vocabulary_profile","custom_vocabulary"];
+  const marineFields = ["model","language","threads","device","enabled","denoise","hallucination_filter","vocabulary","ais_context","vocabulary_profile","custom_vocabulary"];
   const marineNode = id => by("marine-asr-"+id);
   let marineState=null, marineDirty=false, marineReading=false, marineSaving=false, marineMessage="";
-  const marineValue = key => ["enabled","denoise","vocabulary","ais_context"].includes(key)
+  const marineValue = key => ["enabled","denoise","hallucination_filter","vocabulary","ais_context"].includes(key)
     ? marineNode(key).checked : key==="threads" ? Number(marineNode(key).value) : marineNode(key).value;
   function paintMarineSpeech(data, force=false) {
     if(!marineState || !marineDirty || force){
@@ -1690,6 +1690,7 @@
       marineNode("model").value="small-q5_1";marineNode("threads").value=String(Math.min(2,marineState.max_threads));
       marineNode("language").value="auto";marineNode("device").value="auto";
       for(const key of ["denoise","vocabulary","ais_context"])marineNode(key).checked=false;
+      marineNode("hallucination_filter").checked=true;
       marineDirty=true;marineMessage="Baseline restored; save to apply.";paintMarineSpeech(marineState);
     });
   }

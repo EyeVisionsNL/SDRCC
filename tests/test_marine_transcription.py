@@ -88,6 +88,63 @@ class MarineTranscriptionTests(unittest.TestCase):
         with patch.object(asr, "gpu_available", return_value=True), patch.object(asr, "settings", return_value={**asr.DEFAULTS, "device": "vulkan"}), patch.object(asr.local_ai_resources, "run_tracked", side_effect=fake_run):
             self.assertEqual(asr.transcribe(b"RIFF"), {"state": "ready", "text": "Botlek"})
 
+    def test_hallucination_filter_signatures_and_safe_pass_through(self):
+        for text in ("(C) TV GELDERLAND 2021", "© TV Gelderland 2021.",
+                     "Copyright Omroep Gelderland 2024",
+                     "Ondertitels ingediend door de Amara.org-gemeenschap.",
+                     "Ondertiteling door Amara.org", "Bedankt voor het kijken!",
+                     "Thanks for watching.", "Don't forget to subscribe.",
+                     "Vielen Dank fürs Zuschauen!"):
+            with self.subTest(text=text):
+                self.assertTrue(asr.known_hallucination(text))
+                self.assertEqual(asr.transcript_result(text, asr.DEFAULTS)["state"], "no_speech")
+                self.assertNotIn("text", asr.transcript_result(text, asr.DEFAULTS))
+                self.assertEqual(asr.transcript_result(text, {**asr.DEFAULTS, "hallucination_filter": False}), {"state": "ready", "text": text})
+        for text in ("Begrepen, geen invaart, centrale geul. Oké, bedankt.",
+                     "Bedankt.", "Sector Botlek, de Roxanna komt op.",
+                     "Gelderland 2021", "TV Gelderland", "Schip Gelderland",
+                     "Sector Botlek, bedankt voor het kijken naar de radar.",
+                     "Bedankt voor het kijken! Sector Botlek, ik ga oversteken.",
+                     "Thank you, traffic control."):
+            with self.subTest(text=text):
+                self.assertFalse(asr.known_hallucination(text))
+                self.assertEqual(asr.transcript_result(text, asr.DEFAULTS), {"state": "ready", "text": text})
+        self.assertEqual(asr.transcript_result("", asr.DEFAULTS), {"state": "no_speech"})
+
+    def test_filter_runs_after_cpu_and_vulkan_inference(self):
+        def fake_run(args, **kwargs):
+            if "-ng" not in args:
+                kwargs["stderr"].write(b"whisper_backend_init_gpu: using Vulkan0 backend\n")
+            Path(args[args.index("-of") + 1] + ".txt").write_text("(C) TV GELDERLAND 2021", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0)
+        for device in ("cpu", "vulkan"):
+            for enabled in (True, False):
+                with self.subTest(device=device, enabled=enabled), patch.object(asr, "gpu_available", return_value=True), patch.object(asr, "settings", return_value={**asr.DEFAULTS, "device": device, "hallucination_filter": enabled}), patch.object(asr.local_ai_resources, "run_tracked", side_effect=fake_run):
+                    result = asr.transcribe(b"RIFF")
+                    self.assertEqual(result["state"], "no_speech" if enabled else "ready")
+
+    def test_hallucination_setting_migration(self):
+        self.assertTrue(asr.normalize_settings({"model": "small-q5_1"})["hallucination_filter"])
+        self.assertFalse(asr.normalize_settings({"hallucination_filter": False})["hallucination_filter"])
+        with self.assertRaises(ValueError):
+            asr.normalize_settings({"hallucination_filter": "false"})
+
+    def test_filtered_recording_remains_available_and_saveable(self):
+        store = MarineRecordingStore()
+        key, _ = store.observe_gated_chunk(b"\x00\x00" * 16000, 1)
+        store.finish_if_idle(2)
+        original = store.get_wav(key)
+        store.set_transcription(key, asr.transcript_result("(C) TV GELDERLAND 2021", asr.DEFAULTS))
+        self.assertEqual(store.get_wav(key), original)
+        self.assertIsNone(store.claim_transcription())
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(audio, "_marine_recordings", store), patch.object(audio, "SAVED_RECORDINGS_DIR", Path(directory)):
+                result = audio.save_recording(key)
+                self.assertEqual((Path(directory) / result["filename"]).read_bytes(), original)
+                saved = json.loads((Path(directory) / result["metadata_filename"]).read_text())
+                self.assertIn("hallucination filtered", saved["transcription"]["message"])
+                self.assertNotIn("transcript_filename", result)
+
     def test_default_settings_no_bias(self):
         self.assertFalse(asr.DEFAULTS["denoise"])
         self.assertFalse(asr.DEFAULTS["vocabulary"])

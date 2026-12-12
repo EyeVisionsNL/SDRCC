@@ -886,7 +886,7 @@
                 const body = document.createElement("div");
                 body.textContent = transcript.state === "ready" ? transcript.text
                     : transcript.state === "processing" ? "Transcribing…"
-                    : transcript.state === "no_speech" ? "No speech recognized."
+                    : transcript.state === "no_speech" ? (transcript.message || "No speech recognized.")
                     : transcript.state === "error" ? (transcript.message || "Transcription failed.")
                     : "Waiting for transcription…";
                 line.append(label, body);
