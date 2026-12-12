@@ -268,6 +268,32 @@ def wait_for_http(url):
     raise RuntimeError('AIS wizard did not become reachable; inspect journalctl -u ais-catcher.service.')
 
 
+def current_setup_code():
+    """Only accept the upstream code from the currently running AIS invocation."""
+    try:
+        invocation = state('ais-catcher.service', 'InvocationID')
+        if not re.fullmatch(r'[0-9a-fA-F]{32}', invocation) or invocation == '0' * 32:
+            return None
+        result = run('journalctl', '-b', '-u', 'ais-catcher.service',
+                     '_SYSTEMD_INVOCATION_ID=' + invocation, '--no-pager',
+                     '-o', 'cat', '--grep=setup code', check=False)
+        if result.returncode:
+            return None
+        matches = re.findall(
+            r'^Control: to set the password, use setup code ([A-Z2-9]{8})\s*$',
+            result.stdout, flags=re.MULTILINE)
+        return matches[-1] if matches else None
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return None
+
+
+def show_setup_code():
+    # GUI consumes this dedicated line before it enters the installation log.
+    # In a terminal it remains directly readable, with the journal as fallback.
+    code = current_setup_code()
+    print('AIS setup code: ' + (code or 'unavailable'), flush=True)
+
+
 def setup(non_interactive=False):
     check_reservations()
     # Fail before changing services if a stored config cannot be read safely.
@@ -306,6 +332,7 @@ def setup(non_interactive=False):
                   'The SDR serial number is optional; assign/swap receivers later in SDRCC.\n'
                   'Return here after saving. An unsaved wizard or UNBOUND input is not completion.', flush=True)
             while True:
+                show_setup_code()
                 answer = input('Enter = check saved configuration; d = defer AIS setup: ').strip().lower()
                 if answer == 'd':
                     print('DEFERRED: AIS is not ready. Resume with bash install.sh --ais-setup.')

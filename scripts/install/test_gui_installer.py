@@ -65,6 +65,34 @@ class InstallerTests(unittest.TestCase):
         state.add_line("AIS setup on this machine: javascript:alert(1)")
         self.assertEqual(state.snapshot()["ais_url"], "http://127.0.0.1:8118/")
 
+    def test_setup_code_only_visible_while_awaiting_confirmation(self):
+        state = gui.InstallState()
+        state.add_line("AIS setup code: ABCD2345")
+        self.assertIsNone(state.snapshot()["ais_setup_code"])
+        state.awaiting_ais = True
+        self.assertEqual(state.snapshot()["ais_setup_code"], "ABCD2345")
+        self.assertNotIn("ABCD2345", "\n".join(state.snapshot()["lines"]))
+        state.process = FakeProcess("")
+        state.ais_reply("")
+        self.assertIsNone(state.ais_setup_code)
+        self.assertIsNone(state.snapshot()["ais_setup_code"])
+        state.add_line("AIS setup code: EFGH6789")
+        state.awaiting_ais = True
+        self.assertEqual(state.snapshot()["ais_setup_code"], "EFGH6789")
+        state.add_line("AIS setup code: unavailable")
+        self.assertIsNone(state.snapshot()["ais_setup_code"])
+        self.assertNotIn("setup code:", "\n".join(state.snapshot()["lines"]))
+
+    def test_finished_process_clears_setup_code(self):
+        state = gui.InstallState()
+        with patch.object(gui.subprocess, "Popen", return_value=FakeProcess(
+                "AIS setup code: ABCD2345\nInstallation completed\n")):
+            state._run({"ais": True, "satellite": False, "traffic_voice": False,
+                        "radio_receiver": True})
+        self.assertTrue(state.finished)
+        self.assertIsNone(state.ais_setup_code)
+        self.assertNotIn("ABCD2345", "\n".join(state.lines))
+
     def test_selection_validation_prevents_running(self):
         state = gui.InstallState()
         with self.assertRaises(ValueError):

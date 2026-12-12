@@ -68,7 +68,11 @@ p,.hint{color:#b9ccde;line-height:1.6}
 button{border:0;border-radius:10px;background:#37bee6;color:#082337;font-weight:750;padding:13px 19px;font-size:.95rem;cursor:pointer}
 button:hover{background:#78ddf7}
 button:disabled{opacity:.45;cursor:not-allowed}
-button.secondary{background:#204762;color:#ecf8ff;border:1px solid #48718b}
+button.secondary,a.secondary{background:#204762;color:#ecf8ff;border:1px solid #48718b}
+a.secondary{display:inline-flex;align-items:center;text-decoration:none;border-radius:10px;padding:13px 19px;font-weight:750;font-size:.95rem}
+.setup-code{margin-top:13px;padding:12px;border:1px solid #48718b;border-radius:10px;background:#0a2135}
+.setup-code .row{align-items:center}.setup-code input{font:700 1.25rem ui-monospace,monospace;letter-spacing:.13em;color:#e8f4ff;background:#061522;border:1px solid #446b81;border-radius:8px;padding:10px;width:13ch;max-width:100%}
+.setup-code .hint{margin:6px 0 0}
 .preview-label{display:inline-block;background:#12334d;color:#7fe0ff;border:1px solid #42afd2;padding:5px 10px;border-radius:8px;font-size:.8rem;font-weight:750;margin-top:8px}
 .preview-panel{background:#172f49;border-color:#3e8aab}
 .actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:16px}
@@ -121,6 +125,12 @@ not a precise time estimate.</p>
 Choose one RTL-SDR input (or NONE if no receiver is connected) and save with <strong>Save &amp; Close</strong>.
 <strong>An SDR serial number is optional</strong>; you can assign or change the
 receiver binding later in SDRCC. Then click <strong>Verify AIS setup</strong> here.</div>
+<div id="aisCodePanel" class="setup-code hidden">
+<strong>AIS-catcher setup code</strong>
+<div class="row"><input id="aisCode" aria-label="AIS-catcher setup code" readonly autocomplete="off" spellcheck="false">
+<button class="secondary" id="copyAisCode" type="button" disabled>Copy setup code</button></div>
+<p class="hint" id="aisCodeHelp" aria-live="polite"></p>
+</div>
 <div class="actions">
 <a class="secondary hidden" id="aisWizardLink" target="_blank" rel="noopener noreferrer">Open AIS wizard ↗</a>
 <button id="verify" disabled>Verify AIS setup</button>
@@ -167,6 +177,7 @@ const by = id => document.getElementById(id);
 let lastLogs = "";
 let finished = false;
 let closing = false;
+let displayedCode = "";
 async function refresh() {
  if (closing) return;
  try {
@@ -189,6 +200,19 @@ async function refresh() {
   const wizardLink = by("aisWizardLink");
   wizardLink.classList.toggle("hidden", !s.ais_url || !s.awaiting_ais || preview);
   if (s.ais_url) wizardLink.href = s.ais_url;
+  const showCode = s.awaiting_ais && !s.finished;
+  const code = showCode ? (s.ais_setup_code || "") : "";
+  by("aisCodePanel").classList.toggle("hidden", !showCode);
+  if (displayedCode !== code) {
+   displayedCode = code;
+   by("aisCode").value = code;
+   by("copyAisCode").textContent = "Copy setup code";
+  }
+  by("copyAisCode").disabled = !code;
+  by("aisCode").classList.toggle("hidden", !code);
+  by("aisCodeHelp").textContent = preview ? "Example code only — no real AIS credentials." :
+   (code ? "Paste this code in the AIS-catcher wizard when setting your password." :
+    "No setup code reported for this session. If the wizard requires one, check the AIS-catcher journal in the terminal.");
   by("verify").disabled = !s.awaiting_ais;
   by("defer").disabled = !s.awaiting_ais;
   by("aisHelp").textContent = preview ?
@@ -216,6 +240,24 @@ by("start").onclick = async () => {
   by("progress").classList.remove("hidden");
   await refresh();
  } catch (error) { alert(error.message); by("start").disabled = false; }
+};
+by("copyAisCode").onclick = async () => {
+ const field = by("aisCode");
+ if (!field.value) return;
+ try {
+  await navigator.clipboard.writeText(field.value);
+  by("copyAisCode").textContent = "Copied ✓";
+ } catch (_) {
+  field.focus();
+  field.select();
+  try {
+   if (document.execCommand("copy")) {
+    by("copyAisCode").textContent = "Copied ✓";
+    return;
+   }
+  } catch (_) {}
+  by("copyAisCode").textContent = "Press Ctrl+C";
+ }
 };
 by("verify").onclick = async () => {
  try { await api("/api/ais/check", {}); await refresh(); }
@@ -245,6 +287,7 @@ class InstallState:
         self.awaiting_ais = False
         self.ais_stage = False
         self.ais_url = None
+        self.ais_setup_code = None
         self.exit_code = None
         self.percent = 0
         self.stage = "Choose features"
@@ -260,6 +303,8 @@ class InstallState:
                 "awaiting_ais": self.awaiting_ais,
                 "ais_stage": self.ais_stage,
                 "ais_url": self.ais_url,
+                "ais_setup_code": ("DEMO2345" if self.preview else self.ais_setup_code)
+                if self.awaiting_ais and not self.finished else None,
                 "exit_code": self.exit_code,
                 "percent": self.percent,
                 "stage": self.stage,
@@ -271,6 +316,11 @@ class InstallState:
         if not clean:
             return
         with self.lock:
+            # Never include setup credentials in the general log stream.
+            if clean.startswith("AIS setup code:"):
+                code = clean.removeprefix("AIS setup code:").strip()
+                self.ais_setup_code = code if re.fullmatch(r"[A-Z2-9]{8}", code) else None
+                return
             self.lines.append(clean[-5000:])
             match = re.fullmatch(r"AIS setup on this machine: (http://(?:[0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5})", clean)
             if match:
@@ -383,6 +433,7 @@ class InstallState:
         with self.lock:
             self.finished = True
             self.awaiting_ais = False
+            self.ais_setup_code = None
             self.exit_code = result
             if result == 0:
                 self.percent = 100
@@ -415,6 +466,7 @@ class InstallState:
             self.process.stdin.write((answer + "\n").encode("utf-8"))
             self.process.stdin.flush()
             self.awaiting_ais = False
+            self.ais_setup_code = None
             self.stage = "Verifying AIS-catcher setup" if not answer else "Deferring AIS-catcher setup"
 
 
