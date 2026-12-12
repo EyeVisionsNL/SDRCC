@@ -46,8 +46,28 @@ class MarineTranscriptionTests(unittest.TestCase):
             self.assertEqual(kwargs["group"], "asr")
             Path(args[args.index("-of") + 1] + ".txt").write_text("Verkeerspost Rotterdam", encoding="utf-8")
             return subprocess.CompletedProcess(args, 0)
-        with patch.object(asr.local_ai_resources, "run_tracked", side_effect=fake_run), patch.object(asr, "spelling_prompt", return_value="VHF, Botlek."):
+        with patch.object(asr.local_ai_resources, "run_tracked", side_effect=fake_run), patch.object(asr, "settings", return_value=dict(asr.DEFAULTS)), patch.object(asr, "spelling_prompt", return_value="VHF, Botlek."):
             self.assertEqual(asr.transcribe(b"RIFF"), {"state": "ready", "text": "Verkeerspost Rotterdam"})
+
+    def test_default_settings_no_bias(self):
+        self.assertFalse(asr.DEFAULTS["denoise"])
+        self.assertFalse(asr.DEFAULTS["vocabulary"])
+        self.assertFalse(asr.DEFAULTS["ais_context"])
+        self.assertEqual(asr.spelling_prompt(asr.DEFAULTS), "")
+        with self.assertRaises(ValueError):
+            asr.normalize_settings({"threads": 99})
+        with self.assertRaises(ValueError):
+            asr.normalize_settings({"model": "../../wrong"})
+
+    def test_settings_persist(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(asr, "RUNTIME", root), patch.object(asr, "SETTINGS", root/"settings.json"), patch.object(asr, "ENABLED", root/"enabled"):
+                prefs = {**asr.DEFAULTS, "threads": 1, "language": "nl", "enabled": False}
+                asr.save_settings(prefs)
+                self.assertEqual(asr.settings()["language"], "nl")
+                self.assertFalse(asr.settings()["denoise"])
+                self.assertFalse(asr.ENABLED.exists())
 
     def test_cli_timeout(self):
         with patch.object(asr.local_ai_resources, "run_tracked", side_effect=subprocess.TimeoutExpired("whisper", 180)), patch.object(asr, "spelling_prompt", return_value="VHF."):

@@ -1,7 +1,12 @@
 """Optional offline Marine replay transcription; never controls a receiver."""
 from __future__ import annotations
 
+import hashlib
 import io
+import json
+import shutil
+import threading
+import urllib.request
 import logging
 import re
 import wave
@@ -16,7 +21,134 @@ from core import local_ai_resources, traffic_voice_denoise
 
 LOG = logging.getLogger(__name__)
 RUNTIME = Path(__file__).resolve().parents[1] / "data" / "traffic_voice" / "whisper"
-MODEL = RUNTIME / "ggml-small-q5_1.bin"
+SETTINGS = RUNTIME / "settings.json"
+MODELS = {
+    "base": ("ggml-base.bin", "465707469ff3a37a2b9b8d8f89f2f99de7299dac", 142),
+    "small-q5_1": ("ggml-small-q5_1.bin", "6fe57ddcfdd1c6b07cdcc73aaf620810ce5fc771", 182),
+    "medium": ("ggml-medium.bin", "fd9727b6e1217c2f614f9b698455c4ffd82463b4", 1536),
+    "large-v3-turbo-q5_0": ("ggml-large-v3-turbo-q5_0.bin", "e050f7970618a659205450ad97eb95a18d69c9ee", 547),
+}
+DEFAULTS = {"model": "small-q5_1", "threads": 2, "language": "auto",
+            "denoise": False, "vocabulary": False, "ais_context": False}
+_LOCK = threading.RLock()
+_download = None
+
+def max_threads():
+    return min(6, os.cpu_count() or 1)
+
+def normalize_settings(data):
+    if not isinstance(data, dict):
+        raise ValueError("Invalid settings.")
+    result = dict(DEFAULTS)
+    result.update(data)
+    if set(result) != set(DEFAULTS):
+        raise ValueError("Unknown speech recognition setting.")
+    if not isinstance(result["model"], str) or result["model"] not in MODELS:
+        raise ValueError("Unknown Whisper model.")
+    if type(result["threads"]) is not int or not 1 <= result["threads"] <= max_threads():
+        raise ValueError("Invalid CPU thread count.")
+    if result["language"] not in ("auto", "nl", "en", "de"):
+        raise ValueError("Invalid language.")
+    if any(type(result[key]) is not bool for key in ("denoise", "vocabulary", "ais_context")):
+        raise ValueError("Invalid toggle.")
+    return result
+
+def settings():
+    try:
+        return normalize_settings(json.loads(SETTINGS.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {**DEFAULTS, "threads": min(DEFAULTS["threads"], max_threads())}
+
+def model_path(model):
+    return RUNTIME / MODELS[model][0]
+
+def save_settings(data):
+    if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+        raise ValueError("Invalid enabled setting.")
+    enabled = data["enabled"]
+    prefs = normalize_settings({k: v for k, v in data.items() if k != "enabled"})
+    with _LOCK:
+        if enabled and (not CLI.is_file() or not os.access(CLI, os.X_OK) or not model_path(prefs["model"]).is_file()):
+            raise ValueError("Install the selected model and Whisper engine first.")
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=RUNTIME, delete=False) as handle:
+            temp = Path(handle.name)
+            try:
+                json.dump(prefs, handle, indent=2)
+                handle.flush()
+                os.replace(temp, SETTINGS)
+            finally:
+                temp.unlink(missing_ok=True)
+        if enabled:
+            ENABLED.touch()
+        else:
+            ENABLED.unlink(missing_ok=True)
+
+def model_status():
+    with _LOCK:
+        return {"settings": settings(), "enabled": ENABLED.is_file(),
+                "engine_installed": CLI.is_file() and os.access(CLI, os.X_OK),
+                "max_threads": max_threads(),
+                "models": {key: {"installed": model_path(key).is_file(), "mib": row[2]}
+                           for key, row in MODELS.items()},
+                "download": dict(_download) if _download else None}
+
+def start_download(model):
+    global _download
+    if not isinstance(model, str) or model not in MODELS:
+        raise ValueError("Unknown model.")
+    with _LOCK:
+        if not CLI.is_file() or not os.access(CLI, os.X_OK):
+            raise ValueError("Install the Whisper engine first.")
+        if _download and _download["state"] == "downloading":
+            raise ValueError("A model is already downloading.")
+        if model_path(model).is_file():
+            raise ValueError("Model is already installed.")
+        if shutil.disk_usage(RUNTIME).free < (MODELS[model][2] + 256) * 1024**2:
+            raise ValueError("Insufficient free disk space.")
+        _download = {"model": model, "state": "downloading", "percent": 0}
+        try:
+            threading.Thread(target=_download_model, args=(model,), daemon=True,
+                             name="marine-model-download").start()
+        except RuntimeError:
+            _download = None
+            raise
+
+def _download_model(model):
+    filename, expected, mib = MODELS[model]
+    target = model_path(model)
+    part = target.with_suffix(".bin.part")
+    try:
+        digest = hashlib.sha1()
+        count = 0
+        limit = (mib + 128) * 1024**2
+        url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + filename
+        with urllib.request.urlopen(url, timeout=30) as response, part.open("wb") as out:
+            total = int(response.headers.get("Content-Length") or mib * 1024**2)
+            deadline = time.monotonic() + 3600
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                count += len(block)
+                if count > limit or time.monotonic() > deadline:
+                    raise RuntimeError("Model download exceeded limit.")
+                digest.update(block)
+                out.write(block)
+                with _LOCK:
+                    _download["percent"] = min(99, int(100 * count / max(1, total)))
+        if digest.hexdigest() != expected:
+            raise RuntimeError("Model checksum mismatch.")
+        os.replace(part, target)
+        with _LOCK:
+            _download.update(state="ready", percent=100)
+    except Exception as error:
+        LOG.warning("Whisper model download failed: %s", error)
+        with _LOCK:
+            _download.update(state="error", error=str(error)[:200])
+    finally:
+        part.unlink(missing_ok=True)
+
 CLI = RUNTIME / "src" / "build" / "bin" / "whisper-cli"
 ENABLED = RUNTIME / "enabled"
 THREADS = 2
@@ -28,11 +160,12 @@ MAX_AIS_DISTANCE_NM = 5
 
 
 def status() -> dict[str, Any]:
-    installed = CLI.is_file() and os.access(CLI, os.X_OK) and MODEL.is_file()
+    prefs = settings()
+    installed = CLI.is_file() and os.access(CLI, os.X_OK) and model_path(prefs["model"]).is_file()
     enabled = ENABLED.is_file()
     return {"installed": installed, "enabled": enabled,
-            "available": installed and enabled, "model": "small-q5_1",
-            "threads": THREADS}
+            "available": installed and enabled, "model": prefs["model"],
+            "threads": prefs["threads"]}
 
 
 def ais_names(payload: Any) -> list[str]:
@@ -58,15 +191,17 @@ def ais_names(payload: Any) -> list[str]:
     return names
 
 
-def spelling_prompt() -> str:
-    try:
-        from core import receiver_monitor
-        payload, _ = receiver_monitor._read_ais_ships()
-        names = ais_names(payload)
-    except Exception:
-        LOG.debug("AIS spelling context unavailable", exc_info=True)
-        names = []
-    return MARITIME_TERMS + (" " + ", ".join(names) + "." if names else "")
+def spelling_prompt(prefs) -> str:
+    names = []
+    if prefs["ais_context"]:
+        try:
+            from core import receiver_monitor
+            payload, _ = receiver_monitor._read_ais_ships()
+            names = ais_names(payload)
+        except Exception:
+            LOG.debug("AIS spelling context unavailable", exc_info=True)
+    terms = MARITIME_TERMS if prefs["vocabulary"] else ""
+    return " ".join(part for part in (terms, ", ".join(names) + "." if names else "") if part)
 
 
 def preprocess(wav: bytes) -> bytes:
@@ -107,12 +242,15 @@ def transcribe(wav: bytes) -> dict[str, str]:
         with tempfile.TemporaryDirectory(prefix="sdrcc-marine-asr-") as directory:
             source = Path(directory) / "clip.wav"
             output = Path(directory) / "transcript"
-            source.write_bytes(preprocess(wav))
+            prefs = settings()
+            source.write_bytes(preprocess(wav) if prefs["denoise"] else wav)
+            prompt = spelling_prompt(prefs)
+            prompt_args = ["--prompt", prompt] if prompt else []
             with (Path(directory) / "whisper.log").open("wb") as error_log:
                 result = local_ai_resources.run_tracked(
-                    ["/usr/bin/nice", "-n", "10", str(CLI), "-m", str(MODEL),
-                     "-f", str(source), "-t", str(THREADS), "-l", "auto",
-                     "-ng", "-nt", "--prompt", spelling_prompt(), "-otxt", "-of", str(output)],
+                    ["/usr/bin/nice", "-n", "10", str(CLI), "-m", str(model_path(prefs["model"])),
+                     "-f", str(source), "-t", str(prefs["threads"]), "-l", prefs["language"],
+                     "-ng", "-nt", *prompt_args, "-otxt", "-of", str(output)],
                     group="asr",
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                     stderr=error_log, timeout=TIMEOUT, check=False,

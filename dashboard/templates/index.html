@@ -2044,6 +2044,35 @@
                 </div>
                 <p class="ai-note">Optional AI · Thinking off · Reception always has priority. No live data or receiver controls.</p>
             </section>
+            {% if features.traffic_voice|default(false) %}
+            <section class="ai-card ai-settings" id="marine-asr-settings" aria-labelledby="marine-asr-title">
+                <div class="ai-heading"><h3 id="marine-asr-title">🎙 Marine Speech Recognition</h3></div>
+                <p class="ai-subtitle" id="marine-asr-status" role="status">Reading settings…</p>
+                <div class="ai-settings-fields">
+                    <label class="ai-field ai-wide"><span>Whisper model</span><select id="marine-asr-model" disabled>
+                        <option value="base">Base · Fast · 142 MiB</option>
+                        <option value="small-q5_1">Small Q5 · Balanced · 182 MiB</option>
+                        <option value="medium">Medium · High accuracy · 1.5 GiB</option>
+                        <option value="large-v3-turbo-q5_0">Large V3 Turbo Q5 · Experimental · 547 MiB</option>
+                    </select></label>
+                    <label class="ai-field"><span>Language</span><select id="marine-asr-language" disabled>
+                        <option value="auto">Automatic</option><option value="nl">Dutch</option><option value="en">English</option><option value="de">German</option>
+                    </select></label>
+                    <label class="ai-field"><span>CPU threads</span><select id="marine-asr-threads" disabled></select></label>
+                    <label class="ai-wide"><input type="checkbox" id="marine-asr-enabled" disabled> Enable automatic transcription</label>
+                    <label class="ai-wide"><input type="checkbox" id="marine-asr-denoise" disabled> SpeexDSP noise reduction</label>
+                    <label class="ai-wide"><input type="checkbox" id="marine-asr-vocabulary" disabled> Maritime vocabulary</label>
+                    <label class="ai-wide"><input type="checkbox" id="marine-asr-ais_context" disabled> Live AIS vessel context</label>
+                </div>
+                <progress id="marine-asr-download-progress" max="100" value="0" hidden></progress>
+                <div class="ai-settings-footer">
+                    <button class="control-button ai-secondary" type="button" id="marine-asr-download" disabled>Download selected model</button>
+                    <button class="control-button ai-secondary" type="button" id="marine-asr-save" disabled>Save settings</button>
+                    <button class="control-button ai-secondary" type="button" id="marine-asr-reset" disabled>Reset test settings</button>
+                </div>
+                <p class="ai-note">Changes apply to the next transcription. Original recordings and ATIS are unchanged. AIS context can bias recognition. Downloaded models are never selected automatically.</p>
+            </section>
+            {% endif %}
             <section class="ai-card ai-resource-card" id="local-ai-resource-usage" aria-labelledby="local-ai-resource-title">
                 <div class="ai-heading"><h3 id="local-ai-resource-title">Resource Usage</h3></div>
                 <p class="ai-subtitle ai-resource-group ai-resource-model">Local AI · Last inference peak</p>

@@ -1548,7 +1548,7 @@
     focusFeedOnce=!!focusedFeedId;
     if(focusedFeedId)feedCategory.value="all";
     view = next;
-    if(next==="settings")void refreshResources();
+    if(next==="settings"){void refreshResources();void refreshMarineSpeech();}
     overview.hidden=next!=="overview";settingsView.hidden=next!=="settings";
     by("local-ai-ask-view").hidden = next !== "ask";
     inspectView.hidden = next === "ask" || isOverviewView();
@@ -1619,6 +1619,71 @@
       throw error;
     }
     return data;
+  }
+  const marineFields = ["model","language","threads","enabled","denoise","vocabulary","ais_context"];
+  const marineNode = id => by("marine-asr-"+id);
+  let marineState=null, marineDirty=false, marineReading=false, marineSaving=false, marineMessage="";
+  const marineValue = key => ["enabled","denoise","vocabulary","ais_context"].includes(key)
+    ? marineNode(key).checked : key==="threads" ? Number(marineNode(key).value) : marineNode(key).value;
+  function paintMarineSpeech(data, force=false) {
+    if(!marineState || !marineDirty || force){
+      const threads=marineNode("threads");
+      threads.replaceChildren(...Array.from({length:data.max_threads},(_,i)=>{
+        const option=document.createElement("option");option.value=String(i+1);option.textContent=String(i+1);return option;
+      }));
+      for(const key of marineFields){
+        const value=key==="enabled"?data.enabled:data.settings[key];
+        if(typeof value==="boolean")marineNode(key).checked=value;else marineNode(key).value=String(value);
+      }
+    }
+    marineState=data;
+    for(const key of marineFields)marineNode(key).disabled=marineSaving;
+    const model=marineValue("model");
+    const installed=!!data.models[model]?.installed;
+    const transfer=data.download;
+    const downloading=transfer?.state==="downloading";
+    marineNode("download").disabled=marineSaving||downloading||installed||!data.engine_installed;
+    marineNode("save").disabled=marineSaving||!marineDirty||(marineValue("enabled")&&(!installed||!data.engine_installed));
+    marineNode("reset").disabled=marineSaving;
+    const progress=marineNode("download-progress");
+    progress.hidden=!downloading;progress.value=transfer?.percent||0;
+    const state=!data.engine_installed?"Whisper engine not installed. Run prepare_marine_whisper.sh first."
+      : downloading?"Downloading "+transfer.model+" · "+transfer.percent+"%"
+      : transfer?.state==="error"?"Download failed: "+transfer.error
+      : !installed?"Selected model is not installed."
+      : data.enabled?"Active model: "+data.settings.model+" · "+data.settings.threads+" threads":"Speech recognition disabled.";
+    marineNode("status").textContent=state+(marineDirty?" · Unsaved changes.":"")+(marineMessage?" · "+marineMessage:"");
+  }
+  async function refreshMarineSpeech(){
+    if(!marineNode("settings")||view!=="settings"||!visible()||document.hidden||marineReading||marineSaving)return;
+    marineReading=true;
+    try{const data=await api("marine-speech");if(!marineSaving)paintMarineSpeech(data);}
+    catch(err){marineNode("status").textContent=err.message;}
+    finally{marineReading=false;}
+  }
+  async function marineAction(action){
+    if(!marineState||marineSaving)return;
+    const prefs=Object.fromEntries(marineFields.map(key=>[key,marineValue(key)]));
+    if(action==="download"&&!confirm("Download "+prefs.model+" ("+marineState.models[prefs.model].mib+" MiB)?"))return;
+    marineSaving=true;marineMessage="";paintMarineSpeech(marineState);
+    try{
+      const data=await api("marine-speech",action==="save"?{action,settings:prefs}:{action,model:prefs.model});
+      if(action==="save"){marineDirty=false;marineMessage="Settings saved.";}
+      else marineMessage="Download requested. Save settings to activate the model after download.";
+      marineSaving=false;paintMarineSpeech(data,action==="save");
+    }catch(err){marineSaving=false;marineMessage=err.message;paintMarineSpeech(marineState);}
+  }
+  if(marineNode("settings")){
+    for(const key of marineFields)marineNode(key).addEventListener("change",()=>{marineDirty=true;marineMessage="";if(marineState)paintMarineSpeech(marineState);});
+    marineNode("save").addEventListener("click",()=>marineAction("save"));
+    marineNode("download").addEventListener("click",()=>marineAction("download"));
+    marineNode("reset").addEventListener("click",()=>{
+      if(!marineState)return;
+      marineNode("model").value="small-q5_1";marineNode("threads").value=String(Math.min(2,marineState.max_threads));
+      marineNode("language").value="auto";
+      for(const key of ["denoise","vocabulary","ais_context"])marineNode(key).checked=false;
+      marineDirty=true;marineMessage="Baseline restored; save to apply.";paintMarineSpeech(marineState);
+    });
   }
   let resourceReading = false;
   function paintResources(data) {
@@ -1905,6 +1970,7 @@
   });
   render();
   setInterval(refreshResources, 2000);
+  setInterval(refreshMarineSpeech, 2000);
   if (visible()) refresh();
   updateAnomalyBadge();
   setInterval(()=>{if(!document.hidden){updateAnomalyBadge();updateReplayLinks();void refreshReplayAvailability();}},30000);

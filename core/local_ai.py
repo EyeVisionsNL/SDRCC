@@ -797,6 +797,38 @@ def api_status():
     return jsonify(status())
 
 
+@bp.get("/api/local-ai/marine-speech")
+def api_marine_speech():
+    from core import marine_transcription
+    if not features.get_features().get("traffic_voice", False):
+        return jsonify(error="Traffic Voice is not installed."), 404
+    response = jsonify(marine_transcription.model_status())
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@bp.post("/api/local-ai/marine-speech")
+def api_marine_speech_change():
+    from core import marine_transcription
+    if not change_allowed():
+        return jsonify(error="Invalid request origin or format."), 403
+    if not features.get_features().get("traffic_voice", False):
+        return jsonify(error="Traffic Voice is not installed."), 404
+    body = request.get_json(silent=True)
+    try:
+        if not isinstance(body, dict):
+            raise ValueError("Invalid request.")
+        if body.get("action") == "download":
+            marine_transcription.start_download(body.get("model"))
+        elif body.get("action") == "save":
+            marine_transcription.save_settings(body.get("settings"))
+        else:
+            raise ValueError("Unknown action.")
+        return jsonify(marine_transcription.model_status())
+    except (ValueError, OSError, RuntimeError) as error:
+        return jsonify(error=str(error)), 400
+
+
 @bp.get("/api/local-ai/resources")
 def api_resources():
     data = local_ai_resources.snapshot()
