@@ -283,6 +283,13 @@ class MarineRecordingStore:
                     clip["transcription"] = dict(result)
                     return
 
+    def get_transcription(self, recording_id: str) -> dict[str, Any]:
+        with self._lock:
+            for clip in self._completed:
+                if clip["id"] == recording_id:
+                    return dict(clip.get("transcription") or {})
+        return {}
+
     def get_wav(self, recording_id: str) -> bytes | None:
         with self._lock:
             clip = next(
@@ -691,6 +698,8 @@ def save_recording(recording_id: str, metadata: dict[str, Any] | None = None) ->
         "frequency_mhz": metadata.get("frequency_mhz"),
         "atis": metadata.get("atis") if isinstance(metadata.get("atis"), dict) else {},
         "ais_match": metadata.get("ais_match") if isinstance(metadata.get("ais_match"), dict) else {},
+        # Only the server-owned transcript for this exact recording is saved.
+        "transcription": _marine_recordings.get_transcription(recording_id),
     }
     stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
     mmsi = str((safe["ais_match"] or {}).get("mmsi") or "")
@@ -701,10 +710,16 @@ def save_recording(recording_id: str, metadata: dict[str, Any] | None = None) ->
     json_path = SAVED_RECORDINGS_DIR / f"{stem}.json"
     wav_path.write_bytes(wav)
     json_path.write_text(json.dumps(safe, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {
+    result = {
         "ok": True, "recording_id": recording_id, "filename": wav_path.name,
         "metadata_filename": json_path.name, "saved_at": safe["saved_at"],
     }
+    transcript = safe["transcription"]
+    if transcript.get("state") == "ready" and transcript.get("text"):
+        text_path = SAVED_RECORDINGS_DIR / f"{stem}.txt"
+        text_path.write_text("AI TRANSCRIPT (UNVERIFIED)\n\n" + transcript["text"] + "\n", encoding="utf-8")
+        result["transcript_filename"] = text_path.name
+    return result
 
 
 class MarineSpeechFilter:

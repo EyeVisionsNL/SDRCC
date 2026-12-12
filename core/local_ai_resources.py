@@ -14,8 +14,8 @@ import threading
 import time
 
 _LOCK = threading.Lock()
-_ACTIVE = {"ai": {}, "voice": {}}
-_LAST = {"ai": None, "voice": None}
+_ACTIVE = {"ai": {}, "voice": {}, "asr": {}}
+_LAST = {"ai": None, "voice": None, "asr": None}
 _INTERVAL = 0.5
 
 
@@ -124,8 +124,14 @@ def snapshot():
 
 def run_voice(args, *, timeout, check=False, input=None, **kwargs):
     """Equivalent to the existing bounded subprocess.run calls, with sampling."""
+    return run_tracked(args, group="voice", timeout=timeout, check=check, input=input, **kwargs)
+
+
+def run_tracked(args, *, group, timeout, check=False, input=None, **kwargs):
+    if group not in _ACTIVE:
+        raise ValueError("Unknown resource group")
     with subprocess.Popen(args, **kwargs) as process:
-        sample = start(process, "voice")
+        sample = start(process, group)
         try:
             try:
                 stdout, stderr = process.communicate(input=input, timeout=timeout)

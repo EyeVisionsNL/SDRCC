@@ -1637,6 +1637,7 @@
     };
     peak("peak",data?.ai);
     peak("voice-peak",data?.voice);
+    if (by("local-ai-resource-asr-peak-cpu")) peak("asr-peak",data?.asr);
     set("host-ram", ram(data?.ram_bytes));
   }
   async function refreshResources() {

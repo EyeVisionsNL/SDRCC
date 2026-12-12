@@ -2056,7 +2056,12 @@
                     <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-voice-peak-cpu">—</strong><progress id="local-ai-resource-voice-peak-cpu-bar" max="100" value="0" aria-label="Voice peak CPU" hidden></progress></div>
                     <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-voice-peak-ram">—</strong><progress id="local-ai-resource-voice-peak-ram-bar" max="100" value="0" aria-label="Voice peak RAM" hidden></progress></div>
                 </div>
-                <p class="ai-note" title="Sampled engine-process CPU and resident RAM only. CPU percentage of total host capacity. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next synthesis or inference. Cached audio needs no speech engine.</p>
+                <p class="ai-subtitle ai-resource-group ai-resource-model">Marine Speech Recognition · Last transcription peak</p>
+                <div class="ai-metrics">
+                    <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-asr-peak-cpu">—</strong><progress id="local-ai-resource-asr-peak-cpu-bar" max="100" value="0" aria-label="Whisper peak CPU" hidden></progress></div>
+                    <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-asr-peak-ram">—</strong><progress id="local-ai-resource-asr-peak-ram-bar" max="100" value="0" aria-label="Whisper peak RAM" hidden></progress></div>
+                </div>
+                <p class="ai-note" title="Sampled engine-process CPU and resident RAM only. CPU percentage of total host capacity. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next completed engine job. Cached audio needs no speech engine.</p>
             </section>
         </div>
         <section class="ai-card ai-observer" id="local-ai-inspect-view" hidden aria-labelledby="local-ai-inspect-title">

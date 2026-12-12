@@ -1,10 +1,15 @@
 """No model download or SDR hardware required for these integration tests."""
+import io
+import json
 import subprocess
+import tempfile
+import wave
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from core import marine_transcription as asr
+from core import traffic_voice_audio as audio
 from core.traffic_voice_audio import MarineRecordingStore
 
 
@@ -37,14 +42,56 @@ class MarineTranscriptionTests(unittest.TestCase):
             self.assertEqual(args[:3], ["/usr/bin/nice", "-n", "10"])
             self.assertEqual(args[args.index("-t") + 1], "2")
             self.assertEqual(args[args.index("-l") + 1], "auto")
+            self.assertEqual(args[args.index("--prompt") + 1], "VHF, Botlek.")
+            self.assertEqual(kwargs["group"], "asr")
             Path(args[args.index("-of") + 1] + ".txt").write_text("Verkeerspost Rotterdam", encoding="utf-8")
             return subprocess.CompletedProcess(args, 0)
-        with patch.object(asr.subprocess, "run", side_effect=fake_run):
+        with patch.object(asr.local_ai_resources, "run_tracked", side_effect=fake_run), patch.object(asr, "spelling_prompt", return_value="VHF, Botlek."):
             self.assertEqual(asr.transcribe(b"RIFF"), {"state": "ready", "text": "Verkeerspost Rotterdam"})
 
     def test_cli_timeout(self):
-        with patch.object(asr.subprocess, "run", side_effect=subprocess.TimeoutExpired("whisper", 180)):
+        with patch.object(asr.local_ai_resources, "run_tracked", side_effect=subprocess.TimeoutExpired("whisper", 180)), patch.object(asr, "spelling_prompt", return_value="VHF."):
             self.assertEqual(asr.transcribe(b"RIFF")["state"], "error")
+
+    def test_ais_context_only_validated_nearby(self):
+        def vessel(name, distance, age=10, validated=1):
+            return dict(shipname=name, distance_nm=distance, last_signal=age,
+                        validated=validated, lat=51.9, lon=4.3, mmsi=244123456)
+        payload = {"ships": [vessel("Nearby", 1), vessel("Far", 6),
+                            vessel("Stale", 1, 999), vessel("Unvalidated", 1, validated=0)]}
+        self.assertEqual(asr.ais_names(payload), ["NEARBY"])
+
+    def test_denoise_preserves_duration_and_original(self):
+        store = MarineRecordingStore()
+        key, _ = store.observe_gated_chunk(b"\x01\x00" * 16001, 1)
+        store.finish_if_idle(2)
+        original = store.get_wav(key)
+        class FakeDenoiser:
+            frame_bytes = 640
+            def process(self, data):
+                return bytes(len(data))
+            def close(self):
+                pass
+        with patch.object(asr.traffic_voice_denoise, "Denoiser", return_value=FakeDenoiser()):
+            cleaned = asr.preprocess(original)
+        self.assertNotEqual(cleaned, original)
+        self.assertEqual(store.get_wav(key), original)
+        with wave.open(io.BytesIO(cleaned), "rb") as handle:
+            self.assertEqual(handle.getnframes(), 16001)
+        with patch.object(asr.traffic_voice_denoise, "Denoiser", side_effect=RuntimeError("missing")):
+            self.assertEqual(asr.preprocess(original), original)
+
+    def test_save_uses_server_transcript(self):
+        store = MarineRecordingStore()
+        key, _ = store.observe_gated_chunk(b"\x00\x00" * 16000, 1)
+        store.finish_if_idle(2)
+        store.set_transcription(key, {"state": "ready", "text": "Sector Botlek"})
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(audio, "_marine_recordings", store), patch.object(audio, "SAVED_RECORDINGS_DIR", Path(directory)):
+                result = audio.save_recording(key, {"transcription": {"text": "wrong"}})
+                saved = json.loads((Path(directory) / result["metadata_filename"]).read_text())
+                self.assertEqual(saved["transcription"]["text"], "Sector Botlek")
+                self.assertIn("Sector Botlek", (Path(directory) / result["transcript_filename"]).read_text())
 
 
 if __name__ == "__main__":
