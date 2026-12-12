@@ -25,7 +25,7 @@ from core import config
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SAVED_RECORDINGS_DIR = PROJECT_ROOT / "data" / "traffic_voice" / "saved_recordings"
-from core import traffic_voice_atis, traffic_voice_denoise
+from core import traffic_voice_atis, traffic_voice_denoise, marine_transcription
 
 
 SPEECH_FILTERS = {"off": None, "light": 3800.0, "normal": 3000.0, "strong": 2400.0}
@@ -50,6 +50,7 @@ _chunks: deque[tuple[int, bytes]] = deque(maxlen=MAX_CHUNKS)
 _sequence = 0
 _listener: threading.Thread | None = None
 _recording_listener: threading.Thread | None = None
+_transcription_worker: threading.Thread | None = None
 _recording_listener_retry_at = 0.0
 _listener_error: str | None = None
 _recording_listener_error: str | None = None
@@ -255,12 +256,32 @@ class MarineRecordingStore:
                     "frequency_mhz": clip["frequency_mhz"],
                     "duration_seconds": round(pcm_size / (self.sample_rate * 2), 1),
                     "complete": "postroll" not in clip,
+                    "transcription": dict(clip.get("transcription") or {}),
                     "play_url": (
                         f"/api/traffic-voice/recordings/{clip['id']}.wav"
                         if "postroll" not in clip else None
                     ),
                 })
             return result
+
+    def claim_transcription(self) -> tuple[str, bytes] | None:
+        """Claim only a completed, currently visible clip, newest first."""
+        with self._lock:
+            visible = self.recording_count - (1 if self._active else 0)
+            if visible <= 0:
+                return None
+            for clip in reversed(list(self._completed)[-visible:]):
+                if not clip.get("transcription"):
+                    clip["transcription"] = {"state": "processing"}
+                    return clip["id"], _finite_wav(clip["pcm"], self.sample_rate)
+        return None
+
+    def set_transcription(self, recording_id: str, result: dict[str, Any]) -> None:
+        with self._lock:
+            for clip in self._completed:
+                if clip["id"] == recording_id:
+                    clip["transcription"] = dict(result)
+                    return
 
     def get_wav(self, recording_id: str) -> bytes | None:
         with self._lock:
@@ -584,8 +605,14 @@ def _listen_recordings() -> None:
 
 
 def ensure_listener() -> None:
-    global _listener, _recording_listener
+    global _listener, _recording_listener, _transcription_worker
     with _lock:
+        if _transcription_worker is None or not _transcription_worker.is_alive():
+            _transcription_worker = threading.Thread(
+                target=marine_transcription.run_worker, args=(_marine_recordings,),
+                daemon=True, name="sdrcc-marine-transcription",
+            )
+            _transcription_worker.start()
         if _listener is None or not _listener.is_alive():
             _listener = threading.Thread(
                 target=_listen,
@@ -630,6 +657,7 @@ def get_status() -> dict[str, Any]:
             "last_packet_age_seconds": round(age, 2) if age is not None else None,
             "listener_error": _listener_error,
             "marine_recordings": _marine_recordings.list_recordings(),
+            "marine_transcription": marine_transcription.status(),
             "recording_listener_error": _recording_listener_error,
             "last_recording_packet_age_seconds": (
                 round(time.time() - _last_recording_packet_epoch, 2)
