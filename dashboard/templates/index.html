@@ -921,7 +921,7 @@
             <div>
                 <span class="traffic-voice-eyebrow">VHF COMMUNICATIONS</span>
                 <h2>🎙 Traffic Voice Monitor</h2>
-                <p>Live Marine NFM or Airband AM audio, with transaction-safe switching between AIS and ADS-B context.</p>
+                <p>{% if has_adsb %}Live Marine NFM or Airband AM audio, with transaction-safe switching between AIS and ADS-B context.{% else %}Live Marine NFM audio with AIS context.{% endif %}</p>
             </div>
             <div class="traffic-voice-header-badges">
                 <span id="traffic-voice-status" class="traffic-voice-badge is-foundation">LOADING</span>
@@ -929,7 +929,7 @@
             </div>
         </section>
 
-        <section class="traffic-voice-mode-grid" aria-label="Traffic Voice modes">
+        <section class="traffic-voice-mode-grid" data-airband-enabled="{{ 'true' if has_adsb else 'false' }}" aria-label="Traffic Voice modes">
             <article class="card traffic-voice-mode" data-traffic-mode="marine_ais">
                 <div class="traffic-voice-mode-heading">
                     <span class="traffic-voice-mode-icon" aria-hidden="true">⚓</span>
@@ -954,7 +954,7 @@
                 </div>
             </article>
 
-            <article class="card traffic-voice-mode" data-traffic-mode="airband_adsb">
+            {% if has_adsb %}<article class="card traffic-voice-mode" data-traffic-mode="airband_adsb">
                 <div class="traffic-voice-mode-heading">
                     <span class="traffic-voice-mode-icon" aria-hidden="true">✈</span>
                     <div>
@@ -976,7 +976,7 @@
                 <div id="traffic-voice-channel-activity-airband" class="traffic-voice-channel-activity" data-traffic-channel-bank="airband_adsb" aria-label="Airband channel activity">
                     <p>Airband channels are loading.</p>
                 </div>
-            </article>
+            </article>{% endif %}
         </section>
 
         <section class="card traffic-voice-shared-workspace">
@@ -1056,7 +1056,7 @@
                         <option value="rnnoise">RNNoise</option>
                     </select>
                 </label>
-                <span id="traffic-voice-processing-detail">Preferences are saved separately for Marine and Airband.</span>
+                <span id="traffic-voice-processing-detail">{% if has_adsb %}Preferences are saved separately for Marine and Airband.{% else %}Marine audio preferences are saved locally.{% endif %}</span>
                 <span id="traffic-voice-audio-detail">Waiting for Voice.</span>
                 <audio id="traffic-voice-audio" preload="none"></audio>
             </div>

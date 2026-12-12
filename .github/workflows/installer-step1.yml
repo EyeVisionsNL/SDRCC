@@ -58,7 +58,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install offline test requirements
-        run: python -m pip install --disable-pip-version-check PyYAML numpy
+        run: python -m pip install --disable-pip-version-check PyYAML numpy Jinja2
       - name: Test the deferred Home Position and AIS wizard launch path
         run: python scripts/validate_installer_step1.py
       - name: Test AIS Verify without serial and installer UI

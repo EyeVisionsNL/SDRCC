@@ -47,6 +47,7 @@ class WizardFlow(unittest.TestCase):
         self.stack.enter_context(patch.object(setup, 'run', self.run_command))
         self.stack.enter_context(patch.object(setup.shutil, 'which', return_value='/usr/bin/AIS-catcher'))
         self.stack.enter_context(patch.object(setup, 'wait_for_http'))
+        self.stack.enter_context(patch.object(setup, 'current_setup_code', return_value=None))
         self.stack.enter_context(patch.object(setup.os, 'chown'))
         self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
@@ -246,6 +247,33 @@ class WizardFlow(unittest.TestCase):
             value['receiver'] = receiver
             self.assertTrue(setup.configured(value))
 
+    def test_saved_none_is_prepared_for_later_binding(self):
+        def finish(prompt):
+            value = ready()
+            value['engine'] = 'on'
+            value['receiver'] = [{'input': 'NONE', 'rtlsdr': {'biastee': False}}]
+            self.put(value)
+            return ''
+        with patch('builtins.input', finish):
+            self.assertTrue(setup.setup())
+        self.assert_final_state()
+        value = json.loads(self.config.read_text())
+        self.assertEqual(value['receiver'], [{'input': 'RTLSDR', 'rtlsdr': {'biastee': False}}])
+        self.assertEqual(value['control']['password'], ready()['control']['password'])
+        self.assertTrue(setup.configured(value))
+
+    def test_none_requires_explicit_completed_wizard(self):
+        value = ready()
+        value['receiver'] = [{'input': 'NONE'}]
+        self.assertFalse(setup.saved_without_receiver(value))
+        value['engine'] = 'on'
+        self.assertTrue(setup.saved_without_receiver(value))
+        value['control']['wizard'] = True
+        self.assertFalse(setup.saved_without_receiver(value))
+        value['control']['wizard'] = False
+        value['receiver'][0]['serial'] = 'UNBOUND_AIS'
+        self.assertFalse(setup.saved_without_receiver(value))
+
     def test_incomplete_or_multiple_inputs_not_ready(self):
         for receiver in ([], [{'input': 'RTLSDR', 'serial': 'UNBOUND_AIS'}],
                          [{'input': 'SERIALPORT', 'serial': 'TEST'}],
@@ -253,6 +281,42 @@ class WizardFlow(unittest.TestCase):
             value = ready()
             value['receiver'] = receiver
             self.assertFalse(setup.configured(value))
+
+
+class SetupCodeTests(unittest.TestCase):
+    def test_reads_only_current_service_invocation_and_latest_exact_code(self):
+        invocation = 'a' * 32
+        journal = ('Control: to set the password, use setup code ABCD2345\n'
+                   'setup code required: see the log\n'
+                   'Control: to set the password, use setup code EFGH6789\n')
+        with patch.object(setup, 'state', return_value=invocation), \
+             patch.object(setup, 'run', return_value=subprocess.CompletedProcess(
+                 [], 0, journal, '')) as run:
+            self.assertEqual(setup.current_setup_code(), 'EFGH6789')
+            self.assertIn('_SYSTEMD_INVOCATION_ID=' + invocation, run.call_args.args)
+            self.assertIn('-b', run.call_args.args)
+            self.assertIn('ais-catcher.service', run.call_args.args)
+
+    def test_missing_invocation_does_not_read_old_journal(self):
+        with patch.object(setup, 'state', return_value=''), patch.object(setup, 'run') as run:
+            self.assertIsNone(setup.current_setup_code())
+            run.assert_not_called()
+
+    def test_no_code_or_journal_error_is_nonfatal(self):
+        with patch.object(setup, 'state', return_value='a' * 32):
+            for result in (subprocess.CompletedProcess([], 0, 'setup code required: see the log', ''),
+                           subprocess.CompletedProcess([], 1, '', 'not found')):
+                with patch.object(setup, 'run', return_value=result):
+                    self.assertIsNone(setup.current_setup_code())
+            with patch.object(setup, 'run', side_effect=OSError('unavailable')):
+                self.assertIsNone(setup.current_setup_code())
+
+    def test_terminal_message_is_readable(self):
+        with patch.object(setup, 'current_setup_code', return_value='ABCD2345'):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                setup.show_setup_code()
+            self.assertEqual(output.getvalue(), 'AIS setup code: ABCD2345\n')
 
 
 class InstallerEntryPoint(unittest.TestCase):

@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -49,6 +50,9 @@ def main():
         ast.parse((ROOT / path).read_text(encoding="utf-8"))
     require(True, "all changed Python files parse")
 
+    for path in ("install.sh", "scripts/install/provision_external.sh",
+                 "scripts/install/prepare_iss_sstv_decoder.sh"):
+        require(os.access(ROOT / path, os.X_OK), path + " executable on fresh clone")
     install = (ROOT / "install.sh").read_text()
     require("1/5 Station name" not in install and "--defer --apply" in install,
             "fresh installation no longer asks five position questions")
@@ -111,7 +115,7 @@ def main():
         "SUDO_USER": "tester", "SDRCC_SETUP_DISPLAY": ":0",
         "SDRCC_SETUP_XAUTHORITY": "/home/tester/.Xauthority",
     }, clear=True):
-        with mock.patch.object(ais.shutil, "which", return_value="/usr/bin/xdg-open"), \
+        with mock.patch.object(ais.shutil, "which", side_effect=lambda name: "/usr/bin/" + name), \
              mock.patch.object(ais.pwd, "getpwnam", return_value=SimpleNamespace(
                  pw_dir="/home/tester", pw_uid=1000)), \
              mock.patch.object(ais.subprocess, "Popen") as opened:
@@ -119,11 +123,21 @@ def main():
                     "desktop wizard attempts to open as the normal user")
             command = opened.call_args.args[0]
             environment = opened.call_args.kwargs["env"]
-            require(command[:4] == ["runuser", "-u", "tester", "--"] and
+            require(command == ["runuser", "-u", "tester", "--", "/usr/bin/firefox", "http://127.0.0.1:8118/"] and
                     environment["DISPLAY"] == ":0" and
                     environment["XAUTHORITY"] == "/home/tester/.Xauthority",
                     "display and Xauthority survive sudo without opening as root")
 
+    from jinja2 import Environment
+    template = (ROOT / "dashboard/templates/index.html").read_text()
+    fragment = template.split('<section class="tab-page" id="tab-traffic-voice">', 1)[1].split('<section class="card traffic-voice-shared-workspace">', 1)[0]
+    for enabled in (True, False):
+        rendered = Environment().from_string(fragment).render(has_adsb=enabled)
+        require('data-traffic-mode="marine_ais"' in rendered and
+                ('data-traffic-mode="airband_adsb"' in rendered) == enabled and
+                ('id="traffic-voice-start-airband"' in rendered) == enabled and
+                ('data-airband-enabled="true"' in rendered) == enabled,
+                "Traffic Voice controls respect installed ADS-B: " + str(enabled))
     manifest = json.loads((ROOT / "scripts/install/update_manifest.json").read_text())
     require("install.sh" in manifest and "core/config.py" in manifest,
             "managed update manifest includes changed installer and location logic")

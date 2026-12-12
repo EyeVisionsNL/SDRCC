@@ -81,6 +81,23 @@ def configured(value):
             and receiver_configured(value))
 
 
+def saved_without_receiver(value):
+    """Recognize the upstream completed wizard with explicitly no input."""
+    control = value.get('control', {})
+    receivers = value.get('receiver')
+    if not (isinstance(control, dict)
+            and control.get('wizard') in (False, 'off', 'false')
+            and str(value.get('engine') or '').strip().lower() == 'on'
+            and isinstance(receivers, list) and len(receivers) == 1
+            and isinstance(receivers[0], dict)):
+        return False
+    receiver = receivers[0]
+    return (str(receiver.get('input') or '').strip().upper() == 'NONE'
+            and not str(receiver.get('serial') or '').strip()
+            and receiver.get('active') is not False
+            and str(receiver.get('active', '')).strip().lower() not in ('off', 'false'))
+
+
 def wizard_saved(value):
     """Detect Save & Close when upstream leaves wizard=true behind."""
     return (receiver_configured(value)
@@ -199,7 +216,11 @@ def open_local_wizard(url):
     if not (display or wayland):
         print('AIS wizard: open the address above in your browser.', flush=True)
         return False
-    if not shutil.which('xdg-open') or not shutil.which('runuser'):
+    # xdg-open can hand an HTTP response to a text editor in a sudo-launched
+    # desktop session. Prefer a real browser executable when available.
+    browser = next((path for name in ('firefox', 'google-chrome', 'chromium', 'chromium-browser', 'xdg-open')
+                    if (path := shutil.which(name))), None)
+    if not browser or not shutil.which('runuser'):
         print('AIS wizard: open the address above in your browser.', flush=True)
         return False
     try:
@@ -221,7 +242,7 @@ def open_local_wizard(url):
         else:
             env.pop('XDG_RUNTIME_DIR', None)
         subprocess.Popen(
-            ['runuser', '-u', login, '--', 'xdg-open', url],
+            ['runuser', '-u', login, '--', browser, url],
             env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -247,6 +268,32 @@ def wait_for_http(url):
     raise RuntimeError('AIS wizard did not become reachable; inspect journalctl -u ais-catcher.service.')
 
 
+def current_setup_code():
+    """Only accept the upstream code from the currently running AIS invocation."""
+    try:
+        invocation = state('ais-catcher.service', 'InvocationID')
+        if not re.fullmatch(r'[0-9a-fA-F]{32}', invocation) or invocation == '0' * 32:
+            return None
+        result = run('journalctl', '-b', '-u', 'ais-catcher.service',
+                     '_SYSTEMD_INVOCATION_ID=' + invocation, '--no-pager',
+                     '-o', 'cat', '--grep=setup code', check=False)
+        if result.returncode:
+            return None
+        matches = re.findall(
+            r'^Control: to set the password, use setup code ([A-Z2-9]{8})\s*$',
+            result.stdout, flags=re.MULTILINE)
+        return matches[-1] if matches else None
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return None
+
+
+def show_setup_code():
+    # GUI consumes this dedicated line before it enters the installation log.
+    # In a terminal it remains directly readable, with the journal as fallback.
+    code = current_setup_code()
+    print('AIS setup code: ' + (code or 'unavailable'), flush=True)
+
+
 def setup(non_interactive=False):
     check_reservations()
     # Fail before changing services if a stored config cannot be read safely.
@@ -262,11 +309,11 @@ def setup(non_interactive=False):
     try:
         quiet_receivers()
         value = read_config()
-        if non_interactive and not configured(value):
+        if non_interactive and not (configured(value) or saved_without_receiver(value)):
             print('DEFERRED: AIS wizard requires a browser. Resume with bash install.sh --ais-setup.')
             return False
         prepare_managed_service()
-        if not configured(value):
+        if not (configured(value) or saved_without_receiver(value)):
             value.setdefault('config', 'aiscatcher')
             value.setdefault('version', 1)
             value['engine'] = 'off'
@@ -280,17 +327,18 @@ def setup(non_interactive=False):
             url = listener()
             wait_for_http(url)
             open_local_wizard(url)
-            print('Complete the AIS-catcher wizard: choose one RTL-SDR, your password and desired outputs.\n'
+            print('Complete the AIS-catcher wizard: choose RTL-SDR (or NONE without hardware), your password and desired outputs.\n'
                   'Use Save & Close. If necessary reopen Setup Wizard in the System panel.\n'
                   'The SDR serial number is optional; assign/swap receivers later in SDRCC.\n'
                   'Return here after saving. An unsaved wizard or UNBOUND input is not completion.', flush=True)
             while True:
+                show_setup_code()
                 answer = input('Enter = check saved configuration; d = defer AIS setup: ').strip().lower()
                 if answer == 'd':
                     print('DEFERRED: AIS is not ready. Resume with bash install.sh --ais-setup.')
                     return False
                 value = read_config()
-                if configured(value):
+                if configured(value) or saved_without_receiver(value):
                     break
                 if wizard_saved(value):
                     control = value.setdefault('control', {})
@@ -300,11 +348,18 @@ def setup(non_interactive=False):
                     save_config(value)
                     print('PASS: AIS wizard saved; normalized lingering wizard flag.')
                     break
-                print('AIS setup is incomplete: Save & Close with one active RTL-SDR input. '
+                print('AIS setup is incomplete: Save & Close with one active RTL-SDR input or NONE. '
                       'A serial number is optional; UNBOUND placeholders are not supported.')
         # Stop before saving engine=on: systemd start/stop must control reception.
         quiet_receivers()
         value = read_config()
+        if saved_without_receiver(value):
+            # Receiver assignment tooling expects one RTLSDR input. Prepare
+            # that input only after stopping every receiver service. Leave
+            # its serial empty for a later explicit SDRCC binding.
+            value['receiver'][0]['input'] = 'RTLSDR'
+            value['receiver'][0].pop('serial', None)
+            print('PASS: AIS wizard saved without hardware; RTL-SDR binding pending.')
         if not configured(value):
             raise RuntimeError('AIS configuration changed before final verification; rerun --ais-setup.')
         value['engine'] = 'on'
