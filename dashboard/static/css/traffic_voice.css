@@ -1091,3 +1091,23 @@
 .vessel-camera-player iframe { display: block; width: 100%; height: min(60vh, 560px); min-height: 260px;
     border: 0; background: #07111f; border-radius: 6px; }
 .vessel-camera-note a { color: #7dd3fc; }
+
+/* Experimental local Marine speech recognition. */
+.traffic-voice-transcript {
+    grid-column: 1 / -1;
+    min-width: 0;
+    border-top: 1px solid #26364b;
+    padding-top: 6px;
+    color: #dbeafe;
+    font-size: 0.78rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+.traffic-voice-transcript-label {
+    display: block;
+    margin-bottom: 3px;
+    color: #7dd3fc;
+    font-size: 0.61rem;
+    letter-spacing: 0.04em;
+}

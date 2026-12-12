@@ -805,6 +805,10 @@
                         : "Waiting for the next Marine transmission.";
         }
 
+        const asr = audioState.marine_transcription || {};
+        if (status && !asr.available) {
+            status.textContent += asr.installed ? " · Speech recognition disabled." : " · Speech recognition not installed.";
+        }
         list.replaceChildren();
         recordings.forEach(recording => {
             if (!recording || typeof recording.id !== "string") return;
@@ -872,6 +876,22 @@
             button.setAttribute("aria-label", (isPlaying ? "Stop replay of " : "Replay ") + channel.textContent);
             actions.append(button, saveButton);
             row.append(copy, actions);
+            const transcript = recording.transcription || {};
+            if (recording.complete && (asr.available || transcript.state)) {
+                const line = document.createElement("div");
+                line.className = "traffic-voice-transcript";
+                const label = document.createElement("span");
+                label.className = "traffic-voice-transcript-label";
+                label.textContent = "AI TRANSCRIPT · Unverified";
+                const body = document.createElement("div");
+                body.textContent = transcript.state === "ready" ? transcript.text
+                    : transcript.state === "processing" ? "Transcribing…"
+                    : transcript.state === "no_speech" ? "No speech recognized."
+                    : transcript.state === "error" ? (transcript.message || "Transcription failed.")
+                    : "Waiting for transcription…";
+                line.append(label, body);
+                row.append(line);
+            }
             list.append(row);
         });
     }

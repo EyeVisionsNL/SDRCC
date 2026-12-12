@@ -1,0 +1,287 @@
+"""Optional offline Marine replay transcription; never controls a receiver."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import shutil
+import threading
+import urllib.request
+import logging
+import re
+import wave
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+from typing import Any
+
+from core import local_ai_resources, traffic_voice_denoise, marine_vocabulary
+
+LOG = logging.getLogger(__name__)
+RUNTIME = Path(__file__).resolve().parents[1] / "data" / "traffic_voice" / "whisper"
+SETTINGS = RUNTIME / "settings.json"
+MODELS = {
+    "base": ("ggml-base.bin", "465707469ff3a37a2b9b8d8f89f2f99de7299dac", 142),
+    "small-q5_1": ("ggml-small-q5_1.bin", "6fe57ddcfdd1c6b07cdcc73aaf620810ce5fc771", 182),
+    "medium": ("ggml-medium.bin", "fd9727b6e1217c2f614f9b698455c4ffd82463b4", 1536),
+    "large-v3-turbo-q5_0": ("ggml-large-v3-turbo-q5_0.bin", "e050f7970618a659205450ad97eb95a18d69c9ee", 547),
+}
+DEFAULTS = {"model": "small-q5_1", "threads": 2, "language": "auto",
+            "denoise": False, "vocabulary": False, "ais_context": False,
+            "vocabulary_profile": "rotterdam_rijnmond", "custom_vocabulary": ""}
+_LOCK = threading.RLock()
+_download = None
+
+def max_threads():
+    return min(6, os.cpu_count() or 1)
+
+def normalize_settings(data):
+    if not isinstance(data, dict):
+        raise ValueError("Invalid settings.")
+    result = dict(DEFAULTS)
+    result.update(data)
+    if set(result) != set(DEFAULTS):
+        raise ValueError("Unknown speech recognition setting.")
+    if not isinstance(result["model"], str) or result["model"] not in MODELS:
+        raise ValueError("Unknown Whisper model.")
+    if type(result["threads"]) is not int or not 1 <= result["threads"] <= max_threads():
+        raise ValueError("Invalid CPU thread count.")
+    if result["language"] not in ("auto", "nl", "en", "de"):
+        raise ValueError("Invalid language.")
+    if any(type(result[key]) is not bool for key in ("denoise", "vocabulary", "ais_context")):
+        raise ValueError("Invalid toggle.")
+    if result["vocabulary_profile"] not in marine_vocabulary.PROFILES:
+        raise ValueError("Unknown vocabulary profile.")
+    marine_vocabulary.custom_terms(result["custom_vocabulary"])
+    return result
+
+def settings():
+    try:
+        return normalize_settings(json.loads(SETTINGS.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {**DEFAULTS, "threads": min(DEFAULTS["threads"], max_threads())}
+
+def model_path(model):
+    return RUNTIME / MODELS[model][0]
+
+def save_settings(data):
+    if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+        raise ValueError("Invalid enabled setting.")
+    enabled = data["enabled"]
+    prefs = normalize_settings({k: v for k, v in data.items() if k != "enabled"})
+    with _LOCK:
+        if enabled and (not CLI.is_file() or not os.access(CLI, os.X_OK) or not model_path(prefs["model"]).is_file()):
+            raise ValueError("Install the selected model and Whisper engine first.")
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=RUNTIME, delete=False) as handle:
+            temp = Path(handle.name)
+            try:
+                json.dump(prefs, handle, indent=2)
+                handle.flush()
+                os.replace(temp, SETTINGS)
+            finally:
+                temp.unlink(missing_ok=True)
+        if enabled:
+            ENABLED.touch()
+        else:
+            ENABLED.unlink(missing_ok=True)
+
+def model_status():
+    with _LOCK:
+        return {"settings": settings(), "enabled": ENABLED.is_file(),
+                "engine_installed": CLI.is_file() and os.access(CLI, os.X_OK),
+                "max_threads": max_threads(),
+                "models": {key: {"installed": model_path(key).is_file(), "mib": row[2]}
+                           for key, row in MODELS.items()},
+                "download": dict(_download) if _download else None,
+                "regional_terms": list(marine_vocabulary.ALL_REGIONAL)}
+
+def start_download(model):
+    global _download
+    if not isinstance(model, str) or model not in MODELS:
+        raise ValueError("Unknown model.")
+    with _LOCK:
+        if not CLI.is_file() or not os.access(CLI, os.X_OK):
+            raise ValueError("Install the Whisper engine first.")
+        if _download and _download["state"] == "downloading":
+            raise ValueError("A model is already downloading.")
+        if model_path(model).is_file():
+            raise ValueError("Model is already installed.")
+        if shutil.disk_usage(RUNTIME).free < (MODELS[model][2] + 256) * 1024**2:
+            raise ValueError("Insufficient free disk space.")
+        _download = {"model": model, "state": "downloading", "percent": 0}
+        try:
+            threading.Thread(target=_download_model, args=(model,), daemon=True,
+                             name="marine-model-download").start()
+        except RuntimeError:
+            _download = None
+            raise
+
+def _download_model(model):
+    filename, expected, mib = MODELS[model]
+    target = model_path(model)
+    part = target.with_suffix(".bin.part")
+    try:
+        digest = hashlib.sha1()
+        count = 0
+        limit = (mib + 128) * 1024**2
+        url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + filename
+        with urllib.request.urlopen(url, timeout=30) as response, part.open("wb") as out:
+            total = int(response.headers.get("Content-Length") or mib * 1024**2)
+            deadline = time.monotonic() + 3600
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                count += len(block)
+                if count > limit or time.monotonic() > deadline:
+                    raise RuntimeError("Model download exceeded limit.")
+                digest.update(block)
+                out.write(block)
+                with _LOCK:
+                    _download["percent"] = min(99, int(100 * count / max(1, total)))
+        if digest.hexdigest() != expected:
+            raise RuntimeError("Model checksum mismatch.")
+        os.replace(part, target)
+        with _LOCK:
+            _download.update(state="ready", percent=100)
+    except Exception as error:
+        LOG.warning("Whisper model download failed: %s", error)
+        with _LOCK:
+            _download.update(state="error", error=str(error)[:200])
+    finally:
+        part.unlink(missing_ok=True)
+
+CLI = RUNTIME / "src" / "build" / "bin" / "whisper-cli"
+ENABLED = RUNTIME / "enabled"
+THREADS = 2
+TIMEOUT = 180
+MAX_AIS_NAMES = 6
+MAX_AIS_AGE = 120
+MAX_AIS_DISTANCE_NM = 5
+
+
+def status() -> dict[str, Any]:
+    prefs = settings()
+    installed = CLI.is_file() and os.access(CLI, os.X_OK) and model_path(prefs["model"]).is_file()
+    enabled = ENABLED.is_file()
+    return {"installed": installed, "enabled": enabled,
+            "available": installed and enabled, "model": prefs["model"],
+            "threads": prefs["threads"]}
+
+
+def ais_names(payload: Any) -> list[str]:
+    """Bounded spelling hints only; never infer or assign a speaker."""
+    from core import receiver_monitor as monitor
+
+    candidates = []
+    for ship in monitor._extract_list(payload, ("ships", "vessels", "targets", "data")):
+        match = monitor._complete_ais_match({}, ship, max_age_seconds=MAX_AIS_AGE)
+        distance = match.get("distance_nm")
+        name = str(match.get("shipname") or "").strip()
+        if not match.get("matched") or distance is None or not 0 <= distance <= MAX_AIS_DISTANCE_NM:
+            continue
+        if not 2 <= len(name) <= 32 or not re.fullmatch(r"[\w .&'/-]+", name):
+            continue
+        candidates.append((distance, name.upper()))
+    names = []
+    for _, name in sorted(candidates):
+        if name not in names:
+            names.append(name)
+        if len(names) >= MAX_AIS_NAMES:
+            break
+    return names
+
+
+def spelling_prompt(prefs, channel=None, recording_id="") -> str:
+    names = []
+    if prefs["ais_context"]:
+        try:
+            from core import receiver_monitor
+            payload, _ = receiver_monitor._read_ais_ships()
+            names = ais_names(payload)
+        except Exception:
+            LOG.debug("AIS spelling context unavailable", exc_info=True)
+    return marine_vocabulary.build_prompt(prefs, channel, recording_id, names)
+
+
+def preprocess(wav: bytes) -> bytes:
+    """Apply existing SpeexDSP to a private 16-kHz copy, never replay/ATIS."""
+    processor = None
+    try:
+        with wave.open(io.BytesIO(wav), "rb") as source:
+            if (source.getnchannels(), source.getsampwidth(), source.getframerate()) != (1, 2, 16000):
+                return wav
+            pcm = source.readframes(source.getnframes())
+        processor = traffic_voice_denoise.Denoiser("speex")
+        frame = processor.frame_bytes
+        padded = pcm + b"\x00" * ((-len(pcm)) % frame)
+        # Keep each call small; the existing processor maintains frame state.
+        step = frame * 10
+        cleaned = b"".join(processor.process(padded[i:i + step]) for i in range(0, len(padded), step))[:len(pcm)]
+        if len(cleaned) != len(pcm):
+            return wav
+        target = io.BytesIO()
+        with wave.open(target, "wb") as output:
+            output.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            output.writeframes(cleaned)
+        return target.getvalue()
+    except Exception:
+        LOG.debug("Marine denoise unavailable; using original audio", exc_info=True)
+        return wav
+    finally:
+        if processor is not None:
+            try:
+                processor.close()
+            except Exception:
+                LOG.debug("Marine denoise cleanup failed", exc_info=True)
+
+
+def transcribe(wav: bytes, channel=None, recording_id="") -> dict[str, str]:
+    """Run one low-priority CPU inference; clean up temporary audio and text."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="sdrcc-marine-asr-") as directory:
+            source = Path(directory) / "clip.wav"
+            output = Path(directory) / "transcript"
+            prefs = settings()
+            source.write_bytes(preprocess(wav) if prefs["denoise"] else wav)
+            prompt = spelling_prompt(prefs, channel, recording_id)
+            prompt_args = ["--prompt", prompt] if prompt else []
+            with (Path(directory) / "whisper.log").open("wb") as error_log:
+                result = local_ai_resources.run_tracked(
+                    ["/usr/bin/nice", "-n", "10", str(CLI), "-m", str(model_path(prefs["model"])),
+                     "-f", str(source), "-t", str(prefs["threads"]), "-l", prefs["language"],
+                     "-ng", "-nt", *prompt_args, "-otxt", "-of", str(output)],
+                    group="asr",
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=error_log, timeout=TIMEOUT, check=False,
+                )
+            text_file = output.with_suffix(".txt")
+            if result.returncode or not text_file.is_file():
+                LOG.warning("Marine Whisper failed (exit %s)", result.returncode)
+                return {"state": "error", "message": "Whisper failed; check the runtime."}
+            text = " ".join(text_file.read_text(encoding="utf-8", errors="replace").split())[:4000]
+            return {"state": "ready", "text": text} if text else {"state": "no_speech"}
+    except subprocess.TimeoutExpired:
+        LOG.warning("Marine Whisper timed out")
+        return {"state": "error", "message": "Transcription timed out."}
+    except Exception:
+        LOG.exception("Marine Whisper error")
+        return {"state": "error", "message": "Transcription unavailable."}
+
+
+def run_worker(store: Any) -> None:
+    """One worker, no extra queue; evicted clips are not retried or retained."""
+    while True:
+        try:
+            if status()["available"]:
+                job = store.claim_transcription()
+                if job:
+                    recording_id, wav = job
+                    channel = store.get_recording_channel(recording_id)
+                    store.set_transcription(recording_id, transcribe(wav, channel, recording_id))
+        except Exception:
+            LOG.exception("Marine transcription worker")
+        time.sleep(0.5)

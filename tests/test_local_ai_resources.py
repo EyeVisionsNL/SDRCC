@@ -36,6 +36,16 @@ class ResourceTests(unittest.TestCase):
             resources.run_voice([sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.1)
         self.assertFalse(resources.snapshot()["voice"]["active"])
 
+    def test_asr_peaks_are_separate(self):
+        with resources._LOCK:
+            resources._LAST["asr"] = None
+        result = resources.run_tracked([sys.executable, "-c", "import time; time.sleep(0.7)"],
+                                       group="asr", timeout=5)
+        self.assertEqual(result.returncode, 0)
+        data = resources.snapshot()["asr"]
+        self.assertFalse(data["active"])
+        self.assertGreater(data["last_peak"]["rss_bytes"], 0)
+
     def test_missing_procfs(self):
         with patch.object(resources, "_read", return_value=None):
             with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"]) as process:
