@@ -36,7 +36,7 @@ A broadband antenna with a suitable splitter can be a practical starting point. 
 
 For Raspberry Pi OS 64-bit, use [AIS-ATIS Bridge](https://eyevisionsnl.github.io/AIS-ATIS-Bridge/) with an existing AIS-catcher installation and a second RTL-SDR for simultaneous marine voice and AIS. Full SDRCC targets Ubuntu x86-64 PCs.
 
-## 1. Install
+## 1. Launch the installer
 
 Open a terminal as your normal Ubuntu user:
 
@@ -45,21 +45,45 @@ sudo apt-get update
 sudo apt-get install -y git
 git clone --depth 1 --branch main https://github.com/EyeVisionsNL/SDRCC.git ~/SDRCC
 cd ~/SDRCC
-./install.sh
+bash install.sh
 ```
 
-Do **not** use `sudo ./install.sh`: the installer asks for permissions when needed.
+On fresh Ubuntu Desktop the graphical installer opens in your browser. Keep the terminal open for sudo prompts. Do **not** run the installer with sudo. Headless systems use the terminal installer.
 
-## 2. Configure
+## 2. Choose your SDRCC features
 
-Enter your station name, coordinates and altitude. Follow the AIS-catcher prompts. Receivers can be connected and assigned later.
+- **AIS** — AIS-catcher, maritime reception and vessel maps.
+- **ADS-B** — readsb, aircraft reception and aviation maps.
+- **Satellites** — SatDump, satellite reception and missions.
+- **Traffic Voice** — Marine VHF, ATIS and aviation audio.
+- **Radio Receiver** — direct tuning, spectrum and waterfall.
+- **Local AI (Optional)** — Qwen3-4B, approximately 2.5 GB model download. Minimum 8 GB RAM and two CPU threads; 16 GB RAM recommended.
 
-## 3. Open the dashboard
+The five reception features are selected by default; Local AI is not. A marine-only station can select AIS and Traffic Voice, optionally Radio Receiver, and leave ADS-B and Satellites unchecked. Click **Install SDRCC** and follow the installation progress.
 
-Visit `http://localhost:8080` on the SDRCC computer, or use its IP address on your trusted network. Open **System**.
+![Graphical SDRCC feature selection](screenshots/installer-feature-selection.webp)
 
-![SDRCC System dashboard](https://raw.githubusercontent.com/EyeVisionsNL/SDRCC/e807e4aa5ca56bb72dc76efbea117077be94ce0a/images/system.webp)
+## 3. Finish AIS setup (if selected)
 
-**AIS setup later?** Stop active missions and Radio Receiver, then run `~/SDRCC/install.sh --ais-setup`. For existing stations, update with **System → Advanced Maintenance**.
+From SDRCC v0.81.5 the AIS-catcher wizard opens in a separate browser tab. If necessary click **Open AIS wizard**.
+
+1. When AIS-catcher requests a setup code, return to the installer and click **Copy setup code**, then paste it in the wizard. Never share your setup code or password.
+2. Select one RTL-SDR input, or **NONE** without connected hardware. The serial number is optional; receiver binding can be completed later.
+3. Set the password and desired outputs and click **Save & Close**.
+4. Return to SDRCC and click **Verify AIS setup**. The installer finishes and the code is no longer shown by SDRCC.
+
+![Actual installation test with setup code redacted](screenshots/installer-ais-setup.webp)
+
+The terminal installer prints the current setup code when available. If needed, use `sudo journalctl -u ais-catcher -b --no-pager` to inspect the journal privately.
+
+You can also choose **Finish without AIS setup** and resume later. No AIS wizard is needed if AIS was not selected. Installation without hardware is supported, but reception requires physical receivers.
+
+## 4. Open the dashboard and configure the station
+
+Visit `http://localhost:8080` or the station IP on your trusted network. SDRCC starts automatically at boot; receiver services start on demand. Set the real station location via **System → Advanced Maintenance → Home Position**. Connect your SDRs and assign receiver roles for the enabled features.
+
+![SDRCC System dashboard](screenshots/system-overview.webp)
+
+**AIS setup later?** Stop active missions and Radio Receiver, then run `cd ~/SDRCC && bash install.sh --ais-setup`. Existing stations update with **System → Advanced Maintenance**.
 
 Next: [[First steps]].

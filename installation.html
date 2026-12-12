@@ -46,12 +46,21 @@ bash install.sh</code></pre>
 <li><strong>Local AI (Optional):</strong> Qwen3-4B, approximately 2.5 GB model download; 16 GB RAM recommended. Reception does not require AI.</li>
 </ul>
 <p>The five reception features are selected by default; Local AI is not. For example, a marine-only station can select AIS and Traffic Voice, optionally Radio Receiver, and leave ADS-B and Satellites unchecked. A full ground station can select all reception features and optionally Local AI.</p>
+<p><img src="screenshots/installer-feature-selection.webp" alt="SDRCC graphical installer showing all six optional feature selections." loading="lazy"></p><p><small>Choose the features for your station. Local AI is optional and requires at least 8 GB RAM and two CPU threads; 16 GB RAM is recommended.</small></p>
 <p>Choose <strong>Install SDRCC</strong>. The installer displays the current installation stage, progress bar and live installer output. The progress percentage represents installation stages, not an exact time estimate. See <a href="intelligence.html">Intelligence &amp; Local AI</a> for AI features.</p>
 <h2 id="2-configure">3. Finish AIS setup (if selected)</h2>
-<p>If you selected AIS, the AIS-catcher configuration wizard opens near the end of installation in a separate browser tab. Choose an RTL-SDR input. Keep the serial number of your intended AIS receiver handy and enter it if the wizard requires it to complete <strong>Save &amp; Close</strong>. Then return to the SDRCC Installer and choose <strong>Verify AIS setup</strong>.</p>
-<p>If necessary, choose <strong>Finish without AIS setup</strong> and resume later. AIS setup is skipped entirely when AIS is not selected. Receiver bindings can be configured later in SDRCC.</p>
+<p>From SDRCC v0.81.5, the AIS-catcher wizard opens in a separate browser tab near the end of installation. If it does not open automatically, click <strong>Open AIS wizard</strong> in the installer.</p>
+<ol>
+<li>When AIS-catcher asks for a setup code to set its password, return to the SDRCC Installer and click <strong>Copy setup code</strong>. Paste the code into the wizard. Never share your setup code or password.</li>
+<li>Choose one RTL-SDR input, or <strong>NONE</strong> if no receiver is connected. The serial number is optional; bind the physical receiver later in SDRCC.</li>
+<li>Configure the password and desired outputs, then choose <strong>Save &amp; Close</strong> in AIS-catcher.</li>
+<li>Return to the SDRCC Installer, click <strong>Verify AIS setup</strong>, and wait for installation to complete. The code is no longer displayed by SDRCC after verification.</li>
+</ol>
+<p><img src="screenshots/installer-ais-setup.webp" alt="AIS setup stage with a redacted setup code, Copy setup code, Open AIS wizard and Verify AIS setup controls." loading="lazy"></p><p><small>Actual SDRCC v0.81.5 installation test; the setup code has been deliberately redacted.</small></p>
+<p>The terminal installer prints the current setup code too, when available. If no code is shown but AIS-catcher requires one, inspect the current AIS-catcher service journal with <code>sudo journalctl -u ais-catcher -b --no-pager</code>. Do not share that log publicly.</p>
+<p>If necessary, choose <strong>Finish without AIS setup</strong> and resume later. AIS setup is skipped entirely when AIS is not selected. Installation without SDR hardware is supported, but live reception requires connected receivers and correct bindings.</p>
 <h2 id="3-open-the-dashboard">4. Open the dashboard and configure the station</h2>
-<p>Visit <code>http://localhost:8080</code> on the SDRCC computer, or use its IP address on your trusted network. Open <strong>System</strong>.</p>
+<p>Visit <code>http://localhost:8080</code> on the SDRCC computer, or use its IP address on your trusted network. Open <strong>System</strong>. SDRCC starts automatically at boot; receiver services start on demand under SDRCC control.</p>
 <p>Set the station name and real location, coordinates and altitude under <strong>System → Advanced Maintenance → Home Position</strong>. Satellite pass predictions and scheduler AUTO need a valid saved Home Position. Check the detected RTL-SDR serial numbers and assign receiver roles for the enabled features.</p>
 <p><img src="screenshots/system-overview.webp" alt="System overview: live host metrics, receiver inventory and service controls." loading="lazy"></p><p><small>System overview: live host metrics, receiver inventory and service controls.</small></p>
 <p><strong>AIS setup later?</strong> Stop active missions and Radio Receiver, then run <code>cd ~/SDRCC &amp;&amp; bash install.sh --ais-setup</code>. For existing stations, update with <strong>System → Advanced Maintenance</strong>.</p>

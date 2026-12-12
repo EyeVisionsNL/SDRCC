@@ -4,6 +4,8 @@ Before you start, connect the correct antenna and coax to each RTL-SDR. For two 
 
 ## 1. Assign receivers
 
+If you installed without dongles, connect your receivers now and assign the physical serial numbers before starting reception. AIS setup may already be verified; an AIS configuration completed with NONE does not mean hardware is connected.
+
 Under **System → Receiver hardware + bindings**, assign detected device serial numbers to **SDR1 / SDR2**, or select **None** for unused slots. USB indexes can change; serial numbers identify the SDR.
 
 ![Receiver bindings](https://raw.githubusercontent.com/EyeVisionsNL/SDRCC/e807e4aa5ca56bb72dc76efbea117077be94ce0a/images/system-services.webp)
