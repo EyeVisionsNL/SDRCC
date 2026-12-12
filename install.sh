@@ -288,6 +288,22 @@ fi
 say "Groups"
 sudo usermod -a -G plugdev,dialout "$INSTALL_USER"
 
+# Marine speech is optional and is never enabled merely by installing Local AI.
+if [[ "$FEATURE_LOCAL_AI" == 1 && "$FEATURE_TRAFFIC_VOICE" == 1 && "${SDRCC_INSTALL_TEST_MODE:-0}" != 1 ]] && (( ! SKIP_THIRD_PARTY )); then
+  say "Optional Marine Speech engine and GPU detection"
+  if compgen -G '/dev/dri/renderD*' >/dev/null; then
+    if getent group render >/dev/null; then
+      sudo usermod -a -G render "$INSTALL_USER" || echo "WARNING: Could not grant GPU render access."
+    fi
+    if ! sudo apt-get install -y --no-install-recommends libvulkan-dev glslc glslang-tools mesa-vulkan-drivers; then
+      echo "WARNING: Vulkan dependencies unavailable; CPU installation continues."
+    fi
+  fi
+  if ! sudo -u "$INSTALL_USER" bash "$PROJECT_ROOT/scripts/install/prepare_marine_whisper.sh" --prepare-only; then
+    echo "WARNING: Optional Marine Speech setup incomplete; SDRCC reception setup continues."
+  fi
+fi
+
 say "Install privileged receiver helper"
 sudo install -o root -g root -m 0755 "$PROJECT_ROOT/scripts/sdrcc_apply_receiver_roles.py" /usr/local/sbin/sdrcc-apply-receiver-roles
 sudo install -o root -g root -m 0755 "$PROJECT_ROOT/scripts/sdrcc_disable_ais_autostart.py" /usr/local/sbin/sdrcc-disable-ais-autostart
