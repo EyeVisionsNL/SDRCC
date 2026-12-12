@@ -1620,7 +1620,7 @@
     }
     return data;
   }
-  const marineFields = ["model","language","threads","enabled","denoise","vocabulary","ais_context","vocabulary_profile","custom_vocabulary"];
+  const marineFields = ["model","language","threads","device","enabled","denoise","vocabulary","ais_context","vocabulary_profile","custom_vocabulary"];
   const marineNode = id => by("marine-asr-"+id);
   let marineState=null, marineDirty=false, marineReading=false, marineSaving=false, marineMessage="";
   const marineValue = key => ["enabled","denoise","vocabulary","ais_context"].includes(key)
@@ -1644,10 +1644,14 @@
     marineNode("custom_vocabulary").disabled=marineSaving||!marineValue("vocabulary");
     const model=marineValue("model");
     const installed=!!data.models[model]?.installed;
+    const gpuMissing=marineValue("device")==="vulkan"&&!data.gpu_available;
+    marineNode("device").querySelector('option[value="vulkan"]').disabled=!data.gpu_available;
+    marineNode("device-note").textContent=data.gpu_available?"Vulkan GPU detected; Auto prefers GPU.":"No usable Vulkan GPU engine detected; Auto uses CPU.";
+
     const transfer=data.download;
     const downloading=transfer?.state==="downloading";
     marineNode("download").disabled=marineSaving||downloading||installed||!data.engine_installed;
-    marineNode("save").disabled=marineSaving||!marineDirty||(marineValue("enabled")&&(!installed||!data.engine_installed));
+    marineNode("save").disabled=marineSaving||!marineDirty||(marineValue("enabled")&&(!installed||!data.engine_installed||gpuMissing));
     marineNode("reset").disabled=marineSaving;
     const progress=marineNode("download-progress");
     progress.hidden=!downloading;progress.value=transfer?.percent||0;
@@ -1655,7 +1659,7 @@
       : downloading?"Downloading "+transfer.model+" · "+transfer.percent+"%"
       : transfer?.state==="error"?"Download failed: "+transfer.error
       : !installed?"Selected model is not installed."
-      : data.enabled?"Active model: "+data.settings.model+" · "+data.settings.threads+" threads":"Speech recognition disabled.";
+      : data.enabled?"Active model: "+data.settings.model+" · "+(data.selected_backend==="vulkan"?"Vulkan GPU":"CPU")+" · "+data.settings.threads+" threads":"Speech recognition disabled.";
     marineNode("status").textContent=state+(marineDirty?" · Unsaved changes.":"")+(marineMessage?" · "+marineMessage:"");
   }
   async function refreshMarineSpeech(){
@@ -1684,7 +1688,7 @@
     marineNode("reset").addEventListener("click",()=>{
       if(!marineState)return;
       marineNode("model").value="small-q5_1";marineNode("threads").value=String(Math.min(2,marineState.max_threads));
-      marineNode("language").value="auto";
+      marineNode("language").value="auto";marineNode("device").value="auto";
       for(const key of ["denoise","vocabulary","ais_context"])marineNode(key).checked=false;
       marineDirty=true;marineMessage="Baseline restored; save to apply.";paintMarineSpeech(marineState);
     });

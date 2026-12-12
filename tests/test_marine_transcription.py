@@ -49,6 +49,45 @@ class MarineTranscriptionTests(unittest.TestCase):
         with patch.object(asr.local_ai_resources, "run_tracked", side_effect=fake_run), patch.object(asr, "settings", return_value=dict(asr.DEFAULTS)), patch.object(asr, "spelling_prompt", return_value="VHF, Botlek."):
             self.assertEqual(asr.transcribe(b"RIFF"), {"state": "ready", "text": "Verkeerspost Rotterdam"})
 
+    def test_processing_device_selection_and_migration(self):
+        self.assertEqual(asr.normalize_settings({"model": "small-q5_1"})["device"], "auto")
+        with self.assertRaises(ValueError):
+            asr.normalize_settings({"device": "invalid"})
+        with patch.object(asr, "gpu_available", return_value=True):
+            self.assertEqual(asr.select_backend({"device": "auto"}), ("vulkan", asr.VULKAN_CLI))
+            self.assertEqual(asr.select_backend({"device": "cpu"}), ("cpu", asr.CLI))
+        with patch.object(asr, "gpu_available", return_value=False):
+            self.assertEqual(asr.select_backend({"device": "auto"}), ("cpu", asr.CLI))
+            self.assertFalse(asr.backend_available({"device": "vulkan"}))
+
+    def test_vulkan_args_and_auto_fallback(self):
+        calls = []
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            if str(asr.VULKAN_CLI) in args:
+                self.assertNotIn("-ng", args)
+                return subprocess.CompletedProcess(args, 1)
+            self.assertIn("-ng", args)
+            Path(args[args.index("-of") + 1] + ".txt").write_text("Botlek", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0)
+        with patch.object(asr, "gpu_available", return_value=True), patch.object(asr, "settings", return_value={**asr.DEFAULTS, "device": "auto"}), patch.object(asr.local_ai_resources, "run_tracked", side_effect=fake_run):
+            self.assertEqual(asr.transcribe(b"RIFF"), {"state": "ready", "text": "Botlek"})
+            self.assertEqual(len(calls), 2)
+        calls.clear()
+        with patch.object(asr, "gpu_available", return_value=True), patch.object(asr, "settings", return_value={**asr.DEFAULTS, "device": "vulkan"}), patch.object(asr.local_ai_resources, "run_tracked", side_effect=fake_run):
+            self.assertEqual(asr.transcribe(b"RIFF")["state"], "error")
+            self.assertEqual(len(calls), 1)
+
+    def test_vulkan_success(self):
+        def fake_run(args, **kwargs):
+            self.assertEqual(args[3], str(asr.VULKAN_CLI))
+            self.assertNotIn("-ng", args)
+            kwargs["stderr"].write(b"whisper_backend_init_gpu: using Vulkan0 backend\n")
+            Path(args[args.index("-of") + 1] + ".txt").write_text("Botlek", encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0)
+        with patch.object(asr, "gpu_available", return_value=True), patch.object(asr, "settings", return_value={**asr.DEFAULTS, "device": "vulkan"}), patch.object(asr.local_ai_resources, "run_tracked", side_effect=fake_run):
+            self.assertEqual(asr.transcribe(b"RIFF"), {"state": "ready", "text": "Botlek"})
+
     def test_default_settings_no_bias(self):
         self.assertFalse(asr.DEFAULTS["denoise"])
         self.assertFalse(asr.DEFAULTS["vocabulary"])

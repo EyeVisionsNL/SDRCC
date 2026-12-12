@@ -2084,6 +2084,10 @@
                         <option value="auto">Automatic</option><option value="nl">Dutch</option><option value="en">English</option><option value="de">German</option>
                     </select></label>
                     <label class="ai-field"><span>CPU threads</span><select id="marine-asr-threads" disabled></select></label>
+                    <label class="ai-field ai-wide"><span>Processing device</span><select id="marine-asr-device" disabled>
+                        <option value="auto">Auto · prefer Vulkan GPU</option><option value="cpu">CPU</option><option value="vulkan">Vulkan GPU</option>
+                    </select></label>
+                    <p class="ai-note ai-wide" id="marine-asr-device-note">Checking GPU support…</p>
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-enabled" disabled> Enable automatic transcription</label>
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-denoise" disabled> SpeexDSP noise reduction</label>
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-vocabulary" disabled> Maritime vocabulary</label>

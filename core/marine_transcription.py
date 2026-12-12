@@ -28,7 +28,7 @@ MODELS = {
     "medium": ("ggml-medium.bin", "fd9727b6e1217c2f614f9b698455c4ffd82463b4", 1536),
     "large-v3-turbo-q5_0": ("ggml-large-v3-turbo-q5_0.bin", "e050f7970618a659205450ad97eb95a18d69c9ee", 547),
 }
-DEFAULTS = {"model": "small-q5_1", "threads": 2, "language": "auto",
+DEFAULTS = {"model": "small-q5_1", "threads": 2, "language": "auto", "device": "auto",
             "denoise": False, "vocabulary": False, "ais_context": False,
             "vocabulary_profile": "rotterdam_rijnmond", "custom_vocabulary": ""}
 _LOCK = threading.RLock()
@@ -48,6 +48,8 @@ def normalize_settings(data):
         raise ValueError("Unknown Whisper model.")
     if type(result["threads"]) is not int or not 1 <= result["threads"] <= max_threads():
         raise ValueError("Invalid CPU thread count.")
+    if result["device"] not in ("auto", "cpu", "vulkan"):
+        raise ValueError("Invalid processing device.")
     if result["language"] not in ("auto", "nl", "en", "de"):
         raise ValueError("Invalid language.")
     if any(type(result[key]) is not bool for key in ("denoise", "vocabulary", "ais_context")):
@@ -72,7 +74,7 @@ def save_settings(data):
     enabled = data["enabled"]
     prefs = normalize_settings({k: v for k, v in data.items() if k != "enabled"})
     with _LOCK:
-        if enabled and (not CLI.is_file() or not os.access(CLI, os.X_OK) or not model_path(prefs["model"]).is_file()):
+        if enabled and (not backend_available(prefs) or not model_path(prefs["model"]).is_file()):
             raise ValueError("Install the selected model and Whisper engine first.")
         RUNTIME.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=RUNTIME, delete=False) as handle:
@@ -91,7 +93,9 @@ def save_settings(data):
 def model_status():
     with _LOCK:
         return {"settings": settings(), "enabled": ENABLED.is_file(),
-                "engine_installed": CLI.is_file() and os.access(CLI, os.X_OK),
+                "engine_installed": executable(CLI),
+                "gpu_available": gpu_available(),
+                "selected_backend": select_backend(settings())[0],
                 "max_threads": max_threads(),
                 "models": {key: {"installed": model_path(key).is_file(), "mib": row[2]}
                            for key, row in MODELS.items()},
@@ -155,6 +159,7 @@ def _download_model(model):
         part.unlink(missing_ok=True)
 
 CLI = RUNTIME / "src" / "build" / "bin" / "whisper-cli"
+VULKAN_CLI = RUNTIME / "src" / "build-vulkan" / "bin" / "whisper-cli"
 ENABLED = RUNTIME / "enabled"
 THREADS = 2
 TIMEOUT = 180
@@ -163,13 +168,38 @@ MAX_AIS_AGE = 120
 MAX_AIS_DISTANCE_NM = 5
 
 
+def executable(path):
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def gpu_available():
+    """Only advertise a Vulkan build with an accessible hardware render node."""
+    return (executable(VULKAN_CLI)
+            and not (RUNTIME / "vulkan-unavailable").exists()
+            and any(os.access(node, os.R_OK | os.W_OK)
+                    for node in Path("/dev/dri").glob("renderD*")))
+
+
+def select_backend(prefs):
+    device = prefs.get("device", "auto")
+    if device == "vulkan" or (device == "auto" and gpu_available()):
+        return "vulkan", VULKAN_CLI
+    return "cpu", CLI
+
+
+def backend_available(prefs):
+    backend, cli = select_backend(prefs)
+    return gpu_available() if backend == "vulkan" else executable(cli)
+
+
 def status() -> dict[str, Any]:
     prefs = settings()
-    installed = CLI.is_file() and os.access(CLI, os.X_OK) and model_path(prefs["model"]).is_file()
+    installed = backend_available(prefs) and model_path(prefs["model"]).is_file()
     enabled = ENABLED.is_file()
     return {"installed": installed, "enabled": enabled,
             "available": installed and enabled, "model": prefs["model"],
-            "threads": prefs["threads"]}
+            "threads": prefs["threads"], "device": prefs["device"],
+            "selected_backend": select_backend(prefs)[0]}
 
 
 def ais_names(payload: Any) -> list[str]:
@@ -240,7 +270,7 @@ def preprocess(wav: bytes) -> bytes:
 
 
 def transcribe(wav: bytes, channel=None, recording_id="") -> dict[str, str]:
-    """Run one low-priority CPU inference; clean up temporary audio and text."""
+    """Run one low-priority inference; preserve CPU fallback and private audio."""
     try:
         with tempfile.TemporaryDirectory(prefix="sdrcc-marine-asr-") as directory:
             source = Path(directory) / "clip.wav"
@@ -249,16 +279,37 @@ def transcribe(wav: bytes, channel=None, recording_id="") -> dict[str, str]:
             source.write_bytes(preprocess(wav) if prefs["denoise"] else wav)
             prompt = spelling_prompt(prefs, channel, recording_id)
             prompt_args = ["--prompt", prompt] if prompt else []
-            with (Path(directory) / "whisper.log").open("wb") as error_log:
-                result = local_ai_resources.run_tracked(
-                    ["/usr/bin/nice", "-n", "10", str(CLI), "-m", str(model_path(prefs["model"])),
-                     "-f", str(source), "-t", str(prefs["threads"]), "-l", prefs["language"],
-                     "-ng", "-nt", *prompt_args, "-otxt", "-of", str(output)],
-                    group="asr",
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                    stderr=error_log, timeout=TIMEOUT, check=False,
-                )
+            backend, cli = select_backend(prefs)
+            if backend == "vulkan" and not gpu_available():
+                return {"state": "error", "message": "Vulkan GPU unavailable; select CPU or Auto."}
+            log_file = Path(directory) / "whisper.log"
             text_file = output.with_suffix(".txt")
+
+            def infer(engine, use_gpu):
+                text_file.unlink(missing_ok=True)
+                with log_file.open("wb") as error_log:
+                    return local_ai_resources.run_tracked(
+                        ["/usr/bin/nice", "-n", "10", str(engine), "-m", str(model_path(prefs["model"])),
+                         "-f", str(source), "-t", str(prefs["threads"]), "-l", prefs["language"],
+                         *([] if use_gpu else ["-ng"]), "-nt", *prompt_args, "-otxt", "-of", str(output)],
+                        group="asr",
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=error_log, timeout=TIMEOUT, check=False,
+                    )
+
+            result = infer(cli, backend == "vulkan")
+            if backend == "vulkan":
+                diagnostics = log_file.read_text(encoding="utf-8", errors="replace")
+                gpu_used = bool(re.search(r"using Vulkan\d+ backend", diagnostics))
+                if not gpu_used or result.returncode or not text_file.is_file():
+                    LOG.warning("Marine Vulkan inference failed or GPU not used (exit %s)", result.returncode)
+                    if prefs["device"] != "auto":
+                        return {"state": "error", "message": "Vulkan inference failed; check GPU runtime."}
+                    if result.returncode or not text_file.is_file():
+                        # Auto retries only a failed job, never a timed-out job.
+                        result = infer(CLI, False)
+                    # If the Vulkan executable already completed on CPU, keep its text.
+
             if result.returncode or not text_file.is_file():
                 LOG.warning("Marine Whisper failed (exit %s)", result.returncode)
                 return {"state": "error", "message": "Whisper failed; check the runtime."}
