@@ -1,3 +1,9 @@
+<!-- SDRCC Christmas 2026 -->
+<p align="center">
+  <img src="images/christmas-2026.webp" width="100%" alt="SDRCC Merry Christmas and Happy New Year">
+</p>
+<!-- End Christmas banner -->
+
 <p align="center">
   <img src="dashboard/static/assets/sdrcc.png" alt="SDRCC logo" width="260">
 </p>
