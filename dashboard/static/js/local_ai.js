@@ -1649,6 +1649,13 @@
     marineNode("custom_vocabulary").disabled=marineSaving||!marineValue("vocabulary");
     const model=marineValue("model");
     const installed=!!data.models[model]?.installed;
+    const selectedModel=data.models[model];
+    if(marineNode("model-note")){
+      const size=selectedModel?.mib;
+      marineNode("model-note").textContent=(installed?"Installed":"Optional download")+(size!=null?" · Approx. "+(size>=1024?(size/1024).toFixed(1)+" GiB":size+" MiB"):"")+
+        ". Multilingual. "+(size>=1000?"Advanced model: allow additional RAM/GPU memory and test throughput before continuous use.":"Speed and recognition depend on hardware and audio.")+
+        " Only the saved model is used.";
+    }
     const gpuMissing=marineValue("device")==="vulkan"&&!data.gpu_available;
     marineNode("device").querySelector('option[value="vulkan"]').disabled=!data.gpu_available;
     marineNode("device-note").textContent=data.gpu_available?"Vulkan GPU detected; Auto prefers GPU.":"No usable Vulkan GPU engine detected; Auto uses CPU.";
@@ -1677,7 +1684,7 @@
   async function marineAction(action){
     if(!marineState||marineSaving)return;
     const prefs=Object.fromEntries(marineFields.map(key=>[key,marineValue(key)]));
-    if(action==="download"&&!confirm("Download "+prefs.model+" ("+marineState.models[prefs.model].mib+" MiB)?"))return;
+    if(action==="download"&&(!marineState.models[prefs.model]||!confirm("Download "+prefs.model+" (approx. "+marineState.models[prefs.model].mib+" MiB)? The active model will not change.")))return;
     marineSaving=true;marineMessage="";paintMarineSpeech(marineState);
     try{
       const data=await api("marine-speech",action==="save"?{action,settings:prefs}:{action,model:prefs.model});

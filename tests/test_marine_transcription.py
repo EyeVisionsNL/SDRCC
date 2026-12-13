@@ -1,5 +1,6 @@
 """No model download or SDR hardware required for these integration tests."""
 import io
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -14,6 +15,56 @@ from core.traffic_voice_audio import MarineRecordingStore
 
 
 class MarineTranscriptionTests(unittest.TestCase):
+    def test_multilingual_model_catalog_matches_dashboard(self):
+        import re
+        template = (Path(__file__).resolve().parents[1] / "dashboard/templates/index.html").read_text(encoding="utf-8")
+        select = template.split('id="marine-asr-model"', 1)[1].split("</select>", 1)[0]
+        self.assertEqual(set(re.findall(r'<option value="([^"]+)"', select)), set(asr.MODELS))
+        for model in ("small", "small-q8_0", "medium-q5_0", "medium-q8_0",
+                      "large-v3-turbo-q8_0", "large-v3-turbo", "large-v3-q5_0", "large-v3"):
+            with self.subTest(model=model):
+                self.assertEqual(asr.normalize_settings({"model": model})["model"], model)
+                self.assertEqual(asr.model_path(model).name, "ggml-" + model + ".bin")
+                self.assertRegex(asr.MODELS[model][1], r"^[0-9a-f]{40}$")
+        self.assertEqual(asr.DEFAULTS["model"], "small-q5_1")
+
+    def test_thread_limit_scales_with_available_cpu_affinity(self):
+        for count, expected in ((1, 1), (2, 1), (8, 6), (16, 14), (64, 32)):
+            with self.subTest(count=count), patch.object(asr.os, "sched_getaffinity", return_value=set(range(count))):
+                self.assertEqual(asr.max_threads(), expected)
+                self.assertLessEqual(asr.normalize_settings({})["threads"], expected)
+                self.assertEqual(asr.normalize_settings({"threads": expected})["threads"], expected)
+                with self.assertRaises(ValueError):
+                    asr.normalize_settings({"threads": expected + 1})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            path.write_text(json.dumps({**asr.DEFAULTS, "model": "large-v3", "threads": 20}))
+            with patch.object(asr, "SETTINGS", path), patch.object(asr.os, "sched_getaffinity", return_value=set(range(8))):
+                self.assertEqual(asr.settings()["threads"], 6)
+                self.assertEqual(asr.settings()["model"], "large-v3")
+
+    def test_optional_model_download_verified_and_does_not_activate(self):
+        from types import SimpleNamespace
+        payload = b"test model weights"
+        model = "medium-q5_0"
+        class Response(io.BytesIO):
+            headers = {"Content-Length": str(len(payload))}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            filename = asr.MODELS[model][0]
+            for valid in (True, False):
+                digest = hashlib.sha1(payload if valid else b"wrong").hexdigest()
+                target = root / filename
+                target.unlink(missing_ok=True)
+                with patch.object(asr, "RUNTIME", root), patch.object(asr, "SETTINGS", root / "settings.json"), patch.object(asr, "_download", {"state": "downloading", "percent": 0}), patch.dict(asr.MODELS, {model: (filename, digest, 1)}), patch.object(asr.urllib.request, "urlopen", return_value=Response(payload)), patch.object(asr.shutil, "disk_usage", return_value=SimpleNamespace(free=2**32)):
+                    asr._download_model(model)
+                    self.assertEqual(asr._download["state"], "ready" if valid else "error")
+                    self.assertEqual(target.exists(), valid)
+                    self.assertFalse(target.with_suffix(".bin.part").exists())
+                    self.assertEqual(asr.settings()["model"], asr.DEFAULTS["model"])
+                    self.assertFalse(asr.SETTINGS.exists())
+
+
     def test_completed_clips_only_and_single_claim(self):
         store = MarineRecordingStore()
         key, _ = store.observe_gated_chunk(b"\x00\x00" * 16000, 1)
