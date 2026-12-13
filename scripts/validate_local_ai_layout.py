@@ -245,6 +245,7 @@ CONTROLLER_TEST = """
     assert(by("local-ai-backend-summary").textContent.includes("Auto · Vulkan GPU preferred"),"Header must report tested GPU preference");
     assert(by("local-ai-backend-engine").textContent==="llama.cpp · Auto · Vulkan GPU preferred","Engine must reflect Auto preference");
     assert(by("local-ai-status").textContent.includes("Last analysis: 5 s · Vulkan GPU"),"Actual last analysis backend missing");
+    await until(()=>!by("local-ai-anomaly-save").disabled,"Saved monitoring settings not ready");
     const device=by("local-ai-device");
     for(const [mode,label] of [["cpu","CPU"],["vulkan","Vulkan GPU"],["auto","Auto · Vulkan GPU preferred"]]){
       device.value=mode;
@@ -255,7 +256,6 @@ CONTROLLER_TEST = """
     }
     await until(()=>by("local-ai-resource-asr-peak-gpu").textContent==="87.5%","GPU peak not rendered");
     assert(by("local-ai-resource-asr-peak-gpu-bar").value===87.5,"GPU progress mismatch");
-    await until(()=>!by("local-ai-anomaly-save").disabled,"Saved monitoring settings not ready");
     assert(by("local-ai-anomaly-enabled").checked&&by("local-ai-anomaly-auto").checked,"Monitor preferences not loaded");
     assert(!by("local-ai-anomaly-mqtt").checked,"Unexpected MQTT state");
     by("local-ai-anomaly-mqtt").click();
