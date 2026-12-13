@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install Flask PyYAML
+      - run: python -m pip install Flask PyYAML numpy
       - name: Validate Python, shell and JavaScript
         run: |
           python -m py_compile core/local_ai.py core/features.py dashboard/app.py scripts/install/gui_installer.py tests/test_local_ai.py
