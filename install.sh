@@ -288,6 +288,21 @@ fi
 say "Groups"
 sudo usermod -a -G plugdev,dialout "$INSTALL_USER"
 
+# Optional Local AI GPU engine. Drivers are never required for reception.
+if [[ "$FEATURE_LOCAL_AI" == 1 && "${SDRCC_INSTALL_TEST_MODE:-0}" != 1 ]] && (( ! SKIP_THIRD_PARTY )) && compgen -G '/dev/dri/renderD*' >/dev/null; then
+  say "Optional Local AI Vulkan support"
+  if getent group render >/dev/null; then
+    sudo usermod -a -G render "$INSTALL_USER" || echo "WARNING: Could not grant GPU render access."
+  fi
+  if sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers; then
+    if ! sudo -u "$INSTALL_USER" env PYTHONPATH="$PROJECT_ROOT" "$PYTHON" -m core.local_ai --install-gpu; then
+      echo "WARNING: Vulkan test failed. Local AI CPU engine remains available."
+    fi
+  else
+    echo "WARNING: Vulkan drivers unavailable. CPU installation continues."
+  fi
+fi
+
 # Marine speech is optional and is never enabled merely by installing Local AI.
 if [[ "$FEATURE_LOCAL_AI" == 1 && "$FEATURE_TRAFFIC_VOICE" == 1 && "${SDRCC_INSTALL_TEST_MODE:-0}" != 1 ]] && (( ! SKIP_THIRD_PARTY )); then
   say "Optional Marine Speech engine and GPU detection"

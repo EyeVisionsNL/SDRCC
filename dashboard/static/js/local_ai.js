@@ -317,6 +317,7 @@
   const installError = by("local-ai-install-error");
   const mib = bytes => (bytes / 1048576).toFixed(1) + " MiB";
   const threads = by("local-ai-threads"), tokens = by("local-ai-tokens"), memory = by("local-ai-memory");
+  const aiDevice=by("local-ai-device"), gpuInstall=by("local-ai-gpu-install"), gpuStatus=by("local-ai-gpu-status");
   const chatProgress = by("local-ai-chat-progress");
   const save = by("local-ai-save"), settingsResult = by("local-ai-settings-result");
   let snapshot = null, pending = false, timer = null, dirty = false, actionError = "", chatting = false, refreshing = false, epoch = 0;
@@ -1620,10 +1621,10 @@
     }
     return data;
   }
-  const marineFields = ["model","language","threads","device","enabled","denoise","vocabulary","ais_context","vocabulary_profile","custom_vocabulary"];
+  const marineFields = ["model","language","threads","device","enabled","denoise","hallucination_filter","vocabulary","ais_context","vocabulary_profile","custom_vocabulary"];
   const marineNode = id => by("marine-asr-"+id);
   let marineState=null, marineDirty=false, marineReading=false, marineSaving=false, marineMessage="";
-  const marineValue = key => ["enabled","denoise","vocabulary","ais_context"].includes(key)
+  const marineValue = key => ["enabled","denoise","hallucination_filter","vocabulary","ais_context"].includes(key)
     ? marineNode(key).checked : key==="threads" ? Number(marineNode(key).value) : marineNode(key).value;
   function paintMarineSpeech(data, force=false) {
     if(!marineState || !marineDirty || force){
@@ -1690,6 +1691,7 @@
       marineNode("model").value="small-q5_1";marineNode("threads").value=String(Math.min(2,marineState.max_threads));
       marineNode("language").value="auto";marineNode("device").value="auto";
       for(const key of ["denoise","vocabulary","ais_context"])marineNode(key).checked=false;
+      marineNode("hallucination_filter").checked=true;
       marineDirty=true;marineMessage="Baseline restored; save to apply.";paintMarineSpeech(marineState);
     });
   }
@@ -1709,8 +1711,19 @@
       }
     };
     peak("peak",data?.ai);
+    const aiGpu=data?.ai?.active?data.ai.gpu_peak_active:data?.ai?.last_peak?.gpu_percent;
+    const aiBar=by("local-ai-resource-peak-gpu-bar");
+    set("peak-gpu",Number.isFinite(aiGpu)?cpu(aiGpu):"—");
+    aiBar.hidden=!Number.isFinite(aiGpu);aiBar.value=Number.isFinite(aiGpu)?Math.min(100,Math.max(0,aiGpu)):0;
     peak("voice-peak",data?.voice);
-    if (by("local-ai-resource-asr-peak-cpu")) peak("asr-peak",data?.asr);
+    if (by("local-ai-resource-asr-peak-cpu")) {
+      peak("asr-peak",data?.asr);
+      const asr=data?.asr, gpu=asr?.active?asr.gpu_peak_active:asr?.last_peak?.gpu_percent;
+      const bar=by("local-ai-resource-asr-peak-gpu-bar");
+      set("asr-peak-gpu",Number.isFinite(gpu)?cpu(gpu):asr?.active?"Measuring…":"—");
+      bar.hidden=!Number.isFinite(gpu);bar.value=Number.isFinite(gpu)?Math.min(100,Math.max(0,gpu)):0;
+      set("asr-gpu-state",Number.isFinite(gpu)?(asr.active?"Current transcription peak":"Last transcription peak"):(asr?.active?"Waiting for GPU counters":"No GPU measurement"));
+    }
     set("host-ram", ram(data?.ram_bytes));
   }
   async function refreshResources() {
@@ -1723,8 +1736,25 @@
       if (view === "settings") paintResources(null);
     } finally { resourceReading = false; }
   }
+  function paintBackend(s) {
+    // Report the saved preference, not an unsaved dropdown value or a claim
+    // about a running engine. Auto may temporarily choose CPU for Marine Speech.
+    let label = "Checking…";
+    if (s) {
+      const mode = s.settings?.device || "auto";
+      if (!s.installed) label = "Not installed";
+      else if (mode === "cpu") label = "CPU";
+      else if (mode === "vulkan") label = !s.gpu?.ready ? "Vulkan GPU unavailable"
+        : s.gpu.runtime_error ? "Vulkan GPU · startup failed" : "Vulkan GPU";
+      else label = s.gpu?.ready && !s.gpu.runtime_error
+        ? "Auto · Vulkan GPU preferred" : "Auto · CPU";
+    }
+    by("local-ai-backend-summary").textContent = "Qwen3-4B · Local · " + label + " · No cloud";
+    by("local-ai-backend-engine").textContent = "llama.cpp · " + label;
+  }
   function render() {
     const s = snapshot;
+    paintBackend(s);
     const busy = pending || !s || s.busy;
     install.hidden = !s || s.installed;
     install.style.display = install.hidden ? "none" : "";
@@ -1763,7 +1793,12 @@
     if(!aisAvailable)anomalyAISRecovery.disabled=true;
     if (inspecting && chatting && s?.progress) inspectStatus.textContent = s.progress;
     toggle.textContent = s?.enabled ? "Disable Local AI" : "Enable Local AI";
-    threads.disabled = tokens.disabled = memory.disabled = save.disabled = busy || !s?.installed;
+    threads.disabled = tokens.disabled = memory.disabled = aiDevice.disabled = save.disabled = busy || !s?.installed;
+    gpuInstall.disabled=busy||!s?.installed||!s?.gpu?.accessible;
+    gpuInstall.textContent=s?.gpu?.ready?"Retest GPU engine":"Install & test GPU engine";
+    aiDevice.querySelector('option[value="vulkan"]').disabled=!s?.gpu?.ready;
+    const gpu=s?.gpu, profile=gpu?.profile;
+    gpuStatus.textContent=profile?(profile.name+" · "+profile.offloaded_layers+" layers tested"+(profile.tokens_per_second?" · "+profile.tokens_per_second+" tokens/s":"")+(gpu.runtime_error?(s.settings?.device==="auto"?" · Auto CPU fallback: ":" · Last GPU startup error: ")+gpu.runtime_error:"")):gpu?.accessible?"GPU detected · Vulkan engine not tested":gpu?.detected?"GPU detected · render access unavailable":"No accessible hardware GPU";
     chatProgress.textContent = chatting ? (s?.progress || "Loading model...") : "";
     transfer.hidden = !s?.installing;
     cancel.disabled = pending || !s?.installing || s.cancelling ||
@@ -1789,13 +1824,14 @@
       threads.value = String(s.settings.threads);
       tokens.value = String(s.settings.max_tokens);
       memory.value = String(s.settings.address_space_gib ?? 7);
+      aiDevice.value=s.settings.device||"auto";
     }
     badge.textContent = s.busy ? "BUSY" : s.installed ? (s.enabled ? "ENABLED" : "DISABLED") : "NOT INSTALLED";
     badge.dataset.state = s.busy ? "busy" : s.installed && s.enabled ? "enabled" : "disabled";
     const runtimeLabels = {standby:"Standby · engine starts on demand", loading:"Loading model", analyzing:"Analyzing", busy:"Busy", error:"Last analysis failed", disabled:"Disabled", not_installed:"Not installed"};
     const lastRun = s.last_inference;
     status.textContent = [s.progress || runtimeLabels[s.runtime_state] || (s.installed ? "Model and engine installed." : "AI is not installed."),
-      lastRun?.state === "error" ? lastRun.error : lastRun?.state === "ok" ? "Last analysis: " + lastRun.elapsed_seconds + " s" : "",
+      lastRun?.state === "error" ? lastRun.error : lastRun?.state === "ok" ? "Last analysis: " + lastRun.elapsed_seconds + " s" + (lastRun.backend?" · "+(lastRun.backend==="vulkan"?"Vulkan GPU":lastRun.backend.toUpperCase()):"") + (lastRun.tokens_per_second?" · "+lastRun.tokens_per_second+" tokens/s":"") : "",
       s.ram_gib + " GiB RAM · " + s.available_gib + " GiB available · " + s.architecture,
       s.error || ""].filter(Boolean).join(" · ");
     installError.textContent = actionError || s.error || "";
@@ -1922,6 +1958,7 @@
   install.addEventListener("click", () => {
     if (confirm("Download and verify Local AI and Qwen3-4B? Approximately 2.5 GB of model data.")) act("install");
   });
+  gpuInstall.addEventListener("click",()=>{if(confirm("Install and test the separate Vulkan engine using the existing model? CPU engine stays installed."))act("install_gpu");});
   cancel.addEventListener("click", () => act("cancel_install"));
   toggle.addEventListener("click", () => act(snapshot?.enabled ? "disable" : "enable"));
   remove.addEventListener("click", () => {
@@ -1961,11 +1998,12 @@
   threads.addEventListener("change", () => { dirty = true; });
   tokens.addEventListener("change", () => { dirty = true; });
   memory.addEventListener("change", () => { dirty = true; });
+  aiDevice.addEventListener("change",()=>{dirty=true;});
   save.addEventListener("click", async () => {
     if (pending) return;
     epoch++; pending = true; render();
     try {
-      const data = await api("settings", {threads: Number(threads.value), max_tokens: Number(tokens.value), address_space_gib: Number(memory.value)});
+      const data = await api("settings", {threads: Number(threads.value), max_tokens: Number(tokens.value), address_space_gib: Number(memory.value), device:aiDevice.value});
       snapshot.settings = data.settings;
       dirty = false;
       settingsResult.textContent = "AI settings saved.";

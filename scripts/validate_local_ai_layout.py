@@ -106,6 +106,8 @@ try {
     assert([...left,...right].every(card=>card.parentElement===settingsView),"Each card must occupy its own grid cell");
     const engines=[...resources.querySelectorAll(".ai-resource-engine")];
     assert(engines.length===3,"All three resource groups must remain visible");
+    assert(by("local-ai-resource-asr-peak-gpu") && rect(by("local-ai-resource-asr-peak-gpu")).width>0,"Marine Speech GPU metric missing");
+    assert(by("local-ai-resource-asr-peak-gpu-bar").hidden,"Unavailable GPU must not show a zero bar");
     assert(rect(engines[1]).top>=rect(engines[0]).bottom && rect(engines[2]).top>=rect(engines[1]).bottom,"Resource groups must stack inside the left card");
     for(let i=1;i<left.length;i++)assert(rect(left[i]).top>=rect(left[i-1]).bottom,"Left cards out of order or overlapping");
     for(let i=1;i<right.length;i++)assert(rect(right[i]).top>=rect(right[i-1]).bottom,"Right cards out of order or overlapping");
@@ -181,7 +183,9 @@ window.addEventListener("error",event=>{document.body.dataset.controllerError=ev
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const enabledStatus={enabled:true,installed:true,busy:false,installing:false,has_assets:true,
     max_threads:4,ram_gib:15,available_gib:9,architecture:"x86_64",runtime_state:"standby",
-    settings:{threads:2,max_tokens:384,address_space_gib:7},voice:{ready:[]}};
+    settings:{threads:2,max_tokens:384,address_space_gib:7,device:"auto"},voice:{ready:[]},
+    gpu:{ready:true,accessible:true,detected:true,profile:{name:"Intel UHD 730",offloaded_layers:12,tokens_per_second:7.3}},
+    last_inference:{state:"ok",elapsed_seconds:5,backend:"vulkan"}};
 const current={kind:"anomaly_detection",status:"monitoring",observed_utc:new Date().toISOString(),
     enabled:true,mqtt:false,auto_analysis:true,auto_recovery:false,auto_ais_recovery:true,
     active:[],history:[],checks:{
@@ -202,6 +206,8 @@ window.fetch=async (url,options={})=>{
     requests.push([route,body]);
     let response;
     if(route==="status")response=enabledStatus;
+    else if(route==="settings"){enabledStatus.settings={...body};response={settings:enabledStatus.settings};}
+    else if(route==="resources")response={ram_bytes:16*1024**3,asr:{active:false,last_peak:{cpu_percent:12.3,rss_bytes:1024**2,gpu_percent:87.5}}};
     else if(route==="anomaly-status")response={enabled:true,active_count:0,status:"monitoring"};
     else if(route==="inspect"&&body.kind==="anomaly_detection")response={evidence:current};
     else if(route==="anomaly-settings"){Object.assign(current,body);response={evidence:current};}
@@ -236,7 +242,20 @@ CONTROLLER_TEST = """
     assert(requests.filter(([route,body])=>route==="inspect"&&body.question).length===0,"Overview invoked inference");
     assert(by("local-ai-settings-view").hidden,"Settings initially visible");
     go("settings");
+    assert(by("local-ai-backend-summary").textContent.includes("Auto · Vulkan GPU preferred"),"Header must report tested GPU preference");
+    assert(by("local-ai-backend-engine").textContent==="llama.cpp · Auto · Vulkan GPU preferred","Engine must reflect Auto preference");
+    assert(by("local-ai-status").textContent.includes("Last analysis: 5 s · Vulkan GPU"),"Actual last analysis backend missing");
     await until(()=>!by("local-ai-anomaly-save").disabled,"Saved monitoring settings not ready");
+    const device=by("local-ai-device");
+    for(const [mode,label] of [["cpu","CPU"],["vulkan","Vulkan GPU"],["auto","Auto · Vulkan GPU preferred"]]){
+      device.value=mode;
+      device.dispatchEvent(new Event("change"));
+      by("local-ai-save").click();
+      await until(()=>by("local-ai-backend-engine").textContent==="llama.cpp · "+label&&!by("local-ai-save").disabled,"Saved backend label did not update: "+mode);
+      assert(by("local-ai-backend-summary").textContent.includes("Local · "+label+" · No cloud"),"Header and engine disagree");
+    }
+    await until(()=>by("local-ai-resource-asr-peak-gpu").textContent==="87.5%","GPU peak not rendered");
+    assert(by("local-ai-resource-asr-peak-gpu-bar").value===87.5,"GPU progress mismatch");
     assert(by("local-ai-anomaly-enabled").checked&&by("local-ai-anomaly-auto").checked,"Monitor preferences not loaded");
     assert(!by("local-ai-anomaly-mqtt").checked,"Unexpected MQTT state");
     by("local-ai-anomaly-mqtt").click();

@@ -244,19 +244,65 @@ class LocalAI(unittest.TestCase):
             self.assertEqual(self.client.post("/api/local-ai/settings", json={"threads": 999, "max_tokens": 128}).status_code, 400)
             self.assertEqual(self.client.post("/api/local-ai/settings", json={"threads": True, "max_tokens": 128}).status_code, 400)
             self.assertEqual(self.client.post("/api/local-ai/settings", json={"threads": 1, "max_tokens": 128}).status_code, 200)
-        self.assertEqual(ai.settings(), {"threads": 1, "max_tokens": 128, "address_space_gib": 7})
+        self.assertEqual(ai.settings(), {"threads": 1, "max_tokens": 128, "address_space_gib": 7, "device": "auto"})
         self.assertFalse(ai.enabled())
 
     def test_address_space_migration(self):
         self.assets.mkdir(parents=True)
         (self.assets / "settings.json").write_text('{"threads":1,"max_tokens":512}')
-        self.assertEqual(ai.settings(), {"threads":1, "max_tokens":512, "address_space_gib":7})
+        self.assertEqual(ai.settings(), {"threads":1, "max_tokens":512, "address_space_gib":7, "device":"auto"})
         self.assertEqual(ai.MEMORY_LIMIT, 7 * ai.GIB)
         with patch.object(ai, "installed", return_value=True):
             for limit in (4, 9, True, "7"):
                 self.assertEqual(self.client.post("/api/local-ai/settings", json={"threads":1,"max_tokens":128,"address_space_gib":limit}).status_code, 400)
             self.assertEqual(self.client.post("/api/local-ai/settings", json={"threads":1,"max_tokens":128,"address_space_gib":8}).status_code, 200)
         self.assertEqual(ai.settings()["address_space_gib"], 8)
+
+    def test_vulkan_selection_and_auto_startup_fallback(self):
+        profile = {"device": "Vulkan0", "layers": 12}
+        config = {"threads": 2, "max_tokens": 384, "address_space_gib": 7, "device": "auto"}
+        with patch.object(ai, "settings", return_value=config), patch.object(ai, "gpu_profile", return_value=profile), patch.object(ai, "_gpu_runtime_error", ""), patch.object(ai, "_infer_once", side_effect=[ai.GPUStartupError("test"), "CPU answer"]) as run:
+            self.assertEqual(ai.infer("test"), "CPU answer")
+            self.assertEqual(run.call_args_list[0].args[3], profile)
+            self.assertEqual(len(run.call_args_list[1].args), 3)
+        with patch.object(ai, "settings", return_value={**config, "device": "vulkan"}), patch.object(ai, "gpu_profile", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Install and test"):
+                ai.infer("test")
+        args = ai.server_command(self.assets / "llama-server", config, 1234, "test", 2, profile)
+        self.assertIn("--as=7516192768", args)
+        self.assertEqual(args[args.index("--n-gpu-layers") + 1], "12")
+        self.assertEqual(args[args.index("--device") + 1], "Vulkan0")
+        self.assertEqual(ai.parse_vulkan_devices("  Vulkan0: Intel UHD 730\n  Vulkan1: llvmpipe"), [("Vulkan0", "Intel UHD 730")])
+        self.assertEqual(ai.tokens_per_second({"timings": {"predicted_per_second": 9.54}}), 9.5)
+        with self.assertRaises(ValueError):
+            ai.validate_settings({**config, "device": "unknown"})
+
+    def test_gpu_probe_requires_verbose_offload_confirmation(self):
+        from unittest.mock import MagicMock
+        config = {"threads": 2, "max_tokens": 384, "address_space_gib": 7, "device": "auto"}
+        server = self.assets / "llama-server"
+        for confirmed in (True, False):
+            with self.subTest(confirmed=confirmed):
+                process = MagicMock()
+                process.poll.return_value = None
+                def spawn(command, **kwargs):
+                    self.assertEqual(command[-2:], ["-lv", "4"])
+                    self.assertIn("--as=7516192768", command)
+                    if confirmed:
+                        kwargs["stderr"].write(b"using device Vulkan0 (Intel UHD 730)\noffloaded 12/37 layers to GPU\n")
+                    kwargs["stderr"].flush()
+                    return process
+                def request(port, key, path, payload=None, timeout=2):
+                    return {} if path == "/health" else {"choices": [{"message": {"content": "One, two, three, four, five."}}], "timings": {"predicted_per_second": 7.3}}
+                with patch.object(ai.subprocess, "Popen", side_effect=spawn), patch.object(ai, "local_request", side_effect=request):
+                    if confirmed:
+                        profile = ai.test_gpu_model(server, config, "Vulkan0", "Intel UHD 730", 12)
+                        self.assertEqual(profile["offloaded_layers"], 12)
+                        self.assertEqual(profile["tokens_per_second"], 7.3)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "offload was not confirmed"):
+                            ai.test_gpu_model(server, config, "Vulkan0", "Intel UHD 730", 12)
+                process.terminate.assert_called_once()
 
     def test_inference_uses_default_7gib_and_progress(self):
         from unittest.mock import MagicMock

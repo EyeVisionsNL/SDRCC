@@ -10,6 +10,7 @@ import urllib.request
 import logging
 import re
 import wave
+import unicodedata
 import os
 from pathlib import Path
 import subprocess
@@ -30,6 +31,7 @@ MODELS = {
 }
 DEFAULTS = {"model": "small-q5_1", "threads": 2, "language": "auto", "device": "auto",
             "denoise": False, "vocabulary": False, "ais_context": False,
+            "hallucination_filter": True,
             "vocabulary_profile": "rotterdam_rijnmond", "custom_vocabulary": ""}
 _LOCK = threading.RLock()
 _download = None
@@ -52,7 +54,7 @@ def normalize_settings(data):
         raise ValueError("Invalid processing device.")
     if result["language"] not in ("auto", "nl", "en", "de"):
         raise ValueError("Invalid language.")
-    if any(type(result[key]) is not bool for key in ("denoise", "vocabulary", "ais_context")):
+    if any(type(result[key]) is not bool for key in ("denoise", "vocabulary", "ais_context", "hallucination_filter")):
         raise ValueError("Invalid toggle.")
     if result["vocabulary_profile"] not in marine_vocabulary.PROFILES:
         raise ValueError("Unknown vocabulary profile.")
@@ -269,6 +271,41 @@ def preprocess(wav: bytes) -> bytes:
                 LOG.debug("Marine denoise cleanup failed", exc_info=True)
 
 
+# Conservative whole-transcript signatures only. Do not remove words or
+# substrings from actual marine calls (including ship names and acknowledgements).
+_HALLUCINATION_PATTERNS = tuple(re.compile(pattern) for pattern in (
+    r"(?:c |copyright )?(?:tv|omroep) gelderland (?:19|20)\d{2}",
+    r"(?:c|copyright) (?:tv|omroep) gelderland",
+    r"ondertitels (?:ingediend|gemaakt|verzorgd) door (?:de )?amara org(?: gemeenschap)?",
+    r"ondertiteling (?:door|van) (?:de )?amara org(?: gemeenschap)?",
+    r"subtitles (?:by|provided by|created by) (?:the )?amara org(?: community)?",
+    r"bedankt voor het kijken(?: en (?:vergeet niet te abonneren|tot de volgende keer))?",
+    r"dank (?:je|u) voor het kijken",
+    r"vergeet niet (?:om )?te abonneren",
+    r"thanks for watching",
+    r"thank you for watching",
+    r"don t forget to subscribe",
+    r"vielen dank (?:fürs|für das) zuschauen",
+    r"danke (?:fürs|für das) zuschauen",
+))
+
+
+def known_hallucination(text: str) -> bool:
+    normalized = unicodedata.normalize("NFKC", text).casefold().replace("©", " c ")
+    normalized = " ".join(re.sub(r"[^\w]+", " ", normalized).split())
+    return any(pattern.fullmatch(normalized) for pattern in _HALLUCINATION_PATTERNS)
+
+
+def transcript_result(text: str, prefs) -> dict[str, str]:
+    if not text:
+        return {"state": "no_speech"}
+    if prefs.get("hallucination_filter", True) and known_hallucination(text):
+        # Keep replay and original audio available. Never assert there was no
+        # actual speech merely because the model produced a known artefact.
+        return {"state": "no_speech", "message": "Possible hallucination filtered. Replay audio to verify."}
+    return {"state": "ready", "text": text}
+
+
 def transcribe(wav: bytes, channel=None, recording_id="") -> dict[str, str]:
     """Run one low-priority inference; preserve CPU fallback and private audio."""
     try:
@@ -314,7 +351,7 @@ def transcribe(wav: bytes, channel=None, recording_id="") -> dict[str, str]:
                 LOG.warning("Marine Whisper failed (exit %s)", result.returncode)
                 return {"state": "error", "message": "Whisper failed; check the runtime."}
             text = " ".join(text_file.read_text(encoding="utf-8", errors="replace").split())[:4000]
-            return {"state": "ready", "text": text} if text else {"state": "no_speech"}
+            return transcript_result(text, prefs)
     except subprocess.TimeoutExpired:
         LOG.warning("Marine Whisper timed out")
         return {"state": "error", "message": "Transcription timed out."}

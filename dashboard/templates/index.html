@@ -1832,7 +1832,7 @@
             <div class="ai-status-row">
                 <div class="ai-title">
                     <h2 id="local-ai-title">🧠 Local AI Intelligence</h2>
-                    <span class="ai-subtitle">Qwen3-4B · Local CPU · No cloud</span>
+                    <span class="ai-subtitle" id="local-ai-backend-summary">Qwen3-4B · Local · No cloud</span>
                 </div>
                 <span class="ai-badge" id="local-ai-badge">OPTIONAL</span>
 
@@ -1967,6 +1967,8 @@
                         <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-toggle" disabled>Enable Local AI</button>
                         <button type="button" class="control-button ai-danger" data-local-ai-control id="local-ai-remove" disabled>Remove Local AI</button>
                     </div>
+                    <div class="ai-actions"><button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-gpu-install" disabled>Install &amp; test GPU engine</button></div>
+                    <p class="ai-note" id="local-ai-gpu-status" role="status">Checking GPU support…</p>
                     <p class="ai-note">The local model is optional. Reception always has priority.</p>
                 </section>
             <section class="ai-card ai-settings" aria-labelledby="local-ai-settings-title">
@@ -1975,7 +1977,7 @@
                 </div>
                 <div class="ai-metrics">
                     <div class="ai-metric"><span>Model</span><strong>Qwen3-4B Q4_K_M</strong></div>
-                    <div class="ai-metric"><span>Engine</span><strong>llama.cpp · CPU</strong></div>
+                    <div class="ai-metric"><span>Engine</span><strong id="local-ai-backend-engine" title="Saved processing mode and preferred backend. Auto can choose CPU when Marine Speech is busy. Last analysis shows the backend used for that run.">llama.cpp · Checking…</strong></div>
                     <div class="ai-metric"><span>Context</span><strong>4096 tokens</strong></div>
                     <div class="ai-metric"><span>Inference</span><strong>On demand</strong></div>
                 </div>
@@ -1992,6 +1994,7 @@
                             <option value="384" selected>384 tokens</option><option value="512">512 tokens</option>
                         </select>
                     </label>
+                    <label class="ai-field ai-wide"><span>Processing device</span><select id="local-ai-device" disabled><option value="auto">Auto · tested Vulkan or CPU</option><option value="cpu">CPU</option><option value="vulkan">Vulkan GPU</option></select></label>
                     <label class="ai-field ai-wide" for="local-ai-memory"><span>Address space limit (not physical RAM)</span>
                         <select id="local-ai-memory" disabled>
                             <option value="5">5 GiB</option><option value="6">6 GiB</option>
@@ -2047,9 +2050,10 @@
                 <div class="ai-resource-grid">
                     <div class="ai-resource-engine">
                 <p class="ai-subtitle ai-resource-group ai-resource-model">Local AI · Last inference peak</p>
-                <div class="ai-metrics">
+                <div class="ai-metrics ai-resource-asr-metrics">
                     <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-peak-cpu">—</strong><progress id="local-ai-resource-peak-cpu-bar" max="100" value="0" aria-label="AI peak CPU" hidden></progress></div>
                     <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-peak-ram">—</strong><progress id="local-ai-resource-peak-ram-bar" max="100" value="0" aria-label="AI peak RAM" hidden></progress></div>
+                     <div class="ai-metric ai-resource-gpu"><span>Peak GPU</span><strong id="local-ai-resource-peak-gpu">—</strong><progress id="local-ai-resource-peak-gpu-bar" max="100" value="0" aria-label="Local AI peak GPU" hidden></progress></div>
                 </div>
                     </div>
                     <div class="ai-resource-engine">
@@ -2061,13 +2065,14 @@
                     </div>
                     <div class="ai-resource-engine">
                 <p class="ai-subtitle ai-resource-group ai-resource-model">Marine Speech Recognition · Last transcription peak</p>
-                <div class="ai-metrics">
+                <div class="ai-metrics ai-resource-asr-metrics">
                     <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-asr-peak-cpu">—</strong><progress id="local-ai-resource-asr-peak-cpu-bar" max="100" value="0" aria-label="Whisper peak CPU" hidden></progress></div>
                     <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-asr-peak-ram">—</strong><progress id="local-ai-resource-asr-peak-ram-bar" max="100" value="0" aria-label="Whisper peak RAM" hidden></progress></div>
+                    <div class="ai-metric ai-resource-gpu" title="Whisper only: busiest GPU engine class, sampled via Linux DRM counters. Not whole-system GPU usage."><span>Peak GPU</span><strong id="local-ai-resource-asr-peak-gpu">—</strong><progress id="local-ai-resource-asr-peak-gpu-bar" max="100" value="0" aria-label="Whisper peak GPU" hidden></progress><span id="local-ai-resource-asr-gpu-state">No GPU measurement</span></div>
                 </div>
                     </div>
                 </div>
-                <p class="ai-note" title="Sampled engine-process CPU and resident RAM only. CPU percentage of total host capacity. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next completed engine job. Cached audio needs no speech engine.</p>
+                <p class="ai-note" title="Sampled engine-process CPU, resident RAM and GPU counters. CPU percentage of total host capacity. GPU: busiest engine class used by each process. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next completed engine job. Cached audio needs no speech engine.</p>
             </section>
             {% if features.traffic_voice|default(false) %}
             <section class="ai-card ai-settings" id="marine-asr-settings" aria-labelledby="marine-asr-title">
@@ -2090,6 +2095,7 @@
                     <p class="ai-note ai-wide" id="marine-asr-device-note">Checking GPU support…</p>
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-enabled" disabled> Enable automatic transcription</label>
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-denoise" disabled> SpeexDSP noise reduction</label>
+                    <label class="ai-wide" title="Suppress known standalone TV credits, subtitle credits and video outro phrases. Original audio and replay are unchanged."><input type="checkbox" id="marine-asr-hallucination_filter" disabled> Hallucination filter</label>
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-vocabulary" disabled> Maritime vocabulary</label>
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-ais_context" disabled> Live AIS vessel context</label>
                     <label class="ai-field ai-wide"><span>Vocabulary region</span><select id="marine-asr-vocabulary_profile" disabled>
