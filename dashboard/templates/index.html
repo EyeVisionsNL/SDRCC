@@ -1967,6 +1967,8 @@
                         <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-toggle" disabled>Enable Local AI</button>
                         <button type="button" class="control-button ai-danger" data-local-ai-control id="local-ai-remove" disabled>Remove Local AI</button>
                     </div>
+                    <div class="ai-actions"><button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-gpu-install" disabled>Install &amp; test GPU engine</button></div>
+                    <p class="ai-note" id="local-ai-gpu-status" role="status">Checking GPU support…</p>
                     <p class="ai-note">The local model is optional. Reception always has priority.</p>
                 </section>
             <section class="ai-card ai-settings" aria-labelledby="local-ai-settings-title">
@@ -1992,6 +1994,7 @@
                             <option value="384" selected>384 tokens</option><option value="512">512 tokens</option>
                         </select>
                     </label>
+                    <label class="ai-field ai-wide"><span>Processing device</span><select id="local-ai-device" disabled><option value="auto">Auto · tested Vulkan or CPU</option><option value="cpu">CPU</option><option value="vulkan">Vulkan GPU</option></select></label>
                     <label class="ai-field ai-wide" for="local-ai-memory"><span>Address space limit (not physical RAM)</span>
                         <select id="local-ai-memory" disabled>
                             <option value="5">5 GiB</option><option value="6">6 GiB</option>
@@ -2047,9 +2050,10 @@
                 <div class="ai-resource-grid">
                     <div class="ai-resource-engine">
                 <p class="ai-subtitle ai-resource-group ai-resource-model">Local AI · Last inference peak</p>
-                <div class="ai-metrics">
+                <div class="ai-metrics ai-resource-asr-metrics">
                     <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-peak-cpu">—</strong><progress id="local-ai-resource-peak-cpu-bar" max="100" value="0" aria-label="AI peak CPU" hidden></progress></div>
                     <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-peak-ram">—</strong><progress id="local-ai-resource-peak-ram-bar" max="100" value="0" aria-label="AI peak RAM" hidden></progress></div>
+                     <div class="ai-metric ai-resource-gpu"><span>Peak GPU</span><strong id="local-ai-resource-peak-gpu">—</strong><progress id="local-ai-resource-peak-gpu-bar" max="100" value="0" aria-label="Local AI peak GPU" hidden></progress></div>
                 </div>
                     </div>
                     <div class="ai-resource-engine">
@@ -2068,7 +2072,7 @@
                 </div>
                     </div>
                 </div>
-                <p class="ai-note" title="Sampled engine-process CPU, resident RAM and Marine Speech GPU counters. CPU percentage of total host capacity. GPU: busiest engine class used by Whisper. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next completed engine job. Cached audio needs no speech engine.</p>
+                <p class="ai-note" title="Sampled engine-process CPU, resident RAM and GPU counters. CPU percentage of total host capacity. GPU: busiest engine class used by each process. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next completed engine job. Cached audio needs no speech engine.</p>
             </section>
             {% if features.traffic_voice|default(false) %}
             <section class="ai-card ai-settings" id="marine-asr-settings" aria-labelledby="marine-asr-title">

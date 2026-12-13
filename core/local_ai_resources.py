@@ -4,7 +4,7 @@ CPU is a sampled percentage of total logical host CPU capacity. RSS is
 resident process memory (not the configured address-space limit). Peaks are
 retained in memory until the next completed subprocess or service restart.
 Only explicitly tracked engine processes are measured, not the dashboard.
-Marine Speech GPU peaks use Linux DRM per-client engine busy-time counters,
+Local AI and Marine Speech GPU peaks use Linux DRM per-client engine busy-time counters,
 not global GPU load; unsupported drivers report no measurement.
 """
 from __future__ import annotations
@@ -103,7 +103,7 @@ class Sample:
             return
         identity, ticks, rss, hwm = row
         now = time.monotonic()
-        counters = _gpu_counters(self.pid) if self.group == "asr" else {}
+        counters = _gpu_counters(self.pid) if self.group in ("ai", "asr") else {}
         gpu_now = time.monotonic()
         with _LOCK:
             if self.previous is not None:
@@ -118,7 +118,7 @@ class Sample:
                 elif elapsed < 0.05:
                     now, ticks = old_time, old_ticks
             self.previous = identity, ticks, now
-            if self.group == "asr":
+            if self.group in ("ai", "asr"):
                 if self.gpu_previous is not None:
                     old_counters, old_time = self.gpu_previous
                     self.gpu = _gpu_percent(old_counters, counters, gpu_now - old_time)

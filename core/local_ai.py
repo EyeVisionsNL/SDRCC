@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional CPU-only Local AI foundation. No receiver control or cloud inference."""
+"""Optional Local AI with verified CPU/Vulkan engines. No receiver control or cloud inference."""
 from __future__ import annotations
 
 import argparse
@@ -10,6 +10,8 @@ import logging
 import os
 from pathlib import Path
 import platform
+import re
+import math
 import secrets
 import signal
 import shutil
@@ -36,6 +38,10 @@ ARCHIVES = {
     "x86_64": ("x64", "ba1b86ce6e6ac6e8c850fcc35cad1683b3d6e21d4f1de472d289df42119652d8"),
     "aarch64": ("arm64", "b5e7679762942bb9f34482cd8e69b719b26546ed2d16a005cf31119fea8676c2"),
 }
+VULKAN_ARCHIVES = {
+    "x86_64": ("x64", "08fd0b5e06d0e28a5a70deb7862efd6ae6c272d90888c04e529d6c2d094b2172"),
+    "aarch64": ("arm64", "795ea1dbcb0a060b3bf0d2bbe4f8e358d39bab8f4907abb9dd433f19a27521a6"),
+}
 GIB = 1024 ** 3
 MEMORY_LIMIT = 7 * GIB
 # RLIMIT_CPU counts aggregate CPU seconds across inference threads, not wall time.
@@ -50,6 +56,7 @@ _last_inference = None
 _transfer = None
 _cancel = threading.Event()
 _installing = False
+_gpu_runtime_error = ""
 log = logging.getLogger(__name__)
 bp = Blueprint("local_ai", __name__)
 
@@ -95,11 +102,14 @@ def validate_settings(data):
     limit = data.get("address_space_gib", MEMORY_LIMIT // GIB)
     if type(limit) is not int or limit not in (5, 6, 7, 8):
         raise ValueError("Invalid AI address space limit.")
-    return {"threads": threads, "max_tokens": tokens, "address_space_gib": limit}
+    device = data.get("device", "auto")
+    if device not in ("auto", "cpu", "vulkan"):
+        raise ValueError("Invalid Local AI processing device.")
+    return {"threads": threads, "max_tokens": tokens, "address_space_gib": limit, "device": device}
 
 
 def settings():
-    default = {"threads": min(2, max_threads()), "max_tokens": 384, "address_space_gib": MEMORY_LIMIT // GIB}
+    default = {"threads": min(2, max_threads()), "max_tokens": 384, "address_space_gib": MEMORY_LIMIT // GIB, "device": "auto"}
     if AI_DIR.is_symlink():
         return default
     try:
@@ -260,10 +270,10 @@ def install_assets():
     set_enabled(True)
 
 
-def _worker():
+def _worker(gpu=False):
     global _progress, _error, _transfer, _installing
     try:
-        install_assets()
+        (install_gpu_assets if gpu else install_assets)()
         log.info("Local AI installation completed")
     except Exception as exc:
         _error = str(exc)[:400]
@@ -276,7 +286,7 @@ def _worker():
         LOCK.release()
 
 
-def start_install():
+def start_install(gpu=False):
     global _progress, _error, _transfer, _installing
     if not LOCK.acquire(blocking=False):
         raise RuntimeError("Local AI is busy.")
@@ -284,14 +294,206 @@ def start_install():
     _transfer = None
     _cancel.clear()
     _installing = True
-    _progress = "Preparing Local AI..."
+    _progress = "Preparing Vulkan engine..." if gpu else "Preparing Local AI..."
     try:
-        threading.Thread(target=_worker, daemon=True, name="sdrcc-local-ai-install").start()
+        threading.Thread(target=_worker, args=(gpu,), daemon=True, name="sdrcc-local-ai-install").start()
     except Exception:
         _progress = ""
         _installing = False
         LOCK.release()
         raise
+
+
+def render_nodes():
+    return [node for node in Path("/dev/dri").glob("renderD*") if node.is_char_device()]
+
+
+def gpu_access():
+    return platform.machine() in VULKAN_ARCHIVES and any(
+        os.access(node, os.R_OK | os.W_OK) for node in render_nodes())
+
+
+def gpu_binary(directory=None):
+    root = directory if directory is not None else AI_DIR / "engine-vulkan"
+    candidates = list(root.rglob("llama-server"))
+    if root.is_symlink() or len(candidates) != 1 or not candidates[0].is_file() or not os.access(candidates[0], os.X_OK):
+        raise RuntimeError("Vulkan engine not installed.")
+    return candidates[0]
+
+
+def gpu_profile(config=None):
+    if AI_DIR.is_symlink() or not gpu_access():
+        return None
+    try:
+        profile = json.loads((AI_DIR / "engine-vulkan" / "gpu-test.json").read_text())
+        config = config or settings()
+        if (profile.get("engine") != ENGINE or profile.get("model_sha256") != MODEL_SHA
+                or profile.get("architecture") != platform.machine()
+                or not re.fullmatch(r"Vulkan\d+", str(profile.get("device")))
+                or type(profile.get("layers")) is not int or profile["layers"] not in (2, 6, 12)
+                or type(profile.get("address_space_gib")) is not int
+                or not 5 <= profile["address_space_gib"] <= config["address_space_gib"]):
+            return None
+        gpu_binary()
+        return profile
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
+        return None
+
+
+def gpu_status():
+    profile = gpu_profile()
+    return {"detected": bool(render_nodes()), "accessible": gpu_access(),
+            "ready": profile is not None, "profile": profile,
+            "runtime_error": _gpu_runtime_error}
+
+
+def parse_vulkan_devices(output):
+    devices = []
+    for line in output.splitlines():
+        match = re.match(r"\s*(Vulkan\d+)\s*:\s*(.+)", line)
+        if match and not re.search(r"llvmpipe|lavapipe|software rasterizer|swiftshader", match[2], re.I):
+            devices.append((match[1], match[2][:160]))
+    return devices
+
+
+def engine_env(server):
+    return {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LD_LIBRARY_PATH": str(server.parent)}
+
+
+def server_command(server, config, port, key, threads, profile=None):
+    return ["nice", "-n", "15", "prlimit", f"--as={config['address_space_gib'] * GIB}",
+            f"--cpu={CPU_SOFT_LIMIT}:{CPU_HARD_LIMIT}", "--",
+            str(server), "--model", str(AI_DIR / MODEL), "--host", "127.0.0.1",
+            "--port", str(port), "--api-key", key, "--threads", str(threads),
+            "--threads-batch", str(threads), "--ctx-size", "4096", "--parallel", "1",
+            "--n-gpu-layers", str(profile["layers"] if profile else 0),
+            *(["--device", profile["device"]] if profile else []),
+            "--batch-size", "128", "--ubatch-size", "128", "--reasoning", "off"]
+
+
+def wait_ready(process, port, key):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"Local AI engine exited during startup (code {process.returncode}). See SDRCC service journal for details.")
+        try:
+            local_request(port, key, "/health")
+            return
+        except (OSError, ValueError, RuntimeError, http.client.HTTPException):
+            time.sleep(0.5)
+    raise RuntimeError("Local AI engine startup timed out.")
+
+
+def stop_engine(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def tokens_per_second(result):
+    timing = result.get("timings") or {}
+    value = timing.get("predicted_per_second")
+    if type(value) in (float, int) and math.isfinite(value) and value > 0:
+        return round(value, 1)
+    return None
+
+
+def test_gpu_model(server, config, device, name, layers):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    key = secrets.token_hex(32)
+    profile = {"device": device, "name": name, "layers": layers}
+    with tempfile.TemporaryFile(mode="w+b") as diagnostics:
+        process = subprocess.Popen(server_command(server, config, port, key, config["threads"], profile),
+                                   cwd=server.parent, env=engine_env(server),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=diagnostics)
+        sample = local_ai_resources.start(process, "ai")
+        try:
+            wait_ready(process, port, key)
+            result = local_request(port, key, "/v1/chat/completions", {
+                "model": MODEL, "messages": [{"role": "user", "content": "Count from one to five in English."}],
+                "max_tokens": 32, "temperature": 0.0, "stream": False,
+            }, timeout=60)
+            content = result["choices"][0]["message"].get("content")
+            diagnostics.seek(0)
+            output = diagnostics.read(512 * 1024).decode("utf-8", errors="replace")
+            offload = re.search(r"offloaded\s+([1-9]\d*)/\d+\s+layers\s+to\s+GPU", output, re.I)
+            if not isinstance(content, str) or not content.strip() or not offload or device not in output:
+                raise RuntimeError("GPU test did not confirm model layers offloaded and a valid answer.")
+            return {**profile, "offloaded_layers": int(offload[1]), "tokens_per_second": tokens_per_second(result),
+                    "engine": ENGINE, "model_sha256": MODEL_SHA, "architecture": platform.machine(),
+                    "address_space_gib": config["address_space_gib"]}
+        finally:
+            try:
+                stop_engine(process)
+            finally:
+                local_ai_resources.finish(sample)
+
+
+def install_gpu_assets():
+    global _progress, _gpu_runtime_error
+    if not installed():
+        raise RuntimeError("Install the CPU Local AI engine first.")
+    if not gpu_access():
+        raise RuntimeError("No accessible hardware GPU render device. Check Vulkan drivers and render group permissions.")
+    preflight()
+    if shutil.disk_usage(AI_DIR).free < 512 * 1024 ** 2:
+        raise RuntimeError("At least 512 MiB free disk space is required for the GPU engine.")
+    target = AI_DIR / "engine-vulkan"
+    if target.is_symlink():
+        raise RuntimeError("Refusing a symbolic Vulkan engine directory.")
+    arch, digest = VULKAN_ARCHIVES[platform.machine()]
+    asset = f"llama-{ENGINE}-bin-ubuntu-vulkan-{arch}.tar.gz"
+    config = settings()
+    with tempfile.TemporaryDirectory(prefix=".vulkan-", dir=AI_DIR) as temporary:
+        root = Path(temporary)
+        stage = root / "engine"
+        stage.mkdir()
+        archive = root / asset
+        _progress = "Downloading and verifying Vulkan engine..."
+        download(f"https://github.com/ggml-org/llama.cpp/releases/download/{ENGINE}/{asset}",
+                 archive, digest, 512 * 1024 ** 2)
+        check_cancel()
+        with tarfile.open(archive, "r:gz") as bundle:
+            bundle.extractall(stage, filter="data")
+        server = gpu_binary(stage)
+        _progress = "Detecting Vulkan hardware..."
+        listed = subprocess.run(["nice", "-n", "15", str(server), "--list-devices"],
+                                cwd=server.parent, env=engine_env(server),
+                                capture_output=True, text=True, timeout=30, check=False)
+        devices = parse_vulkan_devices(listed.stdout + "\n" + listed.stderr)
+        if listed.returncode or not devices:
+            raise RuntimeError("No supported hardware Vulkan device reported by llama.cpp.")
+        device, name = devices[0]
+        profile = None
+        for layers in (12, 6, 2):
+            check_cancel()
+            preflight()
+            _progress = f"Testing Vulkan: {layers} model layers..."
+            try:
+                profile = test_gpu_model(server, config, device, name, layers)
+                break
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError, IndexError, http.client.HTTPException) as exc:
+                log.warning("Vulkan probe with %s layers failed: %s", layers, type(exc).__name__)
+        if profile is None:
+            raise RuntimeError("Vulkan model test failed within the current resource limits. CPU engine unchanged.")
+        (stage / "gpu-test.json").write_text(json.dumps(profile), encoding="utf-8")
+        backup = root / "previous"
+        if target.exists():
+            os.replace(target, backup)
+        try:
+            os.replace(stage, target)
+        except OSError:
+            if backup.exists():
+                os.replace(backup, target)
+            raise
+    _gpu_runtime_error = ""
+    return profile
 
 
 def local_request(port, key, path, payload=None, timeout=2):
@@ -428,12 +630,41 @@ def refresh_query_context(question, context):
                           "vernieuw de telling","refresh the count")
 
 
+class GPUStartupError(RuntimeError):
+    pass
+
+
 def infer(question, evidence=None, conversation=None):
+    global _gpu_runtime_error
+    config = settings()
+    device = config["device"]
+    profile = gpu_profile(config) if device != "cpu" else None
+    if device == "vulkan" and profile is None:
+        raise RuntimeError("Install and test the Vulkan GPU engine first.")
+    asr_active = local_ai_resources.snapshot()["asr"]["active"] if profile else False
+    if device == "vulkan" and asr_active:
+        raise RuntimeError("Marine Speech is processing audio. Try Local AI again when idle, or select Auto.")
+    if device == "auto" and (_gpu_runtime_error or asr_active):
+        profile = None
+    if profile:
+        try:
+            answer = _infer_once(question, evidence, conversation, profile)
+            _gpu_runtime_error = ""
+            return answer
+        except GPUStartupError as exc:
+            _gpu_runtime_error = str(exc)[:240]
+            if device != "auto":
+                raise
+            log.warning("Local AI GPU startup failed; Auto returns to CPU.")
+    return _infer_once(question, evidence, conversation)
+
+
+def _infer_once(question, evidence=None, conversation=None, profile=None):
     global _progress, _last_inference
     if not enabled() or not installed():
         raise RuntimeError("Install and enable Local AI first.")
     preflight()
-    server = binary()
+    server = gpu_binary() if profile else binary()
     config = settings()
     automatic = evidence is not None and evidence.get("kind") == "incident_analysis"
     threads = str(min(2,config["threads"]) if automatic else config["threads"])
@@ -441,34 +672,22 @@ def infer(question, evidence=None, conversation=None):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     key = secrets.token_hex(32)
-    limit = config["address_space_gib"] * GIB
-    cmd = ["nice", "-n", "15", "prlimit", f"--as={limit}", f"--cpu={CPU_SOFT_LIMIT}:{CPU_HARD_LIMIT}", "--",
-           str(server), "--model", str(AI_DIR / MODEL), "--host", "127.0.0.1",
-           "--port", str(port), "--api-key", key, "--threads", threads,
-           "--threads-batch", threads, "--ctx-size", "4096", "--parallel", "1",
-           "--n-gpu-layers", "0", "--batch-size", "128", "--ubatch-size", "128",
-           "--reasoning", "off"]
-    env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LD_LIBRARY_PATH": str(server.parent)}
+    cmd = server_command(server, config, port, key, threads, profile)
+    env = engine_env(server)
     _progress = "Loading model..."
     started = time.monotonic()
     # Inherit stderr so the service journal records native llama.cpp diagnostics.
     # Do not log command arguments (they include the ephemeral API key).
-    process = subprocess.Popen(cmd, cwd=server.parent, env=env,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=None)
+    try:
+        process = subprocess.Popen(cmd, cwd=server.parent, env=env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=None)
+    except OSError as exc:
+        if profile:
+            raise GPUStartupError("Vulkan engine could not start.") from exc
+        raise
     resource_sample = local_ai_resources.start(process, "ai")
     try:
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            if process.poll() is not None:
-                raise RuntimeError(f"Local AI engine exited during startup (code {process.returncode}). See SDRCC service journal for details.")
-            try:
-                local_request(port, key, "/health")
-                break
-            except (OSError, ValueError, RuntimeError, http.client.HTTPException):
-                time.sleep(0.5)
-        else:
-            raise RuntimeError("Local AI engine startup timed out.")
+        wait_ready(process, port, key)
         _progress = "Generating answer..."
         system = (
             "You are SDRCC Local AI. Answer in the user's language. "
@@ -706,7 +925,9 @@ def infer(question, evidence=None, conversation=None):
         elapsed = round(time.monotonic() - started, 1)
         finish_reason = result["choices"][0].get("finish_reason")
         _last_inference = {"state": "ok", "elapsed_seconds": elapsed, "error": None, "exit_code": None,
-                           "truncated": finish_reason == "length"}
+                           "truncated": finish_reason == "length",
+                           "backend": "vulkan" if profile else "cpu",
+                           "tokens_per_second": tokens_per_second(result)}
         log.info("Local AI inference completed in %.1f s", elapsed)
         return content
     except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException) as exc:
@@ -734,6 +955,8 @@ def infer(question, evidence=None, conversation=None):
             detail = f"Local AI inference failed after {elapsed:g} s: {type(exc).__name__}."
         _last_inference = {"state": "error", "elapsed_seconds": elapsed, "error": detail, "exit_code": code}
         log.warning("%s", detail)
+        if profile and _progress == "Loading model...":
+            raise GPUStartupError(detail) from exc
         raise RuntimeError(detail) from exc
     finally:
         try:
@@ -782,7 +1005,7 @@ def status():
             "engine": ENGINE, "ram_gib": round(total / GIB, 1),
             "available_gib": round(available / GIB, 1),
             "architecture": platform.machine(), "settings": settings(),
-            "max_threads": max_threads(), "voice": voice_status()}
+            "max_threads": max_threads(), "voice": voice_status(), "gpu": gpu_status()}
 
 
 def change_allowed():
@@ -857,8 +1080,11 @@ def api_action():
                 return jsonify(error="No cancellable download in progress."), 409
             _cancel.set()
             return jsonify(status()), 202
-        if action == "install":
-            start_install()
+        if action in ("install", "install_gpu"):
+            if action == "install_gpu":
+                start_install(gpu=True)
+            else:
+                start_install()
             return jsonify(status()), 202
         if action not in ("enable", "disable", "remove"):
             return jsonify(error="Unknown action."), 400
@@ -1438,11 +1664,16 @@ def api_memory():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--install", action="store_true", required=True)
-    parser.parse_args()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--install", action="store_true")
+    mode.add_argument("--install-gpu", action="store_true")
+    args = parser.parse_args()
     try:
-        install_assets()
+        if args.install_gpu:
+            print(json.dumps(install_gpu_assets()))
+        else:
+            install_assets()
+            print("Local AI installed and enabled.")
     except Exception as exc:
         print(f"Local AI installation incomplete: {exc}")
         raise SystemExit(1)
-    print("Local AI installed and enabled.")
