@@ -20,6 +20,38 @@ DIAGNOSTIC_DROPIN = Path("/etc/systemd/system/readsb.service.d/90-sdrcc-diagnost
 VENDOR_EXEC = "/usr/bin/readsb --write-json /run/readsb --quiet $RECEIVER_OPTIONS $DECODER_OPTIONS $NET_OPTIONS $JSON_OPTIONS"
 VERBOSE_EXEC = VENDOR_EXEC.replace(" --quiet ", " ")
 DIAGNOSTIC_UNIT = f"[Service]\nExecStart=\nExecStart={VERBOSE_EXEC}\n"
+DIAGNOSTIC_SECONDS = 15 * 60
+
+
+def deadline_path():
+    return DIAGNOSTIC_DROPIN.with_name("90-sdrcc-diagnostics.deadline")
+
+
+def diagnostic_deadline():
+    """Missing/invalid deadline means legacy logging is due for expiry."""
+    try:
+        value = float(deadline_path().read_text(encoding="utf-8"))
+        return value if math.isfinite(value) and 0 <= value <= time.time() + DIAGNOSTIC_SECONDS else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def set_diagnostic_deadline(verbose):
+    path = deadline_path()
+    if not verbose:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".sdrcc-deadline-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(str(time.time() + DIAGNOSTIC_SECONDS))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 class SyncError(RuntimeError):
@@ -295,6 +327,8 @@ def gain_snapshot():
     return {"ok": True, "gain_mode": mode, "gain_db": None if mode == "auto" else coordinate(value, 0, 59, "Gain"),
             "verbose": verbose and (mode != "auto" or value == "auto-verbose"),
             "configured_gain": value, "running": bool(args),
+            "logging_active": verbose,
+            "diagnostics_expires_epoch": diagnostic_deadline() if verbose else None,
             "runtime_verified": runtime_matches(args, value, verbose) if args else None,
             "quiet": "--quiet" in args if args else None}
 
@@ -375,6 +409,19 @@ def main():
         if sys.argv[1:] == ["--status"]:
             print(json.dumps(gain_snapshot()))
             return 0
+        if sys.argv[1:] == ["--expire"]:
+            status = gain_snapshot()
+            if not status["logging_active"] or status["diagnostics_expires_epoch"] > time.time():
+                print(json.dumps({**status, "expired": False}))
+                return 0
+            value = status["configured_gain"]
+            if value == "auto-verbose":
+                value = "auto"
+            original = READSB_CONFIG.read_text(encoding="utf-8")
+            result = apply_settings(replace_gain(original, value), value, False)
+            set_diagnostic_deadline(False)
+            print(json.dumps({**gain_snapshot(), **result, "expired": True}))
+            return 0
         if len(sys.argv) == 5 and sys.argv[1] == "--gain":
             mode, raw, detail = sys.argv[2:]
             if detail not in ("on", "off"):
@@ -383,10 +430,11 @@ def main():
             value = gain_value(mode, raw, verbose)
             original = READSB_CONFIG.read_text(encoding="utf-8")
             result = apply_settings(replace_gain(original, value), value, verbose)
+            set_diagnostic_deadline(verbose)
             print(json.dumps({**gain_snapshot(), **result}))
             return 0
         if len(sys.argv) != 3:
-            raise SyncError("Usage: sdrcc-sync-readsb-position LAT LON | --status | --gain auto|manual DB on|off")
+            raise SyncError("Usage: sdrcc-sync-readsb-position LAT LON | --status | --expire | --gain auto|manual DB on|off")
         latitude = coordinate(sys.argv[1], -90.0, 90.0, "Latitude")
         longitude = coordinate(sys.argv[2], -180.0, 180.0, "Longitude")
         if not READSB_CONFIG.exists():
@@ -396,8 +444,8 @@ def main():
                 return 0
         original = READSB_CONFIG.read_text(encoding="utf-8")
         value = configured_gain(original)
-        # First migration enables diagnostics; thereafter preserve the operator's choice.
-        verbose = not bool(QUIET_RE.search(read_unit_command())) if DIAGNOSTIC_DROPIN.exists() else True
+        # New stations start quiet; preserve existing diagnostics until expiry.
+        verbose = not bool(QUIET_RE.search(read_unit_command())) if DIAGNOSTIC_DROPIN.exists() else False
         if value in ("auto", "auto-verbose"):
             value = gain_value("auto", "0", verbose)
         result = apply_settings(replace_gain(render(original, latitude, longitude), value), value, verbose)

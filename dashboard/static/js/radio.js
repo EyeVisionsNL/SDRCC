@@ -342,6 +342,13 @@
         setText("adsb-runtime-verification", data.running
             ? (data.runtime_verified ? "Runtime settings verified · " : "Runtime differs from saved settings · ") + (data.quiet ? "Quiet mode" : "Logging enabled")
             : "Settings will be used at the next ADS-B start.");
+        const remaining = Number.isFinite(data.diagnostics_expires_epoch)
+            ? Math.max(0, Math.ceil((data.diagnostics_expires_epoch - Date.now()/1000)/60)) : null;
+        setText("adsb-diagnostics-expiry", data.logging_active
+            ? remaining === null ? "Detailed logging active · timeout unavailable"
+              : remaining > 0 ? "Quiet mode returns in about " + remaining + " min."
+              : "Logging timeout reached · waiting for a safe receiver transition."
+            : "Quiet mode returns automatically after 15 minutes when the receiver is available.");
         adsbControls();
     }
     async function updateAdsbSettings() {

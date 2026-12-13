@@ -720,7 +720,8 @@
                     <label>Manual tuner gain (dB)
                         <input id="adsb-gain-db" type="number" min="0" max="59" step="0.1" value="38.6" disabled>
                     </label>
-                    <label class="rf-check"><input id="adsb-gain-verbose" type="checkbox" disabled> Enable detailed gain logging</label>
+                    <label class="rf-check"><input id="adsb-gain-verbose" type="checkbox" disabled> Enable detailed gain logging (15 min)</label>
+                    <p class="rf-settings-help" id="adsb-diagnostics-expiry">Quiet mode returns automatically after 15 minutes when the receiver is available.</p>
                     <p class="rf-settings-help">Readsb selects the nearest supported tuner gain. Only active ADS-B reception briefly restarts after a change.</p>
                 </fieldset>
                 <fieldset>
@@ -2080,11 +2081,28 @@
                 <p class="ai-subtitle" id="marine-asr-status" role="status">Reading settings…</p>
                 <div class="ai-settings-fields">
                     <label class="ai-field ai-wide"><span>Whisper model</span><select id="marine-asr-model" disabled>
-                        <option value="base">Base · Fast · 142 MiB</option>
-                        <option value="small-q5_1">Small Q5 · Balanced · 182 MiB</option>
-                        <option value="medium">Medium · High accuracy · 1.5 GiB</option>
-                        <option value="large-v3-turbo-q5_0">Large V3 Turbo Q5 · Experimental · 547 MiB</option>
+                        <optgroup label="Light / Small">
+                            <option value="base">Base · Fast · 142 MiB</option>
+                            <option value="small-q5_1">Small Q5 · Balanced · 182 MiB</option>
+                            <option value="small-q8_0">Small Q8 · Higher precision · 252 MiB</option>
+                            <option value="small">Small FP16 · 466 MiB</option>
+                        </optgroup>
+                        <optgroup label="Medium">
+                            <option value="medium-q5_0">Medium Q5 · 514 MiB</option>
+                            <option value="medium-q8_0">Medium Q8 · 785 MiB</option>
+                            <option value="medium">Medium FP16 · ~1.5 GiB</option>
+                        </optgroup>
+                        <optgroup label="Large V3 Turbo">
+                            <option value="large-v3-turbo-q5_0">Large V3 Turbo Q5 · 547 MiB</option>
+                            <option value="large-v3-turbo-q8_0">Large V3 Turbo Q8 · 834 MiB</option>
+                            <option value="large-v3-turbo">Large V3 Turbo FP16 · ~1.5 GiB</option>
+                        </optgroup>
+                        <optgroup label="Large V3 · Advanced">
+                            <option value="large-v3-q5_0">Large V3 Q5 · Full decoder · ~1.1 GiB</option>
+                            <option value="large-v3">Large V3 FP16 · Full decoder · ~3.0 GiB</option>
+                        </optgroup>
                     </select></label>
+                    <p class="ai-note ai-wide" id="marine-asr-model-note">All models are multilingual. Larger weights require more RAM or GPU memory; speed and recognition quality depend on hardware and audio. Only the selected model is used.</p>
                     <label class="ai-field"><span>Language</span><select id="marine-asr-language" disabled>
                         <option value="auto">Automatic</option><option value="nl">Dutch</option><option value="en">English</option><option value="de">German</option>
                     </select></label>

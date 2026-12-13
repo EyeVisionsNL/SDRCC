@@ -95,4 +95,15 @@ except module.SyncError:
     pass
 else:
     raise AssertionError("Invalid gain accepted")
+with tempfile.TemporaryDirectory() as temporary:
+    original_dropin = module.DIAGNOSTIC_DROPIN
+    module.DIAGNOSTIC_DROPIN = Path(temporary) / "90-sdrcc-diagnostics.conf"
+    try:
+        check("legacy diagnostics without deadline expire", module.diagnostic_deadline() == 0)
+        module.set_diagnostic_deadline(True)
+        check("15-minute diagnostics deadline persisted", 890 <= module.diagnostic_deadline() - module.time.time() <= 900)
+        module.set_diagnostic_deadline(False)
+        check("disabling logging removes deadline", not module.deadline_path().exists())
+    finally:
+        module.DIAGNOSTIC_DROPIN = original_dropin
 print("PASS: readsb Home Position regression suite")

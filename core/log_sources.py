@@ -75,7 +75,15 @@ def _read_file(source_id: str, definition: dict[str, Any], limit: int) -> dict[s
         return _result(source_id, limit, [], "Log file does not exist yet.")
 
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        # A legacy oversized log must not be loaded into RAM for dashboard polling.
+        with path.open("rb") as handle:
+            size = handle.seek(0, 2)
+            offset = max(0, size - 1024 * 1024)
+            handle.seek(offset)
+            raw = handle.read(1024 * 1024)
+        if offset:
+            raw = raw.partition(b"\n")[2]
+        lines = raw.decode("utf-8", "replace").splitlines()
     except OSError as error:
         return _result(source_id, limit, [], f"Unable to read log file: {error}")
     return _result(source_id, limit, lines[-limit:])

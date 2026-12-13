@@ -48,6 +48,7 @@ RULES={
     "ais_consistency":"AIS inconsistent speed / position reports",
     "ram":"Available RAM",
     "disk":"Free disk space",
+    "log_storage":"Log storage",
     "temperature":"CPU temperature",
     "load":"CPU load per logical CPU",
 }
@@ -132,6 +133,7 @@ ADVICE = {
     "analytics":"Check Reception Analytics sample freshness and the collector.",
     "ram":"Check memory usage and whether other workloads are active.",
     "disk":"Check free storage and recording retention.",
+    "log_storage":"Review SDRCC and system log retention; do not delete active logs or receiver data.",
     "temperature":"Check cooling and ventilation.",
     "load":"Check running workloads and reception performance.",
 }
@@ -899,7 +901,8 @@ def collect(root, now):
     resources=health.resources(root)
     for key,field,bad,clear,low,unit in (
         ("ram","available_ram_gib",2,3,True,"GiB"),
-        ("disk","disk_free_gib",2,3,True,"GiB"),
+        ("disk","disk_free_gib",5,7,True,"GiB"),
+        ("log_storage","log_storage_gib",2,1.5,False,"GiB"),
         ("temperature","cpu_temperature_c",85,78,False,"°C"),
         ("load","load_1m_per_cpu",1.5,1.0,False,""),
     ):
@@ -909,6 +912,14 @@ def collect(root, now):
         else:
             alarm=value<bad if low else value>=bad
             normal=value>=clear if low else value<=clear
+            if key == "disk":
+                used = resources.get("disk_used_percent")
+                if used is not None and math.isfinite(used):
+                    alarm = alarm or used >= 85
+                    normal = normal and used <= 80
+                    checks[key] = result("bad" if alarm else "ok" if normal else "hold",
+                                         f"{value:g} GiB free · {used:g}% used")
+                    continue
             checks[key]=result("bad" if alarm else "ok" if normal else "hold",f"{value:g} {unit}".strip())
     return checks
 

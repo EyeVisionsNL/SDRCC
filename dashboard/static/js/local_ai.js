@@ -1416,9 +1416,13 @@
       metric("History", data.database.status, data.database.status === "ok" && !data.database.latest_sample_stale ? "ok" : "attention");
       metric("Available RAM", numberUnit(data.resources.available_ram_gib, "GiB"));
       metric("CPU temperature", numberUnit(data.resources.cpu_temperature_c, "°C"));
+      metric("Disk used", numberUnit(data.resources.disk_used_percent, "%"), data.resources.disk_used_percent == null ? "unknown" : data.resources.disk_used_percent >= 85 ? "attention" : "ok");
+      metric("Log storage", numberUnit(data.resources.log_storage_gib, "GiB"), data.resources.log_storage_gib == null ? "unknown" : data.resources.log_storage_gib >= 2 ? "attention" : "ok");
       lines.push("", "USB devices (kernel identity, not transfer test)");
       for (const row of data.usb.receivers) lines.push(row.receiver + " · " + row.presence + " · " + display(row.port) + " · power " + display(row.power_control) + " · runtime " + display(row.runtime_status));
       lines.push("", "Disk free: " + numberUnit(data.resources.disk_free_gib, "GiB") + " · load/CPU: " + display(data.resources.load_1m_per_cpu),
+        "Log storage (allocated blocks): SDRCC " + numberUnit(data.resources.sdrcc_log_gib, "GiB") +
+          " · syslog " + numberUnit(data.resources.syslog_gib, "GiB") + " · persistent journal " + numberUnit(data.resources.journal_gib, "GiB"),
         "Reception database: " + display(data.database.samples) + " samples · last sample age " + numberUnit(data.database.latest_sample_age_seconds, "s"),
         "", "Recent visible log entries (last hour)");
       for (const [name, events] of Object.entries(data.events_last_hour)) {
@@ -1645,6 +1649,13 @@
     marineNode("custom_vocabulary").disabled=marineSaving||!marineValue("vocabulary");
     const model=marineValue("model");
     const installed=!!data.models[model]?.installed;
+    const selectedModel=data.models[model];
+    if(marineNode("model-note")){
+      const size=selectedModel?.mib;
+      marineNode("model-note").textContent=(installed?"Installed":"Optional download")+(size!=null?" · Approx. "+(size>=1024?(size/1024).toFixed(1)+" GiB":size+" MiB"):"")+
+        ". Multilingual. "+(size>=1000?"Advanced model: allow additional RAM/GPU memory and test throughput before continuous use.":"Speed and recognition depend on hardware and audio.")+
+        " Only the saved model is used.";
+    }
     const gpuMissing=marineValue("device")==="vulkan"&&!data.gpu_available;
     marineNode("device").querySelector('option[value="vulkan"]').disabled=!data.gpu_available;
     marineNode("device-note").textContent=data.gpu_available?"Vulkan GPU detected; Auto prefers GPU.":"No usable Vulkan GPU engine detected; Auto uses CPU.";
@@ -1673,7 +1684,7 @@
   async function marineAction(action){
     if(!marineState||marineSaving)return;
     const prefs=Object.fromEntries(marineFields.map(key=>[key,marineValue(key)]));
-    if(action==="download"&&!confirm("Download "+prefs.model+" ("+marineState.models[prefs.model].mib+" MiB)?"))return;
+    if(action==="download"&&(!marineState.models[prefs.model]||!confirm("Download "+prefs.model+" (approx. "+marineState.models[prefs.model].mib+" MiB)? The active model will not change.")))return;
     marineSaving=true;marineMessage="";paintMarineSpeech(marineState);
     try{
       const data=await api("marine-speech",action==="save"?{action,settings:prefs}:{action,model:prefs.model});
@@ -1870,7 +1881,7 @@
     by("local-ai-overview-time").textContent=data?.observed_utc?"Observed "+localHealthTime(data.observed_utc)+" (local)":"No current observation";
     renderOverviewAlerts(data);
     const groups={
-      station:["ais_service","adsb_service","ais_input","adsb_samples","usb_identity","ram","disk","temperature","load"],
+      station:["ais_service","adsb_service","ais_input","adsb_samples","usb_identity","ram","disk","log_storage","temperature","load"],
       maritime:["ais_motion","ais_course","ais_loop","ais_consistency","ais_density"],
       aviation:["adsb_fields","adsb_density"],
       reception:["analytics","ais_rate","adsb_rate","adsb_drops"]

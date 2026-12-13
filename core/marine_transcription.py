@@ -23,11 +23,21 @@ from core import local_ai_resources, traffic_voice_denoise, marine_vocabulary
 LOG = logging.getLogger(__name__)
 RUNTIME = Path(__file__).resolve().parents[1] / "data" / "traffic_voice" / "whisper"
 SETTINGS = RUNTIME / "settings.json"
+# Multilingual GGML weights from the official whisper.cpp model repository.
+# Published SHA-1 checksums; rounded MiB budgets for download and disk checks.
 MODELS = {
     "base": ("ggml-base.bin", "465707469ff3a37a2b9b8d8f89f2f99de7299dac", 142),
     "small-q5_1": ("ggml-small-q5_1.bin", "6fe57ddcfdd1c6b07cdcc73aaf620810ce5fc771", 182),
+    "small-q8_0": ("ggml-small-q8_0.bin", "bcad8a2083f4e53d648d586b7dbc0cd673d8afad", 252),
+    "small": ("ggml-small.bin", "55356645c2b361a969dfd0ef2c5a50d530afd8d5", 466),
+    "medium-q5_0": ("ggml-medium-q5_0.bin", "7718d4c1ec62ca96998f058114db98236937490e", 514),
+    "medium-q8_0": ("ggml-medium-q8_0.bin", "e66645948aff4bebbec71b3485c576f3d63af5d6", 785),
     "medium": ("ggml-medium.bin", "fd9727b6e1217c2f614f9b698455c4ffd82463b4", 1536),
     "large-v3-turbo-q5_0": ("ggml-large-v3-turbo-q5_0.bin", "e050f7970618a659205450ad97eb95a18d69c9ee", 547),
+    "large-v3-turbo-q8_0": ("ggml-large-v3-turbo-q8_0.bin", "01bf15bedffe9f39d65c1b6ff9b687ea91f59e0e", 834),
+    "large-v3-turbo": ("ggml-large-v3-turbo.bin", "4af2b29d7ec73d781377bfd1758ca957a807e941", 1536),
+    "large-v3-q5_0": ("ggml-large-v3-q5_0.bin", "e6e2ed78495d403bef4b7cff42ef4aaadcfea8de", 1152),
+    "large-v3": ("ggml-large-v3.bin", "ad82bf6a9043ceed055076d0fd39f5f186ff8062", 3072),
 }
 DEFAULTS = {"model": "small-q5_1", "threads": 2, "language": "auto", "device": "auto",
             "denoise": False, "vocabulary": False, "ais_context": False,
@@ -37,12 +47,22 @@ _LOCK = threading.RLock()
 _download = None
 
 def max_threads():
-    return min(6, os.cpu_count() or 1)
+    # Keep two logical CPUs available for SDR reception on larger hosts.
+    # Respect CPU affinity (including systemd CPUAffinity); never require a GPU.
+    try:
+        count = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        count = os.cpu_count() or 1
+    return min(32, max(1, count - 2))
+
+
+def default_settings():
+    return {**DEFAULTS, "threads": min(DEFAULTS["threads"], max_threads())}
 
 def normalize_settings(data):
     if not isinstance(data, dict):
         raise ValueError("Invalid settings.")
-    result = dict(DEFAULTS)
+    result = default_settings()
     result.update(data)
     if set(result) != set(DEFAULTS):
         raise ValueError("Unknown speech recognition setting.")
@@ -63,9 +83,13 @@ def normalize_settings(data):
 
 def settings():
     try:
-        return normalize_settings(json.loads(SETTINGS.read_text(encoding="utf-8")))
+        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        # A saved model and device survive a CPU-affinity or hardware change.
+        if isinstance(data, dict) and type(data.get("threads")) is int and data["threads"] > max_threads():
+            data["threads"] = max_threads()
+        return normalize_settings(data)
     except (OSError, ValueError):
-        return {**DEFAULTS, "threads": min(DEFAULTS["threads"], max_threads())}
+        return default_settings()
 
 def model_path(model):
     return RUNTIME / MODELS[model][0]
@@ -115,7 +139,7 @@ def start_download(model):
             raise ValueError("A model is already downloading.")
         if model_path(model).is_file():
             raise ValueError("Model is already installed.")
-        if shutil.disk_usage(RUNTIME).free < (MODELS[model][2] + 256) * 1024**2:
+        if shutil.disk_usage(RUNTIME).free < (MODELS[model][2] + 128 + 256) * 1024**2:
             raise ValueError("Insufficient free disk space.")
         _download = {"model": model, "state": "downloading", "percent": 0}
         try:
@@ -144,6 +168,9 @@ def _download_model(model):
                 count += len(block)
                 if count > limit or time.monotonic() > deadline:
                     raise RuntimeError("Model download exceeded limit.")
+                # Keep a free-space margin even if other station data grows during transfer.
+                if shutil.disk_usage(RUNTIME).free < 256 * 1024**2 + len(block):
+                    raise RuntimeError("Insufficient free disk space during model download.")
                 digest.update(block)
                 out.write(block)
                 with _LOCK:

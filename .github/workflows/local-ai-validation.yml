@@ -4,19 +4,23 @@ on:
     branches: [local-ai-0800-validation, develop]
     paths:
       - 'core/local_ai*.py'
+      - 'core/marine_transcription.py'
       - 'dashboard/**'
       - 'scripts/install/**'
       - 'tests/test_local_ai*.py'
+      - 'tests/test_marine_transcription.py'
       - '.github/workflows/local-ai-validation.yml'
   pull_request:
     branches: [develop, main]
     paths:
       - 'core/local_ai*.py'
+      - 'core/marine_transcription.py'
       - 'core/features.py'
       - 'dashboard/**'
       - 'install.sh'
       - 'scripts/install/**'
       - 'tests/test_local_ai*.py'
+      - 'tests/test_marine_transcription.py'
       - '.github/workflows/local-ai-validation.yml'
 permissions:
   contents: read
@@ -32,7 +36,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install Flask PyYAML
+      - run: python -m pip install Flask PyYAML numpy
       - name: Validate Python, shell and JavaScript
         run: |
           python -m py_compile core/local_ai.py core/features.py dashboard/app.py scripts/install/gui_installer.py tests/test_local_ai.py
@@ -48,6 +52,8 @@ jobs:
         run: python scripts/validate_mobile_ui.py
       - name: Local AI tests (offline)
         run: python -m unittest discover -s tests -p 'test_local_ai*.py' -v
+      - name: Marine Speech model and offline inference regressions
+        run: python -m unittest discover -s tests -p 'test_marine_transcription.py' -v
       - name: Optional installer and GUI regressions
         run: |
           bash -n scripts/install/provision_external.sh
