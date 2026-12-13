@@ -720,7 +720,8 @@
                     <label>Manual tuner gain (dB)
                         <input id="adsb-gain-db" type="number" min="0" max="59" step="0.1" value="38.6" disabled>
                     </label>
-                    <label class="rf-check"><input id="adsb-gain-verbose" type="checkbox" disabled> Enable detailed gain logging</label>
+                    <label class="rf-check"><input id="adsb-gain-verbose" type="checkbox" disabled> Enable detailed gain logging (15 min)</label>
+                    <p class="rf-settings-help" id="adsb-diagnostics-expiry">Quiet mode returns automatically after 15 minutes when the receiver is available.</p>
                     <p class="rf-settings-help">Readsb selects the nearest supported tuner gain. Only active ADS-B reception briefly restarts after a change.</p>
                 </fieldset>
                 <fieldset>

@@ -9,6 +9,39 @@ from core import local_ai_health as health, local_ai_maritime as maritime
 
 
 class StationHealthTests(unittest.TestCase):
+    def test_log_storage_counts_allocated_blocks_without_following_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "journal").mkdir()
+            entry = root / "journal" / "system.journal"
+            entry.write_bytes(b"x" * 8192)
+            (root / "link").symlink_to(entry)
+            self.assertEqual(health.allocated_log_bytes(root, nested=True), entry.stat().st_blocks * 512)
+            self.assertEqual(health.allocated_log_bytes(root, prefix="syslog"), 0)
+            self.assertEqual(health.allocated_log_bytes(root / "missing"), 0)
+
+    def test_station_log_rotation_and_http_poll_filter(self):
+        import logging
+        from core import logger
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "sdrcc.log"
+            with patch.object(logger, "LOG_MAX_BYTES", 128):
+                for index in range(20):
+                    logger.write("sample " + str(index), log)
+            self.assertIn("sample 19", log.read_text())
+            self.assertTrue(log.with_name("sdrcc.log.1").exists())
+            self.assertTrue(log.with_name("sdrcc.log.3").exists())
+            self.assertFalse(log.with_name("sdrcc.log.4").exists())
+            self.assertTrue(all(path.stat().st_size <= 128 for path in log.parent.glob("sdrcc.log*")))
+        poll = logger.QuietHTTPFilter()
+        for method, status, level, allowed in (
+            ("GET", 200, logging.INFO, False), ("HEAD", 204, logging.INFO, False),
+            ("GET", 500, logging.INFO, True), ("POST", 200, logging.INFO, True),
+            ("GET", 200, logging.WARNING, True),
+        ):
+            record = logging.LogRecord("werkzeug", level, "", 0, '"%s /api/status HTTP/1.1" %s -', (method, status), None)
+            self.assertEqual(poll.filter(record), allowed)
+
     def test_service_state_and_log_classification(self):
         with patch.object(health,"command",return_value="LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nNRestarts=3\n") as command:
             service=health.observe_service("ADS-B")

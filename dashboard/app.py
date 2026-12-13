@@ -4,6 +4,7 @@ import sys
 import os
 import signal
 import json
+import logging
 import subprocess
 import threading
 import time
@@ -23,6 +24,7 @@ from core import downloader as tle_downloader
 from core import event_bus
 from core import live_rf
 from core import log_sources
+from core import logger as station_logger
 from core import config as config_core
 from core import mobile_capabilities as mobile_capabilities_core
 from core import controlled_iq_capture
@@ -84,6 +86,7 @@ from core import hf_monitor_controller
 from core import update_manager
 
 app = Flask(__name__)
+logging.getLogger("werkzeug").addFilter(station_logger.QuietHTTPFilter())
 from core import bridge_display
 bridge_display.register(app, PROJECT_ROOT, update_manager.installed_version)
 
@@ -203,10 +206,7 @@ ACTIONS.update(SDRCC_ACTIONS)
 
 
 def write_log(message):
-    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with LOG_FILE.open("a", encoding="utf-8") as file:
-        file.write(f"[{timestamp}] {message}\n")
+    station_logger.write(message, LOG_FILE)
 
 
 def start_virtual_mission():
@@ -3715,6 +3715,55 @@ def _apply_receiver_assignment_changes(changes):
     return result, 200
 
 
+def adsb_restart_authorized():
+    block = receiver_manager.service_action_block("adsb", "restart")
+    if block or _receiver_assignment_block_reason():
+        return (block or {}).get("message") or "Receiver reserved or mission active."
+    delegation = execution_plan_consumer_core.delegate_service_action("adsb", "restart")
+    if not delegation.get("ok") or delegation.get("delegated_target") != "readsb.service":
+        return "ADS-B execution plan did not authorize readsb."
+    return None
+
+
+@receiver_manager.service_control_serialized
+def expire_adsb_diagnostics():
+    """Use the same receiver lock and execution authority as manual changes."""
+    if not get_features().get("adsb", True) or UPDATE_SERVICE_STATE_FILE.exists():
+        return
+    command = ["sudo", "-n", "/usr/local/sbin/sdrcc-sync-readsb-position"]
+    result = run_command(command + ["--status"], timeout=10)
+    if result.returncode:
+        return
+    data = json.loads(result.stdout)
+    if not data.get("ok") or not data.get("logging_active"):
+        return
+    deadline = data.get("diagnostics_expires_epoch")
+    if type(deadline) not in (int, float) or deadline > time.time():
+        return
+    if adsb_restart_authorized():
+        return  # retry when the receiver is available, never interrupt a mission
+    result = run_command(command + ["--expire"], timeout=100)
+    data = json.loads(result.stdout)
+    if result.returncode or not data.get("ok"):
+        raise RuntimeError(data.get("message") or "Unable to expire ADS-B logging")
+    if data.get("expired"):
+        write_log("ADS-B detailed gain logging expired; quiet mode restored")
+        if data.get("readsb_restarted"):
+            receiver_manager.reset_crash_recovery("adsb")
+
+
+def adsb_diagnostics_worker():
+    last_warning = 0
+    while True:
+        try:
+            expire_adsb_diagnostics()
+        except Exception as error:
+            if time.monotonic() - last_warning >= 300 or not last_warning:
+                logging.getLogger(__name__).warning("ADS-B logging timeout check failed: %s", error)
+                last_warning = time.monotonic()
+        time.sleep(30)
+
+
 @app.route("/api/adsb/settings", methods=["GET", "POST"])
 @receiver_manager.service_control_serialized
 def api_adsb_settings():
@@ -3730,12 +3779,9 @@ def api_adsb_settings():
         gain = payload.get("gain_db", 0)
         if mode == "manual" and (type(gain) not in (int, float) or not 0 <= gain <= 59):
             return jsonify({"ok": False, "message": "Gain must be between 0 and 59 dB"}), 400
-        block = receiver_manager.service_action_block("adsb", "restart")
-        if block or _receiver_assignment_block_reason():
-            return jsonify({"ok": False, "message": (block or {}).get("message") or "Receiver reserved or mission active."}), 409
-        delegation = execution_plan_consumer_core.delegate_service_action("adsb", "restart")
-        if not delegation.get("ok") or delegation.get("delegated_target") != "readsb.service":
-            return jsonify({"ok": False, "message": "ADS-B execution plan did not authorize readsb."}), 409
+        blocked = adsb_restart_authorized()
+        if blocked:
+            return jsonify({"ok": False, "message": blocked}), 409
         command += ["--gain", mode, str(gain if mode == "manual" else 0), "on" if payload["verbose"] else "off"]
     else:
         command += ["--status"]
@@ -5610,6 +5656,7 @@ def run():
     )
     threading.Thread(target=update_manager.check_remote_version, name="update-check", daemon=True).start()
     threading.Thread(target=receiver_hardware_worker, name="receiver-hardware", daemon=True).start()
+    threading.Thread(target=adsb_diagnostics_worker, name="adsb-diagnostics-expiry", daemon=True).start()
     start_mission_autopilot()
     reception_analytics.start_worker()
     from core import local_ai, local_ai_anomaly, local_ai_briefing, local_ai_recovery

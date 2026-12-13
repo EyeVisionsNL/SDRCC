@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 
@@ -99,16 +100,59 @@ def station_events(root, now):
         return {"status": "unavailable"}
 
 
+def allocated_log_bytes(directory, *, nested=False, prefix=None):
+    """Read allocated blocks, no content reads or symlink following; bounded scan."""
+    total = count = 0
+    try:
+        directories = [Path(directory)]
+        for current in directories:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    count += 1
+                    if count > 4096:
+                        return None
+                    if prefix is not None and not entry.name.startswith(prefix):
+                        continue
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue  # concurrent rotation
+                    if stat.S_ISREG(info.st_mode):
+                        total += info.st_blocks * 512
+                    elif nested and current == directories[0] and stat.S_ISDIR(info.st_mode):
+                        directories.append(Path(entry.path))
+        return total
+    except FileNotFoundError:
+        return 0 if count == 0 else None
+    except OSError:
+        return None
+
+
+def log_storage(root):
+    counts = {
+        "sdrcc_log_gib": allocated_log_bytes(root / "logs"),
+        "syslog_gib": allocated_log_bytes(Path("/var/log"), prefix="syslog"),
+        "journal_gib": allocated_log_bytes(Path("/var/log/journal"), nested=True),
+    }
+    result = {key: round(value / 1024**3, 3) if value is not None else None
+              for key, value in counts.items()}
+    result["log_storage_gib"] = (round(sum(counts.values()) / 1024**3, 3)
+                                if all(value is not None for value in counts.values()) else None)
+    return result
+
+
 def resources(root):
-    result = {"available_ram_gib": None, "disk_free_gib": None, "load_1m_per_cpu": None,
-              "cpu_temperature_c": None}
+    result = {"available_ram_gib": None, "disk_free_gib": None, "disk_used_percent": None,
+              "load_1m_per_cpu": None, "cpu_temperature_c": None, **log_storage(root)}
     try:
         mem = Path("/proc/meminfo").read_text()
         match = re.search(r"^MemAvailable:\s+(\d+)\s+kB", mem, re.M)
         if match:
             result["available_ram_gib"] = round(int(match[1]) / 1048576, 2)
         result["load_1m_per_cpu"] = round(os.getloadavg()[0] / max(1, os.cpu_count() or 1), 2)
-        result["disk_free_gib"] = round(shutil.disk_usage(root).free / 1024**3, 2)
+        disk = shutil.disk_usage(root)
+        result["disk_free_gib"] = round(disk.free / 1024**3, 2)
+        result["disk_used_percent"] = round(100 * disk.used / max(1, disk.used + disk.free), 1)
     except OSError:
         pass
     temperatures = []
@@ -195,7 +239,9 @@ def snapshot(root, *, now=None):
         findings.append("Reception history missing, stale or unreadable")
     for key, value, threshold, lower in (
         ("Available RAM", res["available_ram_gib"], 2, True),
-        ("Free disk", res["disk_free_gib"], 2, True),
+        ("Free disk", res["disk_free_gib"], 5, True),
+        ("Disk used (%)", res.get("disk_used_percent"), 85, False),
+        ("Observed log storage", res.get("log_storage_gib"), 2, False),
         ("CPU load per CPU", res["load_1m_per_cpu"], 1.5, False),
         ("CPU temperature", res["cpu_temperature_c"], 85, False),
     ):
