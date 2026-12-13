@@ -409,7 +409,10 @@ def test_gpu_model(server, config, device, name, layers):
     key = secrets.token_hex(32)
     profile = {"device": device, "name": name, "layers": layers}
     with tempfile.TemporaryFile(mode="w+b") as diagnostics:
-        process = subprocess.Popen(server_command(server, config, port, key, config["threads"], profile),
+        # b12711 hides the model-layer offload confirmation at default verbosity.
+        # Require the actual confirmation, but only increase logging for this probe.
+        command = server_command(server, config, port, key, config["threads"], profile) + ["-lv", "4"]
+        process = subprocess.Popen(command,
                                    cwd=server.parent, env=engine_env(server),
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=diagnostics)
         sample = local_ai_resources.start(process, "ai")
@@ -423,8 +426,10 @@ def test_gpu_model(server, config, device, name, layers):
             diagnostics.seek(0)
             output = diagnostics.read(512 * 1024).decode("utf-8", errors="replace")
             offload = re.search(r"offloaded\s+([1-9]\d*)/\d+\s+layers\s+to\s+GPU", output, re.I)
-            if not isinstance(content, str) or not content.strip() or not offload or device not in output:
-                raise RuntimeError("GPU test did not confirm model layers offloaded and a valid answer.")
+            if not isinstance(content, str) or not content.strip():
+                raise RuntimeError("Vulkan model test returned no answer.")
+            if not offload or device not in output:
+                raise RuntimeError("Vulkan model test answered, but GPU layer offload was not confirmed in diagnostics.")
             return {**profile, "offloaded_layers": int(offload[1]), "tokens_per_second": tokens_per_second(result),
                     "engine": ENGINE, "model_sha256": MODEL_SHA, "architecture": platform.machine(),
                     "address_space_gib": config["address_space_gib"]}
@@ -479,7 +484,8 @@ def install_gpu_assets():
                 profile = test_gpu_model(server, config, device, name, layers)
                 break
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, IndexError, http.client.HTTPException) as exc:
-                log.warning("Vulkan probe with %s layers failed: %s", layers, type(exc).__name__)
+                log.warning("Vulkan probe with %s layers failed: %s: %s",
+                            layers, type(exc).__name__, str(exc)[:240])
         if profile is None:
             raise RuntimeError("Vulkan model test failed within the current resource limits. CPU engine unchanged.")
         (stage / "gpu-test.json").write_text(json.dumps(profile), encoding="utf-8")

@@ -277,6 +277,33 @@ class LocalAI(unittest.TestCase):
         with self.assertRaises(ValueError):
             ai.validate_settings({**config, "device": "unknown"})
 
+    def test_gpu_probe_requires_verbose_offload_confirmation(self):
+        from unittest.mock import MagicMock
+        config = {"threads": 2, "max_tokens": 384, "address_space_gib": 7, "device": "auto"}
+        server = self.assets / "llama-server"
+        for confirmed in (True, False):
+            with self.subTest(confirmed=confirmed):
+                process = MagicMock()
+                process.poll.return_value = None
+                def spawn(command, **kwargs):
+                    self.assertEqual(command[-2:], ["-lv", "4"])
+                    self.assertIn("--as=7516192768", command)
+                    if confirmed:
+                        kwargs["stderr"].write(b"using device Vulkan0 (Intel UHD 730)\noffloaded 12/37 layers to GPU\n")
+                    kwargs["stderr"].flush()
+                    return process
+                def request(port, key, path, payload=None, timeout=2):
+                    return {} if path == "/health" else {"choices": [{"message": {"content": "One, two, three, four, five."}}], "timings": {"predicted_per_second": 7.3}}
+                with patch.object(ai.subprocess, "Popen", side_effect=spawn), patch.object(ai, "local_request", side_effect=request):
+                    if confirmed:
+                        profile = ai.test_gpu_model(server, config, "Vulkan0", "Intel UHD 730", 12)
+                        self.assertEqual(profile["offloaded_layers"], 12)
+                        self.assertEqual(profile["tokens_per_second"], 7.3)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "offload was not confirmed"):
+                            ai.test_gpu_model(server, config, "Vulkan0", "Intel UHD 730", 12)
+                process.terminate.assert_called_once()
+
     def test_inference_uses_default_7gib_and_progress(self):
         from unittest.mock import MagicMock
         proc = MagicMock()
