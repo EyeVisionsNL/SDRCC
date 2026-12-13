@@ -1736,8 +1736,25 @@
       if (view === "settings") paintResources(null);
     } finally { resourceReading = false; }
   }
+  function paintBackend(s) {
+    // Report the saved preference, not an unsaved dropdown value or a claim
+    // about a running engine. Auto may temporarily choose CPU for Marine Speech.
+    let label = "Checking…";
+    if (s) {
+      const mode = s.settings?.device || "auto";
+      if (!s.installed) label = "Not installed";
+      else if (mode === "cpu") label = "CPU";
+      else if (mode === "vulkan") label = !s.gpu?.ready ? "Vulkan GPU unavailable"
+        : s.gpu.runtime_error ? "Vulkan GPU · startup failed" : "Vulkan GPU";
+      else label = s.gpu?.ready && !s.gpu.runtime_error
+        ? "Auto · Vulkan GPU preferred" : "Auto · CPU";
+    }
+    by("local-ai-backend-summary").textContent = "Qwen3-4B · Local · " + label + " · No cloud";
+    by("local-ai-backend-engine").textContent = "llama.cpp · " + label;
+  }
   function render() {
     const s = snapshot;
+    paintBackend(s);
     const busy = pending || !s || s.busy;
     install.hidden = !s || s.installed;
     install.style.display = install.hidden ? "none" : "";
@@ -1781,7 +1798,7 @@
     gpuInstall.textContent=s?.gpu?.ready?"Retest GPU engine":"Install & test GPU engine";
     aiDevice.querySelector('option[value="vulkan"]').disabled=!s?.gpu?.ready;
     const gpu=s?.gpu, profile=gpu?.profile;
-    gpuStatus.textContent=profile?(profile.name+" · "+profile.offloaded_layers+" layers tested"+(profile.tokens_per_second?" · "+profile.tokens_per_second+" tokens/s":"")+(gpu.runtime_error?" · Auto CPU fallback: "+gpu.runtime_error:"")):gpu?.accessible?"GPU detected · Vulkan engine not tested":gpu?.detected?"GPU detected · render access unavailable":"No accessible hardware GPU";
+    gpuStatus.textContent=profile?(profile.name+" · "+profile.offloaded_layers+" layers tested"+(profile.tokens_per_second?" · "+profile.tokens_per_second+" tokens/s":"")+(gpu.runtime_error?(s.settings?.device==="auto"?" · Auto CPU fallback: ":" · Last GPU startup error: ")+gpu.runtime_error:"")):gpu?.accessible?"GPU detected · Vulkan engine not tested":gpu?.detected?"GPU detected · render access unavailable":"No accessible hardware GPU";
     chatProgress.textContent = chatting ? (s?.progress || "Loading model...") : "";
     transfer.hidden = !s?.installing;
     cancel.disabled = pending || !s?.installing || s.cancelling ||
@@ -1814,7 +1831,7 @@
     const runtimeLabels = {standby:"Standby · engine starts on demand", loading:"Loading model", analyzing:"Analyzing", busy:"Busy", error:"Last analysis failed", disabled:"Disabled", not_installed:"Not installed"};
     const lastRun = s.last_inference;
     status.textContent = [s.progress || runtimeLabels[s.runtime_state] || (s.installed ? "Model and engine installed." : "AI is not installed."),
-      lastRun?.state === "error" ? lastRun.error : lastRun?.state === "ok" ? "Last analysis: " + lastRun.elapsed_seconds + " s" + (lastRun.backend?" · "+lastRun.backend.toUpperCase():"") + (lastRun.tokens_per_second?" · "+lastRun.tokens_per_second+" tokens/s":"") : "",
+      lastRun?.state === "error" ? lastRun.error : lastRun?.state === "ok" ? "Last analysis: " + lastRun.elapsed_seconds + " s" + (lastRun.backend?" · "+(lastRun.backend==="vulkan"?"Vulkan GPU":lastRun.backend.toUpperCase()):"") + (lastRun.tokens_per_second?" · "+lastRun.tokens_per_second+" tokens/s":"") : "",
       s.ram_gib + " GiB RAM · " + s.available_gib + " GiB available · " + s.architecture,
       s.error || ""].filter(Boolean).join(" · ");
     installError.textContent = actionError || s.error || "";
