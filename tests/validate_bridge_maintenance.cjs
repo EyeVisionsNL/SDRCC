@@ -1,4 +1,4 @@
-/* Offline browser control checks for the Bridge Display maintenance card. */
+/* Offline browser control checks for the Remote Display maintenance card. */
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const code = fs.readFileSync("dashboard/static/js/bridge_display.js", "utf8");
@@ -6,7 +6,7 @@ const code = fs.readFileSync("dashboard/static/js/bridge_display.js", "utf8");
 async function fixture(initial, local = false, fleet = false) {
     const nodes = {}, calls = [], locations = [], parent = {open:false};
     const node = id => nodes[id] ||= {
-        textContent:id==="bridge-display-result"?"Reading Bridge Display configuration…":"",
+        textContent:id==="bridge-display-result"?"Reading Remote Display configuration…":"",
         value:"", dataset:{}, listeners:{},
         addEventListener(event,cb){this.listeners[event]=cb;},
         closest(){return parent;},focus(){},select(){},
@@ -59,6 +59,7 @@ async function fixture(initial, local = false, fleet = false) {
     assert.equal(remote.node("bridge-display-setup-note").hidden,false);
     const local=await fixture({enabled:false,editable:true,following:false,csrf:"token"},true);
     assert.equal(local.node("bridge-display-current-row").hidden,true);
+    assert.equal(local.node("bridge-display-save").textContent,"Enable Remote Display");
     local.node("bridge-display-password").value="new-strong-password";
     local.node("bridge-display-confirm").value="new-strong-password";
     local.node("bridge-display-form").listeners.submit({preventDefault(){}});

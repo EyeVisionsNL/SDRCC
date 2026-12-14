@@ -2735,7 +2735,7 @@
         bridgeBusy = true;
         try {
             const response = await fetch("/api/bridge/state", {cache:"no-store", ...bridgeTimeout()});
-            if (!response.ok) throw new Error("Bridge HTTP " + response.status);
+            if (!response.ok) throw new Error("Remote Display HTTP " + response.status);
             const data = await response.json();
             if (data.view) applyBridge(data.view);
             el("bridge-view-status").textContent = !data.view ? "Waiting for operator view…"
@@ -2748,7 +2748,7 @@
     }
     function sharingStatus(message) {
         el("bridge-publish").setAttribute("aria-pressed", String(sharing));
-        el("bridge-publish").textContent = sharing ? "Stop sharing" : "Share to bridge";
+        el("bridge-publish").textContent = sharing ? "Stop sharing" : "Share to Remote Display";
         el("bridge-publish-status").textContent = message;
     }
     async function publishBridge() {
@@ -2767,7 +2767,7 @@
                     : "Operator login required");
                 return;
             }
-            if (!response.ok) throw new Error("Bridge HTTP " + response.status);
+            if (!response.ok) throw new Error("Remote Display HTTP " + response.status);
             claimBridge = false;
             lastBridgeSent = signature; lastBridgeAt = Date.now();
             sharingStatus(sharing ? "Sharing live view" : "Sharing stopped");

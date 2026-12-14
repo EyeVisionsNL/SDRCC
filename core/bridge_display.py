@@ -1,4 +1,4 @@
-"""Optional operator authentication and read-only Bridge Display.
+"""Optional operator authentication and read-only Remote Display.
 
 Local configuration and camera state are outside the managed update manifest.
 No receiver or mission execution authority is introduced.
@@ -127,7 +127,7 @@ def read_config(root):
             or not data["password_hash"] or not isinstance(data.get("secret"), str)
             or len(data["secret"]) < 48 or type(data.get("secure_cookie")) is not bool
             or not isinstance(data.get("generation", ""), str)):
-        raise RuntimeError("Invalid Bridge Display configuration; repair locally")
+        raise RuntimeError("Invalid Remote Display configuration; repair locally")
     return data
 
 
@@ -350,7 +350,7 @@ def register(app, root, asset_version):
             if action not in ("enable", "disable", "password"):
                 return jsonify(ok=False, error="Unknown action."), 400
             if (active is None and action != "enable") or (active and action == "enable"):
-                return jsonify(ok=False, error="Bridge status changed. Refresh and retry."), 409
+                return jsonify(ok=False, error="Remote Display status changed. Refresh and retry."), 409
             if active:
                 current = data.get("current_password")
                 if (not isinstance(current, str) or not 1 <= len(current) <= 256
@@ -413,7 +413,7 @@ def register(app, root, asset_version):
 
 def main():
     from werkzeug.security import generate_password_hash
-    parser = argparse.ArgumentParser(description="Configure SDRCC Bridge Display locally")
+    parser = argparse.ArgumentParser(description="Configure SDRCC Remote Display locally")
     parser.add_argument("action", choices=("enable", "disable", "status"))
     parser.add_argument("--secure-cookie", action="store_true",
                         help="Require HTTPS for the operator login cookie")
@@ -432,7 +432,7 @@ def main():
     atomic_json(path, {"password_hash": generate_password_hash(password),
                        "secret": secrets.token_hex(32),
                        "secure_cookie": args.secure_cookie})
-    print("Bridge Display enabled locally. Restart sdrcc.service to apply.")
+    print("Remote Display enabled locally. Restart sdrcc.service to apply.")
 
 
 if __name__ == "__main__":

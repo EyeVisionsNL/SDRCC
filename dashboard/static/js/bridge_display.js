@@ -1,4 +1,4 @@
-/* Bridge Display maintenance; no receiver or mission actions. */
+/* Remote Display maintenance; no receiver or mission actions. */
 (() => {
     "use strict";
     const el = id => document.getElementById(id);
@@ -26,7 +26,7 @@
         setHidden("bridge-display-disable", !enabled);
         setHidden("bridge-display-logout", !enabled);
         el("bridge-display-current").required = enabled;
-        el("bridge-display-save").textContent = enabled ? "Change operator password" : "Enable Bridge Display";
+        el("bridge-display-save").textContent = enabled ? "Change operator password" : "Enable Remote Display";
         el("bridge-display-url").value = window.location.origin + "/bridge";
         if (localHost) el("bridge-display-url-note").textContent =
             "This is the local preview URL. On a separate screen, replace the local address with the SDRCC host's LAN IP. Never sign in on the viewer.";
@@ -53,13 +53,13 @@
             if (requestRevision !== revision || busy) return;
             render(data);
             if (result.textContent.startsWith("Reading")) status(data.enabled
-                ? "Bridge Display is active. Share a map from the operator screen."
-                : "Bridge Display is optional and disabled by default.");
+                ? "Remote Display is active. Share a map from the operator screen."
+                : "Remote Display is optional and disabled by default.");
         } catch (_) {
             if (requestRevision === revision && !busy) {
                 el("bridge-display-badge").dataset.state = "error";
                 el("bridge-display-badge").textContent = "OFFLINE";
-                status("Bridge status unavailable. Refresh to retry.");
+                status("Remote Display status unavailable. Refresh to retry.");
             }
         } finally {refreshing = false;}
     }
@@ -74,10 +74,10 @@
         if (state.enabled && !current) {
             status("Enter the current operator password first.");return;
         }
-        if (action === "disable" && !window.confirm("Disable Bridge Display and remove operator authentication? Anyone with network access to SDRCC will be able to operate it.")) return;
-        if (action === "enable" && !window.confirm("Enable operator login? Existing Android/PWA and API clients without login support will stop working until Bridge Display is disabled.")) return;
+        if (action === "disable" && !window.confirm("Disable Remote Display and remove operator authentication? Anyone with network access to SDRCC will be able to operate it.")) return;
+        if (action === "enable" && !window.confirm("Enable operator login? Existing Android/PWA and API clients without login support will stop working until Remote Display is disabled.")) return;
         busy = true; revision++; controls(true);
-        status("Saving Bridge Display configuration…");
+        status("Saving Remote Display configuration…");
         try {
             const payload = {action,csrf:state.csrf,current_password:current};
             if (action === "disable") payload.confirm_disable = true;
@@ -93,7 +93,7 @@
                 return;
             }
             if (data.reload) {
-                status("Bridge Display disabled.");
+                status("Remote Display disabled.");
                 window.location.hash = "bridge-display";
                 window.location.reload();
                 return;
@@ -116,10 +116,10 @@
         const input = el("bridge-display-url");
         try {
             if (!navigator.clipboard?.writeText) throw new Error("Clipboard API unavailable");
-            await navigator.clipboard.writeText(input.value);status("Bridge URL copied.");
+            await navigator.clipboard.writeText(input.value);status("Remote Display URL copied.");
         } catch (_) {
             input.focus();input.select();
-            try {if (document.execCommand("copy")) {status("Bridge URL copied.");return;}} catch (_) {}
+            try {if (document.execCommand("copy")) {status("Remote Display URL copied.");return;}} catch (_) {}
             status("URL selected. Press Ctrl+C to copy.");
         }
     });
