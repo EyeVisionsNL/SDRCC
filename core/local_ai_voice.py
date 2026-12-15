@@ -78,7 +78,25 @@ for _prefix,_label in (("ais","A I S receiver"),("adsb","A D S B receiver"),("re
     PHRASES[_prefix+"_failed"] = "Warning. "+_label+" automatic recovery unsuccessful."
     PHRASES[_prefix+"_attention"] = "Warning. "+_label+" runtime verification requires attention."
 
+# Emergency alerts use the same confirmed event stream as Home Assistant.
+_EMERGENCY = {
+    "lifeliner": ("adsb", "emergency_lifeliner"),
+    "police_helicopter": ("adsb", "emergency_police_helicopter"),
+    "knrm": ("ais", "emergency_knrm"),
+    "waterpolitie": ("ais", "emergency_waterpolitie"),
+}
+_EMERGENCY_CODES = {code for _, code in _EMERGENCY.values()}
+PHRASES.update({
+    "emergency_lifeliner": "Attention. An air ambulance has been detected nearby.",
+    "emergency_police_helicopter": "Attention. A police helicopter has been detected nearby.",
+    "emergency_knrm": "Attention. A K N R M lifeboat has been detected nearby.",
+    "emergency_waterpolitie": "Attention. A water police vessel has been detected nearby.",
+})
+
 def _available(code,caps):
+    if code in _EMERGENCY_CODES:
+        return any(candidate == code and caps.get(source, False)
+                   for source, candidate in _EMERGENCY.values())
     return not ((code.startswith("ais_") and not caps.get("ais",False)) or
                 (code.startswith("adsb_") and not caps.get("adsb",False)))
 
@@ -187,7 +205,37 @@ def recovery_events(root,now,caps):
     except (OSError,sqlite3.Error,ValueError,TypeError,KeyError,OverflowError):
         return []
 
-def snapshot(root,anomaly,caps,*,now=None):
+def emergency_events(emergency, caps, now):
+    """Project only recent confirmed detections, never tests or clear events."""
+    if not emergency or not emergency.get("running"):
+        return []
+    cfg = emergency.get("settings", {})
+    if not cfg.get("enabled"):
+        return []
+    events = []
+    for row in emergency.get("events", []):
+        if not isinstance(row, dict) or row.get("kind") != "nearby_detected" or row.get("test"):
+            continue
+        category = row.get("category")
+        if not isinstance(category, str) or category not in _EMERGENCY:
+            continue
+        source, code = _EMERGENCY[category]
+        if row.get("source") != source or not cfg.get("categories", {}).get(category, False):
+            continue
+        identifier = row.get("id")
+        if not isinstance(identifier, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", identifier):
+            continue
+        try:
+            stamp = datetime.fromisoformat(row["timestamp"]).timestamp()
+            event = _event("emergency-" + identifier, code, stamp, now, caps)
+        except (ValueError, KeyError, TypeError, OverflowError):
+            continue
+        if event:
+            events.append(event)
+    return events
+
+
+def snapshot(root,anomaly,caps,*,now=None,emergency=None):
     now=time.time() if now is None else now
     events=[]
     if anomaly.get("enabled") and anomaly.get("status")=="monitoring":
@@ -205,6 +253,7 @@ def snapshot(root,anomaly,caps,*,now=None):
                     event["named"] = True
                 events.append(event)
         events.extend(recovery_events(root,now,caps))
+    events.extend(emergency_events(emergency, caps, now))
     return {"epoch":now,"events":sorted(events,key=lambda e:(e["epoch"],e["id"]))[-LIMIT:]}
 
 _SYNTH_LOCK=threading.Lock()
@@ -291,6 +340,13 @@ for _prefix,_label in (("ais","De A I S ontvanger"),("adsb","De A D S B ontvange
     DUTCH[_prefix+"_failed"] = "Let op. Automatisch herstel is mislukt. "+_label+" vereist aandacht."
     DUTCH[_prefix+"_attention"] = "Let op. De werking van "+_label.lower().removeprefix("de ")+" moet worden gecontroleerd."
 
+DUTCH.update({
+    "emergency_lifeliner": "Let op. Een traumahelikopter is in de omgeving waargenomen.",
+    "emergency_police_helicopter": "Let op. Een politiehelikopter is in de omgeving waargenomen.",
+    "emergency_knrm": "Let op. Een reddingsboot van de K N R M is in de omgeving waargenomen.",
+    "emergency_waterpolitie": "Let op. Een vaartuig van de waterpolitie is in de omgeving waargenomen.",
+})
+
 # Pinned upstream releases; model and configuration bytes are checked against
 # the upstream catalog. Known model SHA-256 values provide an additional check.
 PIPER_VERSION = "1.4.2"
@@ -331,7 +387,10 @@ def _voice_dir(ai_dir, voice):
 
 def _receipt(voice):
     lang, model, _, revision, _ = VOICES[voice]
-    digest = hashlib.sha256(json.dumps(phrases(lang),sort_keys=True,ensure_ascii=True).encode()).hexdigest()
+    # Keep the existing prepared voice receipt valid on upgrade. Emergency
+    # phrases are an additive extension, rendered with the retained runtime.
+    original = {code: text for code, text in phrases(lang).items() if code not in _EMERGENCY_CODES}
+    digest = hashlib.sha256(json.dumps(original,sort_keys=True,ensure_ascii=True).encode()).hexdigest()
     return {"model":model,"revision":revision,"piper":PIPER_VERSION,"phrases":digest}
 
 def _wav(path):
@@ -350,7 +409,7 @@ def ready(ai_dir, voice):
             return False
         return all((path/(code+".wav")).is_file() and not (path/(code+".wav")).is_symlink()
                    and 44 < (path/(code+".wav")).stat().st_size <= _MAX_WAV
-                   for code in phrases(VOICES[voice][0]))
+                   for code in phrases(VOICES[voice][0]) if code not in _EMERGENCY_CODES)
     except (OSError,ValueError,RuntimeError,KeyError,TypeError):
         return False
 
@@ -419,7 +478,21 @@ def cached_audio(ai_dir, voice, code):
         raise ValueError("Invalid Piper voice or alert.")
     if not ready(ai_dir,voice):
         raise RuntimeError("Prepare the selected Piper voice first, or select Basic TTS.")
-    return _wav(_voice_dir(ai_dir,voice)/(code+".wav")), "audio/wav"
+    path = _voice_dir(ai_dir,voice)/(code+".wav")
+    if code in _EMERGENCY_CODES and not path.is_file():
+        # Existing installations can reuse Piper without downloading a model.
+        # A legacy cache without a retained runtime uses fixed Basic TTS until
+        # the operator prepares named alerts. Never disable other voice alerts.
+        try:
+            return _emergency_piper_audio(ai_dir, voice, code)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return audio(code, VOICES[voice][0])
+    return _wav(path), "audio/wav"
+
+
+@lru_cache(maxsize=16)
+def _emergency_piper_audio(ai_dir, voice, code):
+    return dynamic_audio(ai_dir, voice, phrases(VOICES[voice][0])[code])
 
 def _download(url, path, maximum, check):
     size = 0

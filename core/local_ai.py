@@ -1433,7 +1433,9 @@ def api_anomaly_status():
     payload=dict(enabled=data["enabled"], active_count=len(data["active"]), adsb_active_count=sum(str(event.get("rule","")).startswith("adsb_") for event in data["active"]), ais_active_count=sum(str(event.get("rule","")).startswith("ais_") for event in data["active"]), status=data["status"])
     if voice_requested and installed() and not (ROOT/"data/state/update_service_state.json").exists():
         from core import local_ai_voice
-        payload["voice"]=local_ai_voice.snapshot(ROOT,data,features.intelligence_features())
+        from core import emergency_monitor
+        payload["voice"]=local_ai_voice.snapshot(
+            ROOT,data,features.intelligence_features(),emergency=emergency_monitor.snapshot())
     return jsonify(payload)
 
 

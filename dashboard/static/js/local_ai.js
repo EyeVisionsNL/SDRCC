@@ -970,7 +970,7 @@
     for(const [id,label] of choices){const option=document.createElement("option");option.value=id;option.textContent=label;voiceChoice.append(option);}
     voiceChoice.value=choices.some(v=>v[0]===preferred)?preferred:choices[0][0];
   }
-  const voiceCategoryFields=Object.fromEntries(["technical","recovery","maritime","aviation","reception","cleared","remember"].map(key=>[key,by("local-ai-voice-"+key)]));
+  const voiceCategoryFields=Object.fromEntries(["technical","recovery","maritime","aviation","emergency","reception","cleared","remember"].map(key=>[key,by("local-ai-voice-"+key)]));
   function voiceCategories(){return Object.fromEntries(Object.entries(voiceCategoryFields).map(([key,field])=>[key,field.checked]));}
   function saveVoicePreferences(){
     try{localStorage.setItem("sdrcc-voice-preferences",JSON.stringify({engine:voiceEngine.value,language:voiceLanguage.value,voice:voiceChoice.value,volume:Number(voiceVolume.value),categories:voiceCategories(),enabled:voiceRequested&&voiceCategoryFields.remember.checked}));}catch(_){}
@@ -1016,6 +1016,7 @@
   let voiceEnabled=false, voiceAudio=null, voiceBaseline=null, voiceSeen=new Map(),
       voiceQueue=[], voiceGeneration=0, voicePlaying=false, anomalyPollBusy=false;
   function voiceCategory(code){
+    if(/^emergency_/.test(code))return "emergency";
     if(/_(attempt|verified|failed|attention)$/.test(code))return "recovery";
     if(/^ais_(motion|course|loop|consistency)_/.test(code))return "maritime";
     if(/^adsb_fields_/.test(code))return "aviation";
@@ -1023,10 +1024,11 @@
     return "technical";
   }
   function voiceAllowed(code,preferences){
-    return preferences[voiceCategory(code)]!==false&&(!code.endsWith("_cleared")||preferences.cleared===true);
+    const category=voiceCategory(code);
+    return (category==="emergency"?preferences.emergency===true:preferences[category]!==false)&&(!code.endsWith("_cleared")||preferences.cleared===true);
   }
   function voicePriority(event){
-    return {technical:0,recovery:1,maritime:2,aviation:2,reception:3}[voiceCategory(event.code)];
+    return {emergency:-1,technical:0,recovery:1,maritime:2,aviation:2,reception:3}[voiceCategory(event.code)];
   }
   function prioritizeVoice(events){
     return events.sort((a,b)=>voicePriority(a)-voicePriority(b)||a.epoch-b.epoch).slice(0,3);
@@ -1138,7 +1140,7 @@
       }
       if(view==="overview"&&count!==(overviewData?.active||[]).length){lastOverviewRead=0;void readOverview();}
       if(voiceEnabled&&generation===voiceGeneration&&!document.hidden){
-        if(!data.voice||data.status!=="monitoring"){
+        if(!data.voice){
           voiceBaseline=null;voiceSeen.clear();voiceQueue=[];
           voiceStatus.textContent="Voice enabled · waiting for active monitoring.";
         }else if(voiceBaseline===null){
