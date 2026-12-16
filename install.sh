@@ -235,6 +235,37 @@ else
   fi
 fi
 
+# Snapshot a pre-existing standalone AIS station before provisioning can stop
+# it or change configuration. The root helper fails closed for unsupported
+# legacy layouts. The EXIT trap covers any later installation failure.
+AIS_ADOPTION_BACKUP=""
+if ((FEATURE_AIS)); then
+  say "Check existing AIS-catcher installation"
+  if ! AIS_ADOPTION_BACKUP="$(sudo /usr/bin/python3 "$SOURCE_ROOT/scripts/install/setup_ais.py" --backup-existing)"; then
+    echo "$AIS_ADOPTION_BACKUP"
+    echo "FAIL: existing AIS adoption preflight failed; receiver services were not changed by SDRCC."
+    exit 3
+  fi
+  if [[ -n "$AIS_ADOPTION_BACKUP" ]]; then
+    echo "Existing AIS-catcher installation detected. Keeping receiver, passwords, outputs and viewer settings."
+    echo "Private AIS backup: $AIS_ADOPTION_BACKUP"
+    restore_ais_on_failure(){
+      local rc=$?
+      trap - EXIT INT TERM
+      if ((rc != 0)); then
+        echo "Installation failed; restoring previous AIS reception."
+        if ! sudo /usr/bin/python3 "$SOURCE_ROOT/scripts/install/setup_ais.py" --restore-existing "$AIS_ADOPTION_BACKUP"; then
+          echo "FAIL: automatic AIS restoration incomplete. Private backup: $AIS_ADOPTION_BACKUP"
+        fi
+      fi
+      exit "$rc"
+    }
+    trap restore_ais_on_failure EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+  fi
+fi
+
 if ((SKIP_THIRD_PARTY)); then
   say "External runtime dependency check"
   SDRCC_FEATURE_AIS="$FEATURE_AIS" SDRCC_FEATURE_ADSB="$FEATURE_ADSB" SDRCC_FEATURE_SATELLITE="$FEATURE_SATELLITE" SDRCC_FEATURE_TRAFFIC_VOICE="$FEATURE_TRAFFIC_VOICE" "$SOURCE_ROOT/scripts/install/provision_external.sh" --check
@@ -452,6 +483,7 @@ if ((FEATURE_AIS)); then
   show_rtlsdr_choices
   ais_setup_args=()
   ((NON_INTERACTIVE)) && ais_setup_args+=(--non-interactive)
+  [[ -n "$AIS_ADOPTION_BACKUP" ]] && ais_setup_args+=(--adopt-existing)
   run_ais_wizard "${ais_setup_args[@]}"
   install_ais_map_bridge || true
 else
@@ -472,6 +504,14 @@ echo "Dashboard API after AIS setup: HTTP $HTTP"
 echo
 echo "SDRCC clean-machine provisioning stage complete in $PROJECT_ROOT"
 if ((FEATURE_AIS)) && ! sudo "$PYTHON" "$PROJECT_ROOT/scripts/install/setup_ais.py" --check; then
+  if [[ -n "$AIS_ADOPTION_BACKUP" ]]; then
+    echo "FAIL: adopted AIS configuration did not pass final validation."
+    exit 3
+  fi
   echo "AIS setup deferred. Resume with: bash $PROJECT_ROOT/install.sh --ais-setup"
+fi
+if [[ -n "$AIS_ADOPTION_BACKUP" ]]; then
+  echo "PASS: existing AIS installation adopted. Original backup retained: $AIS_ADOPTION_BACKUP"
+  echo "Review Receiver Manager and Home Position before starting missions."
 fi
 echo "SDRCC starts automatically at boot. Receiver services are started on demand by SDRCC."

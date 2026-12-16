@@ -14,6 +14,7 @@ import pwd
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -294,10 +295,126 @@ def show_setup_code():
     print('AIS setup code: ' + (code or 'unavailable'), flush=True)
 
 
-def setup(non_interactive=False):
+# Existing standalone AIS installations are a separate adoption path. Only
+# the already-supported managed layout is accepted; never silently migrate a
+# working legacy or multi-receiver station during a new SDRCC installation.
+ADOPTION_ROOT = Path('/var/lib/sdrcc/ais-adoption')
+AIS_UNITS = ('ais-catcher.service', 'ais-catcher-control.service')
+
+
+def existing_installation():
+    return bool(shutil.which('AIS-catcher') or CONFIG.parent.exists()
+                or exists(AIS_UNITS[0]) or exists(AIS_UNITS[1]))
+
+
+def validate_existing():
+    if not shutil.which('AIS-catcher') or not exists(AIS_UNITS[0]):
+        raise RuntimeError('Existing AIS files or service detected, but the AIS executable/service is missing. Repair manually before installing SDRCC.')
+    if CONFIG.parent.is_symlink() or CONFIG.is_symlink() or not CONFIG.is_file():
+        raise RuntimeError('Existing AIS uses a legacy or unsupported configuration path. No migration attempted; use a supported managed configuration first.')
+    if CONFIG.stat().st_nlink != 1:
+        raise RuntimeError('Existing AIS configuration is hard-linked; manual review required.')
+    command = state(AIS_UNITS[0], 'ExecStart')
+    if not re.search(r'(?:^|\s)-E\s+/etc/AIS-catcher/aiscatcher\.json\s+(?:(?:127\.0\.0\.1|0\.0\.0\.0):)?8118(?:\s|;|$)', command):
+        raise RuntimeError('Existing AIS service is not the supported managed 8118 layout. No automatic service conversion performed.')
+    binary = shutil.which('AIS-catcher')
+    help_result = run(binary, '-h', check=False)
+    if not re.search(r'(?:^|\s|\[)-E(?:\s|,)', help_result.stdout + help_result.stderr):
+        raise RuntimeError('Existing AIS version does not advertise managed mode (-E). Update AIS-catcher separately first.')
+    if not configured(read_config()):
+        raise RuntimeError('Existing AIS must have a completed wizard and one active RTL-SDR receiver. Configuration preserved; review manually.')
+    services = {}
+    for unit in AIS_UNITS:
+        if not exists(unit):
+            services[unit] = None
+            continue
+        enabled = state(unit, 'UnitFileState')
+        active = state(unit, 'ActiveState')
+        if enabled not in ('enabled', 'disabled') or active not in ('active', 'inactive', 'failed'):
+            raise RuntimeError('Existing AIS service has an unsupported or transitional systemd state. Review manually.')
+        services[unit] = {'enabled': enabled == 'enabled', 'active': active == 'active'}
+    return services
+
+
+def backup_existing():
+    """Root-only preflight and private snapshot, before receiver provisioning."""
+    if not existing_installation():
+        return None
+    services = validate_existing()
+    ADOPTION_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = ADOPTION_ROOT.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise RuntimeError('Unsafe AIS adoption backup directory.')
+    folder = Path(tempfile.mkdtemp(prefix='before-', dir=ADOPTION_ROOT))
+    try:
+        # cp -a keeps ownership, permissions, symlinks, ACLs and xattrs. The
+        # parent is private; never print config content or setup credentials.
+        run('/usr/bin/cp', '-a', '--', str(CONFIG.parent), str(folder / 'config'))
+        if (folder / 'config' / CONFIG.name).read_bytes() != CONFIG.read_bytes():
+            raise RuntimeError('AIS configuration changed during backup; retry when stable.')
+        if validate_existing() != services:
+            raise RuntimeError('AIS service state changed during backup; retry when stable.')
+        (folder / 'services.json').write_text(json.dumps(services), encoding='utf-8')
+        return folder
+    except BaseException:
+        shutil.rmtree(folder)
+        raise
+
+
+def restore_existing(folder):
+    """Restore only the prior AIS configuration and service state on failure."""
+    folder = Path(folder)
+    if folder.parent != ADOPTION_ROOT or not folder.name.startswith('before-') or folder.is_symlink():
+        raise RuntimeError('Invalid AIS adoption backup path.')
+    info = folder.stat()
+    if info.st_uid != 0 or info.st_mode & 0o077:
+        raise RuntimeError('Unsafe AIS adoption backup.')
+    services = json.loads((folder / 'services.json').read_text())
+    if set(services) != set(AIS_UNITS):
+        raise RuntimeError('Invalid AIS adoption service snapshot.')
+    if exists('sdrcc.service'):
+        run('systemctl', 'disable', '--now', 'sdrcc.service')
+    for unit in reversed(AIS_UNITS):
+        if exists(unit):
+            run('systemctl', 'stop', unit)
+    # Stage on the same filesystem; keep the failed configuration private
+    # until the original has been restored. Do not follow directory symlinks.
+    stage = Path(tempfile.mkdtemp(prefix='.sdrcc-ais-restore-', dir=CONFIG.parent.parent))
+    run('/usr/bin/cp', '-a', '--', str(folder / 'config'), str(stage / 'original'))
+    if CONFIG.parent.exists() or CONFIG.parent.is_symlink():
+        os.replace(CONFIG.parent, stage / 'failed')
+    try:
+        os.replace(stage / 'original', CONFIG.parent)
+    except BaseException:
+        if (stage / 'failed').exists() or (stage / 'failed').is_symlink():
+            os.replace(stage / 'failed', CONFIG.parent)
+        raise
+    shutil.rmtree(stage)
+    run('systemctl', 'daemon-reload')
+    for unit in AIS_UNITS:
+        saved = services[unit]
+        if saved is None:
+            if exists(unit):
+                run('systemctl', 'disable', '--now', unit)
+            continue
+        if not exists(unit):
+            raise RuntimeError('Original AIS systemd unit is missing: ' + unit)
+        run('systemctl', 'enable' if saved['enabled'] else 'disable', unit)
+        if saved['active']:
+            run('systemctl', 'start', unit)
+        if (state(unit, 'ActiveState') == 'active') != saved['active']:
+            raise RuntimeError('Original AIS active state not restored: ' + unit)
+        if (state(unit, 'UnitFileState') == 'enabled') != saved['enabled']:
+            raise RuntimeError('Original AIS boot state not restored: ' + unit)
+    print('PASS: original AIS configuration and service state restored.', flush=True)
+
+
+def setup(non_interactive=False, adopt_existing=False):
     check_reservations()
     # Fail before changing services if a stored config cannot be read safely.
     value = read_config()
+    if adopt_existing and not configured(value):
+        raise RuntimeError('Existing AIS configuration changed before handover; refusing to launch wizard.')
     was_active = state('sdrcc.service', 'ActiveState') == 'active'
     run('systemctl', 'stop', 'sdrcc.service')
     try:
@@ -309,6 +426,8 @@ def setup(non_interactive=False):
     try:
         quiet_receivers()
         value = read_config()
+        if adopt_existing and not configured(value):
+            raise RuntimeError('Existing AIS configuration changed during handover; refusing to launch wizard.')
         if non_interactive and not (configured(value) or saved_without_receiver(value)):
             print('DEFERRED: AIS wizard requires a browser. Resume with bash install.sh --ais-setup.')
             return False
@@ -362,8 +481,11 @@ def setup(non_interactive=False):
             print('PASS: AIS wizard saved without hardware; RTL-SDR binding pending.')
         if not configured(value):
             raise RuntimeError('AIS configuration changed before final verification; rerun --ais-setup.')
-        value['engine'] = 'on'
-        save_config(value)
+        if value.get('engine') != 'on':
+            value['engine'] = 'on'
+            save_config(value)
+        elif adopt_existing:
+            print('KEEP existing AIS receiver, sharing and managed configuration.', flush=True)
         # Configure the additional map while the wizard still owns stopped receivers.
         viewer = run('/usr/bin/python3', str(ROOT/'scripts/install/install_ais_mobile_plugin.py'),
                      '--configure-viewer', check=False)
@@ -385,6 +507,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--non-interactive', action='store_true')
     parser.add_argument('--check', action='store_true', help='read-only configuration check')
+    parser.add_argument('--adopt-existing', action='store_true', help='never open the wizard for an adopted station')
+    parser.add_argument('--backup-existing', action='store_true', help='validate and snapshot a standalone AIS installation')
+    parser.add_argument('--restore-existing', type=Path, help='restore an adoption snapshot after failed install')
     args = parser.parse_args()
     if args.check:
         ready = configured(read_config())
@@ -396,7 +521,14 @@ def main():
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        setup(args.non_interactive)
+        if args.backup_existing:
+            folder = backup_existing()
+            if folder is not None:
+                print(folder)
+        elif args.restore_existing:
+            restore_existing(args.restore_existing)
+        else:
+            setup(args.non_interactive, adopt_existing=args.adopt_existing)
         return 0
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, EOFError) as error:
         print(f'FAIL: {error}')

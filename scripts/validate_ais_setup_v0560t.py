@@ -366,5 +366,33 @@ class InstallerEntryPoint(unittest.TestCase):
             self.assertFalse(log.exists(), 'failed setup must not enable/start FlexGround')
 
 
+class ExistingAdoptionTests(unittest.TestCase):
+    def test_existing_config_never_enters_wizard_when_incompatible(self):
+        with patch.object(setup, 'check_reservations'), \
+             patch.object(setup, 'read_config', return_value={}), \
+             patch.object(setup, 'run') as command:
+            with self.assertRaisesRegex(RuntimeError, 'refusing to launch wizard'):
+                setup.setup(adopt_existing=True)
+            command.assert_not_called()
+
+    def test_legacy_config_rejected_without_service_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / 'config.json').write_text('{}')
+            with patch.object(setup, 'CONFIG', directory / 'aiscatcher.json'), \
+                 patch.object(setup.shutil, 'which', return_value='/usr/bin/AIS-catcher'), \
+                 patch.object(setup, 'exists', return_value=True), \
+                 patch.object(setup, 'run') as command:
+                with self.assertRaisesRegex(RuntimeError, 'legacy or unsupported'):
+                    setup.validate_existing()
+                command.assert_not_called()
+
+    def test_no_existing_installation_needs_no_backup(self):
+        with patch.object(setup, 'existing_installation', return_value=False), \
+             patch.object(setup, 'validate_existing') as validate:
+            self.assertIsNone(setup.backup_existing())
+            validate.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
