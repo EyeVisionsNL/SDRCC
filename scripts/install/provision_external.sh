@@ -269,7 +269,11 @@ else
   receipt_default ais_catcher_installed 0
   echo "KEEP existing AIS-catcher: $(command -v AIS-catcher)"
 fi
-service_disable ais-catcher.service
+if [[ "${SDRCC_ADOPT_EXISTING:-0}" != 1 ]]; then
+  service_disable ais-catcher.service
+else
+  echo "KEEP existing AIS service until SDRCC handover"
+fi
 
 say "AIS-catcher-control $AIS_CONTROL_TAG"
 if ! command -v AIS-catcher-control >/dev/null 2>&1; then
@@ -281,7 +285,9 @@ else
   receipt_default ais_control_installed 0
   echo "KEEP existing AIS-catcher-control: $(command -v AIS-catcher-control)"
 fi
-service_disable ais-catcher-control.service
+if [[ "${SDRCC_ADOPT_EXISTING:-0}" != 1 ]]; then
+  service_disable ais-catcher-control.service
+fi
 else
   echo "SKIP AIS-catcher and control: AIS reception disabled"
 fi
@@ -356,4 +362,8 @@ say "External provisioning verification"
 check_all
 
 echo
-echo "External SDR applications are provisioned. Receiver services remain disabled/stopped for SDRCC-controlled handover."
+if [[ "${SDRCC_ADOPT_EXISTING:-0}" == 1 ]]; then
+  echo "External SDR applications are provisioned. Existing AIS services will be stopped at SDRCC handover."
+else
+  echo "External SDR applications are provisioned. Receiver services remain disabled/stopped for SDRCC-controlled handover."
+fi

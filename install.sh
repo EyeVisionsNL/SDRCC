@@ -270,7 +270,7 @@ if ((SKIP_THIRD_PARTY)); then
   say "External runtime dependency check"
   SDRCC_FEATURE_AIS="$FEATURE_AIS" SDRCC_FEATURE_ADSB="$FEATURE_ADSB" SDRCC_FEATURE_SATELLITE="$FEATURE_SATELLITE" SDRCC_FEATURE_TRAFFIC_VOICE="$FEATURE_TRAFFIC_VOICE" "$SOURCE_ROOT/scripts/install/provision_external.sh" --check
 else
-  SDRCC_FEATURE_AIS="$FEATURE_AIS" SDRCC_FEATURE_ADSB="$FEATURE_ADSB" SDRCC_FEATURE_SATELLITE="$FEATURE_SATELLITE" SDRCC_FEATURE_TRAFFIC_VOICE="$FEATURE_TRAFFIC_VOICE" SDRCC_INSTALL_RECEIPT="$INSTALL_RECEIPT" SDRCC_INSTALL_TEST_MODE="${SDRCC_INSTALL_TEST_MODE:-0}" "$SOURCE_ROOT/scripts/install/provision_external.sh"
+  SDRCC_FEATURE_AIS="$FEATURE_AIS" SDRCC_FEATURE_ADSB="$FEATURE_ADSB" SDRCC_FEATURE_SATELLITE="$FEATURE_SATELLITE" SDRCC_FEATURE_TRAFFIC_VOICE="$FEATURE_TRAFFIC_VOICE" SDRCC_INSTALL_RECEIPT="$INSTALL_RECEIPT" SDRCC_INSTALL_TEST_MODE="${SDRCC_INSTALL_TEST_MODE:-0}" SDRCC_ADOPT_EXISTING="$([[ -n "$AIS_ADOPTION_BACKUP" ]] && echo 1 || echo 0)" "$SOURCE_ROOT/scripts/install/provision_external.sh"
 fi
 
 say "Install SDRCC source"
@@ -430,7 +430,7 @@ sudo systemctl enable sdrcc.service
 # Continuous receiver services deliberately remain disabled until SDRCC asks for them.
 services=(sdrcc-traffic-voice.service)
 if ((FEATURE_ADSB)); then services+=(readsb.service); fi
-if ((FEATURE_AIS)); then services+=(ais-catcher.service ais-catcher-control.service); fi
+if ((FEATURE_AIS)) && [[ -z "$AIS_ADOPTION_BACKUP" ]]; then services+=(ais-catcher.service ais-catcher-control.service); fi
 for svc in "${services[@]}"; do
   sudo systemctl disable "$svc" >/dev/null 2>&1 || true
 done
@@ -467,6 +467,11 @@ say "Detect receivers"
 echo "Later receiver role and binding changes are handled by Receiver Manager in SDRCC."
 
 say "Start and validate SDRCC"
+if [[ -n "$AIS_ADOPTION_BACKUP" ]]; then
+  say "Hand over existing AIS services to SDRCC"
+  # Stop only now, after provisioning and station setup are complete.
+  sudo systemctl disable --now ais-catcher-control.service ais-catcher.service
+fi
 sudo systemctl restart sdrcc.service
 "$PYTHON" "$PROJECT_ROOT/scripts/install/validate_install.py"
 HTTP=000

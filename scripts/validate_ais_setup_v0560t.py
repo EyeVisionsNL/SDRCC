@@ -387,6 +387,11 @@ class ExistingAdoptionTests(unittest.TestCase):
                     setup.validate_existing()
                 command.assert_not_called()
 
+    def test_missing_units_are_not_an_existing_installation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(setup, 'CONFIG', Path(tmp) / 'missing' / 'aiscatcher.json'), patch.object(setup.shutil, 'which', return_value=None), patch.object(setup, 'run', return_value=subprocess.CompletedProcess([], 1, 'not-found\n', '')):
+                self.assertFalse(setup.existing_installation())
+
     def test_no_existing_installation_needs_no_backup(self):
         with patch.object(setup, 'existing_installation', return_value=False), \
              patch.object(setup, 'validate_existing') as validate:

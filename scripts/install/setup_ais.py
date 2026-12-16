@@ -303,8 +303,17 @@ AIS_UNITS = ('ais-catcher.service', 'ais-catcher-control.service')
 
 
 def existing_installation():
-    return bool(shutil.which('AIS-catcher') or CONFIG.parent.exists()
-                or exists(AIS_UNITS[0]) or exists(AIS_UNITS[1]))
+    if shutil.which('AIS-catcher') or CONFIG.parent.exists():
+        return True
+    for unit in AIS_UNITS:
+        result = run('systemctl', 'show', unit, '--property=LoadState', '--value', check=False)
+        load = result.stdout.strip()
+        if load == 'not-found':
+            continue
+        if result.returncode or not load:
+            raise RuntimeError('Cannot safely determine whether an AIS systemd unit exists.')
+        return True
+    return False
 
 
 def validate_existing():
@@ -481,7 +490,7 @@ def setup(non_interactive=False, adopt_existing=False):
             print('PASS: AIS wizard saved without hardware; RTL-SDR binding pending.')
         if not configured(value):
             raise RuntimeError('AIS configuration changed before final verification; rerun --ais-setup.')
-        if value.get('engine') != 'on':
+        if not adopt_existing or value.get('engine') != 'on':
             value['engine'] = 'on'
             save_config(value)
         elif adopt_existing:
