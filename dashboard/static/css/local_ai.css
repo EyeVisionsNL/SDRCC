@@ -578,3 +578,21 @@
 #tab-intelligence #local-ai-geography-state[data-state="downloading"] {color:#60a5fa;}
 #tab-intelligence #local-ai-geography-state[data-state="failed"] {color:#fb923c;}
 #tab-intelligence #local-ai-geography-status {margin:8px 0;overflow-wrap:anywhere;}
+
+/* Explain regular actions before clicking; destructive learning reset stays
+   inline, with explicit confirmation rather than a browser dialog. */
+#tab-intelligence .ai-action-with-hint {display:flex;flex-direction:column;align-items:flex-start;gap:4px;flex:0 1 190px;min-width:0;}
+#tab-intelligence .ai-action-with-hint[hidden],#tab-intelligence .ai-geography-clear-panel[hidden],#tab-intelligence .ai-action-feedback[hidden] {display:none!important;}
+#tab-intelligence .ai-action-with-hint .control-button {white-space:normal;max-width:100%;text-align:left;}
+#tab-intelligence .ai-action-hint {display:block;color:#a9c5d9;font-size:.73rem;line-height:1.35;overflow-wrap:anywhere;}
+#tab-intelligence .ai-alert-actions {gap:10px 14px;align-items:flex-start;}
+#tab-intelligence .ai-alert-actions .ai-action-with-hint:has([data-anomaly-action="normal_manoeuvre"]) {flex-basis:235px;}
+#tab-intelligence .ai-alert-actions [data-anomaly-action="normal_manoeuvre"]:not(:disabled) {border-color:#34d399;background:#123d36;}
+#tab-intelligence .ai-action-feedback,#tab-intelligence #local-ai-overview-action-status:not([hidden]),#tab-intelligence .ai-anomaly-action-message:not(:empty) {padding:7px 9px;border-radius:6px;border:1px solid #335875;background:#142b40;color:#bfdbfe;overflow-wrap:anywhere;}
+#tab-intelligence [data-action-state="success"] {border-color:#287c58!important;color:#a7f3d0!important;background:#102e28!important;}
+#tab-intelligence [data-action-state="error"] {border-color:#a64750!important;color:#fecaca!important;background:#341e29!important;}
+#tab-intelligence .ai-geography-clear-panel {border:1px solid #b65b62;border-radius:7px;padding:10px;margin-top:8px;background:#30202a;}
+#tab-intelligence .ai-geography-clear-panel p {margin:0 0 8px;color:#fecaca;font-size:.8rem;}
+#tab-intelligence .ai-geography-clear-panel .ai-field {max-width:320px;margin-bottom:8px;}
+#tab-intelligence .ai-geography-clear-panel input {min-width:0;width:100%;box-sizing:border-box;}
+@media(max-width:520px){#tab-intelligence .ai-action-with-hint {flex:1 1 100%;}}

@@ -618,7 +618,18 @@
   const anomalyAuto=by("local-ai-anomaly-auto"), anomalyRecovery=by("local-ai-anomaly-recovery"), anomalyAISRecovery=by("local-ai-anomaly-ais-recovery");
   const geographyPanel=by("local-ai-maritime-geography"), geographyToggle=by("local-ai-geography-toggle"),
     geographyRefresh=by("local-ai-geography-refresh"), geographyClear=by("local-ai-geography-clear");
-  let geographyActionError="";
+  const geographyClearPanel=by("local-ai-geography-clear-panel"), geographyClearText=by("local-ai-geography-clear-text"),
+    geographyClearConfirm=by("local-ai-geography-clear-confirm"), geographyClearCancel=by("local-ai-geography-clear-cancel");
+  let geographyActionFeedback=null;
+  function showGeographyClear(open) {
+    if(!geographyClearPanel)return;
+    geographyClearPanel.hidden=!open;
+    geographyClear.setAttribute("aria-expanded",String(open));
+    geographyClearText.value="";
+    geographyClearConfirm.disabled=true;
+    if(open)geographyClearText.focus();
+  }
+
   function paintGeography(s,busy) {
     if(!geographyPanel||!aisAvailable)return;
     const g=overviewData?.maritime_geography, b=overviewData?.manoeuvre_learning;
@@ -645,35 +656,92 @@
           (g.updated_utc?" Updated: "+localHealthTime(g.updated_utc)+".":"")+(g.error?" Refresh failed; previous data retained."+retryText:""):
         "Waiting for map download."+retryText;
     }
-    by("local-ai-geography-status").textContent=geographyActionError||message;
+    by("local-ai-geography-status").textContent=message;
     geographyToggle.textContent=g?.enabled?"Disable map import":"Enable regional map import";
     geographyToggle.disabled=busy||!ready;
     geographyRefresh.hidden=!g?.enabled;
     geographyRefresh.disabled=busy||!ready||state==="downloading"||state==="no_home"||Number(g?.retry_seconds)>0;
     geographyClear.hidden=!b?.approvals;
     geographyClear.disabled=busy||!ready||b?.status!=="ok";
+    by("local-ai-geography-toggle-hint").textContent=g?.enabled?"Remove downloaded map features; keep learned manoeuvres.":"Download public map features around Home Position.";
+    by("local-ai-geography-refresh-wrap").hidden=geographyRefresh.hidden;
+    by("local-ai-geography-clear-wrap").hidden=geographyClear.hidden;
+    if(geographyClear.hidden&&!geographyClearPanel.hidden)showGeographyClear(false);
+    geographyClearText.disabled=busy||!ready;
+    geographyClearCancel.disabled=busy;
+    geographyClearConfirm.disabled=busy||!ready||geographyClear.hidden||geographyClearPanel.hidden||geographyClearText.value!=="CLEAR BEHAVIOUR";
+    const feedback=by("local-ai-geography-feedback");
+    feedback.hidden=!geographyActionFeedback;
+    feedback.textContent=geographyActionFeedback?.message||"";
+    feedback.dataset.actionState=geographyActionFeedback?.state||"info";
+
   }
   async function geographyAction(action) {
     if(pending||view!=="settings"||!aisAvailable||!snapshot?.enabled||!snapshot?.installed||snapshot.busy||!monitorPrefsReady)return;
-    if(action==="enable_maritime_zones"&&!confirm("Download regional maritime map features from OpenStreetMap via public Overpass providers? Only a rounded Home Position region is sent, never AIS records or vessel identities. Free public service; availability and coverage vary."))return;
-    let confirmation;
-    if(action==="clear_manoeuvre_learning"){
-      confirmation=prompt("Forget all learned vessel and geographic manoeuvres? Station Memory, map data and active alerts are unaffected. Type CLEAR BEHAVIOUR to confirm.");
-      if(confirmation!=="CLEAR BEHAVIOUR")return;
-    }
-    geographyActionError="";epoch++;pending=true;render();
+    const confirmation=action==="clear_manoeuvre_learning"?geographyClearText.value:undefined;
+    if(action==="clear_manoeuvre_learning"&&(geographyClearPanel.hidden||confirmation!=="CLEAR BEHAVIOUR"))return;
+    geographyActionFeedback={message:"Applying change…",state:"info"};epoch++;pending=true;render();
     try{
       const data=await api("anomaly-action",{action,...(confirmation?{confirmation}:{})});
       overviewData=visibleAnomaly(data.evidence,adsbAvailable,aisAvailable);
       overviewError="";applyMonitorPreferences(overviewData);
-    }catch(error){geographyActionError=String(error.message||error);}
+      if(action==="clear_manoeuvre_learning")showGeographyClear(false);
+      geographyActionFeedback={state:"success",message:
+        action==="clear_manoeuvre_learning"?"Learned vessel and location behaviour cleared. Map data and Station Memory retained.":
+        action==="enable_maritime_zones"?"Map import enabled. Check the download status above.":
+        action==="disable_maritime_zones"?"Map import disabled. Learned behaviour retained.":
+        "Map refresh requested. Check the download status above."};
+    }catch(error){geographyActionFeedback={state:"error",message:String(error.message||error)};}
     finally{epoch++;pending=false;lastOverviewRead=0;render();schedule();void readOverview();}
   }
   geographyToggle?.addEventListener("click",()=>geographyAction(overviewData?.maritime_geography?.enabled?"disable_maritime_zones":"enable_maritime_zones"));
   geographyRefresh?.addEventListener("click",()=>geographyAction("refresh_maritime_zones"));
-  geographyClear?.addEventListener("click",()=>geographyAction("clear_manoeuvre_learning"));
+  geographyClear?.addEventListener("click",()=>showGeographyClear(geographyClearPanel.hidden));
+  geographyClearCancel?.addEventListener("click",()=>{showGeographyClear(false);geographyClear.focus();});
+  geographyClearText?.addEventListener("input",()=>paintGeography(snapshot,pending||!snapshot||snapshot.busy));
+  geographyClearConfirm?.addEventListener("click",()=>geographyAction("clear_manoeuvre_learning"));
   let anomalyDirty=false;
   let anomalyActionMessage = "";
+  let anomalyActionState="info", lastAlertFeedback=null, actionHintSequence=0;
+  function actionWithHint(button,hint) {
+    const wrap=document.createElement("div");wrap.className="ai-action-with-hint";
+    const text=document.createElement("small");text.className="ai-action-hint";
+    text.id="ai-action-hint-"+(++actionHintSequence);text.textContent=hint;
+    button.setAttribute("aria-describedby",text.id);button.title=hint;wrap.append(button,text);
+    return wrap;
+  }
+  function alertActionHint(action,event,index) {
+    if(action==="acknowledge")return "Mark as seen. The alert stays open.";
+    if(action==="reset")return "Close this alert. History and learning stay; it can trigger again.";
+    if(action==="recheck")return "Read fresh diagnostics without closing alerts or advancing scheduled checks.";
+    if(action==="normal_manoeuvre"){
+      const vessel=event?.local_vessels?.[index];
+      if(vessel?.normal_manoeuvre_at)return "Feedback saved for this vessel. The alert stays open.";
+      if(event?.rule==="ais_motion"||!vessel?.name||!vessel?.manoeuvre_sample?.profile||vessel.manoeuvre_sample.profile==="unknown"||!Number.isInteger(vessel?.manoeuvre_approach_cog)||vessel.manoeuvre_approach_cog<0||vessel.manoeuvre_approach_cog>=360)
+        return "Record a normal manoeuvre note. The alert stays open; no eligible learning sample.";
+      return "Save a learning example if eligible. 3 independent similar approvals needed; alert stays open.";
+    }
+    return "";
+  }
+  function paintAlertFeedback(){
+    for(const card of page.querySelectorAll("[data-alert-id]")){
+      const node=card.querySelector(".ai-alert-action-feedback");
+      if(!node)continue;
+      const feedback=lastAlertFeedback?.id===card.dataset.alertId?lastAlertFeedback:null;
+      node.hidden=!feedback;node.textContent=feedback?.message||"";
+      node.dataset.actionState=feedback?.state||"info";
+    }
+  }
+  function reportAlertAction(event,message,state){
+    anomalyActionMessage=message;anomalyActionState=state;
+    lastAlertFeedback=event?{id:event.id,message,state}:null;
+    if(view==="overview")setOverviewActionStatus(message,state);
+    else{
+      const node=inspectData.querySelector(".ai-anomaly-action-message");
+      if(node){node.textContent=message;node.dataset.actionState=state;}
+    }
+    paintAlertFeedback();
+  }
   let lastAnomalyRead = 0;
   let assessmentSnapshot = null;
   function anomalySignature(data) {
@@ -699,31 +767,31 @@
     button.dataset.localAiControl="";button.dataset.anomalyAction=action;
     button.textContent=label;button.disabled=disabled;
     button.addEventListener("click",()=>performAlertAction(action,event,index));
-    return button;
+    return actionWithHint(button,alertActionHint(action,event,index));
   }
   async function performAlertAction(action,event,index=null) {
     if(pending || !["overview","anomaly_detection"].includes(view) || snapshot?.busy || !snapshot?.enabled || !snapshot?.installed) return;
-    if(action==="reset" && !confirm("Reset this alert without deleting its history? If the condition persists, the monitor will open a new alert.")) return;
-    if(action==="normal_manoeuvre" && !confirm("Mark this retained vessel example as a normal manoeuvre? A protected note is saved. Eligible course / circle examples also train local Vessel Behaviour Learning. Three independent similar approvals are required; other alerts remain unaffected."))return;
-    epoch++;pending=true;render();
+    epoch++;pending=true;
+    const vesselName=action==="normal_manoeuvre"?(event?.local_vessels?.[index]?.name||event?.local_vessels?.[index]?.mmsi||""): "";
+    reportAlertAction(event,action==="normal_manoeuvre"?"Saving manoeuvre…":action==="reset"?"Closing alert…":action==="acknowledge"?"Marking alert as seen…":"Reading fresh diagnostics…","info");
+    render();
     try {
       const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id,...(action==="normal_manoeuvre"?{index}:{})});
       anomalyActionMessage=action==="normal_manoeuvre"?
-        (data.evidence?.manoeuvre_feedback==="saved"?"Normal manoeuvre saved. Learning example recorded."+(Number.isInteger(data.evidence.manoeuvre_feedback_count)?" Vessel: "+Math.min(data.evidence.manoeuvre_feedback_count,3)+"/3.":"")+(Number.isInteger(data.evidence.manoeuvre_geo_feedback_count)?" Location (distinct vessels / windows): "+Math.min(data.evidence.manoeuvre_geo_feedback_count,3)+"/3.":""):
+        (data.evidence?.manoeuvre_feedback==="saved"?"Normal manoeuvre saved. Learning example recorded."+(Number.isInteger(data.evidence.manoeuvre_feedback_count)?" Vessel approvals: "+Math.min(data.evidence.manoeuvre_feedback_count,3)+"/3.":"")+(Number.isInteger(data.evidence.manoeuvre_geo_feedback_count)?" Location approvals (distinct vessels / windows): "+Math.min(data.evidence.manoeuvre_geo_feedback_count,3)+"/3.":""):
           data.evidence?.manoeuvre_feedback==="duplicate_window"?"Normal manoeuvre saved. Same 20-minute observation window; no additional learning credit.":
-          "Normal manoeuvre saved in Station Memory. No new learning example (legacy, speed drop or missing context)."):
-        action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
+          "Normal manoeuvre saved in Station Memory. No new learning example (legacy, speed drop or missing context).")+(vesselName?" Vessel: "+vesselName+".":"")+" Alert remains open.":
+        action==="reset"?"Alert closed: "+(event?.title||"Alert")+". History and learned behaviour retained. Monitoring continues; not a repair.":action==="acknowledge"?"Alert marked as seen. It remains open and monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
+      reportAlertAction(event,anomalyActionMessage,"success");
       if(view==="overview"){
         overviewData=visibleAnomaly(data.evidence,adsbAvailable,aisAvailable);
         overviewError="";lastOverviewRead=Date.now();
-        setOverviewActionStatus(anomalyActionMessage);
+        setOverviewActionStatus(anomalyActionMessage,"success");
       }else renderObservation(data.evidence);
       await updateAnomalyBadge();
     } catch(err) {
-      anomalyActionMessage=err.message;
-      if(view==="overview"){setOverviewActionStatus(err.message);lastOverviewRead=0;}
-      const message=inspectData.querySelector(".ai-anomaly-action-message");
-      if(message) message.textContent=anomalyActionMessage;
+      reportAlertAction(event,err.message,"error");
+      if(view==="overview")lastOverviewRead=0;
       inspectStatus.textContent=err.message;
     } finally {epoch++;pending=false;render();schedule();if(view==="overview")void refreshReplayAvailability();}
   }
@@ -781,6 +849,8 @@
     button.disabled=button.dataset.aisReplayChecking==="1"||current.state!=="available"||pending||!snapshot?.enabled||!snapshot?.installed;
     button.textContent=(button.dataset.aisReplayChecking==="1"?"Checking replay history…":label)+button.dataset.aisReplaySuffix;
     button.title=title;
+    const hint=button.parentElement?.querySelector(".ai-action-hint");
+    if(hint)hint.textContent=current.state==="available"?"View retained AIS movement in a new tab. Does not change the alert.":title;
   }
   function visibleReplayRoot(){return view==="overview"?by("local-ai-overview-alerts"):inspectView.hidden?null:inspectData;}
   function updateReplayLinks(now=Date.now()){
@@ -848,7 +918,7 @@
           delete button.dataset.aisReplayChecking;paintReplayButton(button);updateReplayLinks();
         }
       });
-      container.append(button);
+      container.append(actionWithHint(button,"View retained AIS movement in a new tab. Does not change the alert."));
       paintReplayButton(button);
     }
   }
@@ -865,7 +935,7 @@
     const section=document.createElement("section");section.className="ai-active-alerts";
     const heading=document.createElement("h4");heading.textContent="Active alerts";section.append(heading);
     if(!compact){
-      const message=document.createElement("p");message.className="ai-anomaly-action-message";message.setAttribute("role","status");message.textContent=anomalyActionMessage;section.append(message);
+      const message=document.createElement("p");message.className="ai-anomaly-action-message";message.setAttribute("role","status");message.textContent=anomalyActionMessage;message.dataset.actionState=anomalyActionState;section.append(message);
       section.append(alertButton("Recheck now","recheck",null,!data.enabled));
     }
     if (!data.active.length) {
@@ -898,6 +968,7 @@
         });
       }
       card.append(actions);
+      const feedback=document.createElement("p");feedback.className="ai-action-feedback ai-alert-action-feedback";feedback.setAttribute("role","status");feedback.hidden=true;card.append(feedback);
       const details=document.createElement("details");details.className="ai-alert-details";details.open=!compact;
       const caption=document.createElement("summary");caption.textContent="Technical details & AI assessment";details.append(caption);card.append(details);
       const detailLine=text=>{const el=document.createElement("p");el.textContent=text;details.append(el);};
@@ -918,7 +989,7 @@
       detailLine("Recommended: "+(recovering?"Allow automatic confirmation; investigate only if the warning recurs.":check.advice||"Review the observation."));
       section.append(card);
     }
-    target.append(section);
+    target.append(section);paintAlertFeedback();
   }
   function applyMonitorPreferences(data){
     if(!data||data.status==="unavailable"){monitorPrefsReady=false;return;}
@@ -1644,6 +1715,7 @@
     focusedFeedId=next==="intelligence_feed"?options.feedId||null:null;
     focusFeedOnce=!!focusedFeedId;
     if(focusedFeedId)feedCategory.value="all";
+    if(view==="settings"&&next!=="settings")showGeographyClear(false);
     view = next;
     if(next==="settings"){void refreshResources();void refreshMarineSpeech();}
     overview.hidden=next!=="overview";settingsView.hidden=next!=="settings";
@@ -1941,9 +2013,9 @@
     installError.textContent = actionError || s.error || "";
   }
   let overviewAlertKey="",overviewActivityKey="";
-  function setOverviewActionStatus(text){
+  function setOverviewActionStatus(text,state="info"){
     const status=by("local-ai-overview-action-status");
-    status.textContent=text;status.hidden=!text;
+    status.textContent=text;status.hidden=!text;status.dataset.actionState=state;
   }
   function focusOverviewAlert(id){
     const card=Array.from(by("local-ai-overview-alerts").querySelectorAll("[data-alert-id]")).find(el=>el.dataset.alertId===id);

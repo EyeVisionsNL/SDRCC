@@ -1981,11 +1981,27 @@
                         </div>
                         <p class="ai-subtitle" id="local-ai-geography-status" role="status" aria-live="polite">Reading regional map status…</p>
                         <div class="ai-actions ai-geography-actions">
-                            <button type="button" class="control-button ai-secondary" id="local-ai-geography-toggle" data-local-ai-control disabled>Enable regional map import</button>
-                            <button type="button" class="control-button ai-secondary" id="local-ai-geography-refresh" data-local-ai-control hidden disabled>Refresh map</button>
-                            <button type="button" class="control-button ai-danger" id="local-ai-geography-clear" data-local-ai-control hidden disabled>Clear learned behaviour</button>
+                            <div class="ai-action-with-hint">
+                                <button type="button" class="control-button ai-secondary" id="local-ai-geography-toggle" aria-describedby="local-ai-geography-toggle-hint" data-local-ai-control disabled>Enable regional map import</button>
+                                <small class="ai-action-hint" id="local-ai-geography-toggle-hint">Download public OpenStreetMap features around Home Position.</small>
+                            </div>
+                            <div class="ai-action-with-hint" id="local-ai-geography-refresh-wrap" hidden>
+                                <button type="button" class="control-button ai-secondary" id="local-ai-geography-refresh" aria-describedby="local-ai-geography-refresh-hint" data-local-ai-control hidden disabled>Refresh map</button>
+                                <small class="ai-action-hint" id="local-ai-geography-refresh-hint">Request fresh map data; at most once per hour.</small>
+                            </div>
+                            <div class="ai-action-with-hint" id="local-ai-geography-clear-wrap" hidden>
+                                <button type="button" class="control-button ai-danger" id="local-ai-geography-clear" aria-describedby="local-ai-geography-clear-hint" aria-expanded="false" aria-controls="local-ai-geography-clear-panel" data-local-ai-control hidden disabled>Clear learned behaviour</button>
+                                <small class="ai-action-hint" id="local-ai-geography-clear-hint">Forget learned vessel and location patterns, not the map or Station Memory.</small>
+                            </div>
                         </div>
-                        <p class="ai-note">Region: Home Position · Learning from Normal manoeuvre approvals is automatic and independent of map import and Station Memory retention.</p>
+                        <div class="ai-geography-clear-panel" id="local-ai-geography-clear-panel" hidden>
+                            <p><strong>Permanently clear learned behaviour?</strong> Vessel and location approvals will be deleted. Map data, Station Memory and active alerts stay unchanged.</p>
+                            <label class="ai-field"><span>Type CLEAR BEHAVIOUR to confirm</span><input type="text" id="local-ai-geography-clear-text" autocomplete="off" spellcheck="false"></label>
+                            <div class="ai-actions"><button type="button" class="control-button ai-danger" id="local-ai-geography-clear-confirm" data-local-ai-control disabled>Clear learning data permanently</button><button type="button" class="control-button ai-secondary" id="local-ai-geography-clear-cancel" data-local-ai-control>Cancel</button></div>
+                        </div>
+                        <p class="ai-action-feedback" id="local-ai-geography-feedback" role="status" hidden></p>
+                        <p class="ai-note">Map import sends only a rounded Home Position region to public Overpass providers; never vessel identities or AIS reports. Free service; coverage may vary.</p>
+                        <p class="ai-note">Learning from Normal manoeuvre approvals is automatic and independent of map import and Station Memory retention.</p>
                         <p class="ai-note">To display the zones, open the 2D/3D map and select Maritime intelligence zones in the legend.</p>
                     </section>
                 </section>

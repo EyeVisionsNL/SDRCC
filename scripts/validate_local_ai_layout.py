@@ -202,17 +202,17 @@ const current={kind:"anomaly_detection",status:"monitoring",observed_utc:new Dat
       name:"TEST TOUR",mmsi:"244123456",rule:"ais_course",profile:"passenger",turn_deg:100,max_sog_knots:8,
       support:3,confirm_utc:new Date().toISOString()}]}};
 const testVessel={name:"TEST CARGO",mmsi:"123456789",measurement:"COG changed 120 degrees",
-    first_report_utc:new Date(Date.now()-120000).toISOString(),confirm_report_utc:new Date(Date.now()-60000).toISOString()};
+    first_report_utc:new Date(Date.now()-120000).toISOString(),confirm_report_utc:new Date(Date.now()-60000).toISOString(),
+    manoeuvre_sample:{profile:"cargo",cell:[10380,860],turn_deg:120,max_sog_tenths:80},manoeuvre_approach_cog:0};
 const openEpisode={id:"open-test",rule:"ais_course",title:"AIS abrupt reported course change",timestamp:new Date().toISOString(),detail:"Confirmed course change",transition:"opened",local_vessels:[testVessel]};
 const oldEpisode={...openEpisode,id:"closed-test",timestamp:new Date(Date.now()-180000).toISOString(),transition:"cleared"};
 current.checks.ais_course.known_examples=[{...testVessel,name:"TEST TOUR",mmsi:"244123456",
   manoeuvre_sample:{profile:"passenger"},approval_count:3}];
 const requests=[],openedReplay=[];
 let replayHistoryAvailable=true;
-let behaviourConfirmation="CLEAR BEHAVIOUR";
+let popupCalls=0;
 window.open=()=>({opener:window,closed:false,close(){this.closed=true;},location:{replace(url){openedReplay.push(url);}}});
-window.confirm=()=>true;
-window.prompt=()=>behaviourConfirmation;
+window.confirm=window.prompt=()=>{popupCalls++;throw Error("Unexpected browser confirmation popup");};
 window.fetch=async (url,options={})=>{
     const route=String(url).split("/api/local-ai/")[1],body=options.body?JSON.parse(options.body):null;
     requests.push([route,body]);
@@ -235,11 +235,15 @@ window.fetch=async (url,options={})=>{
       current.checks.ais_course.known_count=0;current.checks.ais_course.known_examples=[];
       response={evidence:current};
     }
+    else if(route==="anomaly-action"&&body.action==="recheck"){response={evidence:current};}
     else if(route==="anomaly-action"){
       const event=current.active.find(e=>e.id===body.id);
       if(!event)throw Error("Incorrect episode");
       if(body.action==="acknowledge")event.acknowledged_at=new Date().toISOString();
-      if(body.action==="normal_manoeuvre")event.local_vessels[body.index].normal_manoeuvre_at=new Date().toISOString();
+      if(body.action==="normal_manoeuvre"){
+        event.local_vessels[body.index].normal_manoeuvre_at=new Date().toISOString();
+        current.manoeuvre_feedback="saved";current.manoeuvre_feedback_count=1;current.manoeuvre_geo_feedback_count=1;
+      }
       if(body.action==="reset")current.active=current.active.filter(e=>e!==event);
       response={evidence:current};
     }
@@ -272,6 +276,8 @@ CONTROLLER_TEST = """
     await until(()=>!by("local-ai-anomaly-save").disabled,"Saved monitoring settings not ready");
     const geoToggle=by("local-ai-geography-toggle"),geoRefresh=by("local-ai-geography-refresh");
     assert(!geoToggle.disabled&&by("local-ai-geography-state").textContent==="Disabled","Map import must be visible and operable in Settings");
+    assert(by("local-ai-geography-toggle-hint").textContent.includes("Home Position"),"Map button must explain its action");
+    assert(by("local-ai-geography-clear-panel").hidden,"Permanent delete confirmation must be closed initially");
     assert(by("local-ai-geography-learning").textContent==="2"&&by("local-ai-geography-learned").textContent==="1","Learning counters wrong");
     geoToggle.click();
     await until(()=>by("local-ai-geography-mapped").textContent==="386"&&!geoRefresh.disabled,"Map import status did not update");
@@ -313,14 +319,26 @@ CONTROLLER_TEST = """
     assert(detail.textContent.includes("Known vessel behaviour · current observation"),"Known live manoeuvre missing");
     assert(!by("local-ai-assessment-panel").open,"Assessment not collapsed");
     assert(!detail.querySelector('[data-anomaly-action="clear_manoeuvre_learning"]'),"Behaviour controls must not be hidden in analysis");
+    const recheck=by("local-ai-inspect-data").querySelector('[data-anomaly-action="recheck"]');
+    assert(recheck&&by(recheck.getAttribute("aria-describedby")).textContent.includes("fresh diagnostics"),"Recheck explanation missing");
+    recheck.click();
+    await until(()=>by("local-ai-inspect-data").textContent.includes("Scheduled confirmation counts unchanged"),"Recheck inline result missing");
+    await until(()=>!document.querySelector('.ai-subnav [data-ai-view="settings"]').disabled,"Recheck locked navigation");
     go("settings");
     const clear=by("local-ai-geography-clear");
     await until(()=>!clear.disabled&&!clear.hidden,"Behaviour reset not visible in Settings");
-    behaviourConfirmation="wrong";
     clear.click();
+    const clearPanel=by("local-ai-geography-clear-panel"),clearText=by("local-ai-geography-clear-text"),clearConfirm=by("local-ai-geography-clear-confirm");
+    assert(!clearPanel.hidden&&clearConfirm.disabled,"Inline destructive confirmation did not open safely");
+    clearText.value="wrong";clearText.dispatchEvent(new Event("input"));
+    assert(clearConfirm.disabled,"Wrong confirmation phrase enabled delete");
+    by("local-ai-geography-clear-cancel").click();
+    assert(clearPanel.hidden&&!clearText.value,"Cancel must close and clear confirmation");
     assert(!requests.some(([route,b])=>route==="anomaly-action"&&b.action==="clear_manoeuvre_learning"),"Unconfirmed behaviour reset sent");
-    behaviourConfirmation="CLEAR BEHAVIOUR";
     clear.click();
+    clearText.value="CLEAR BEHAVIOUR";clearText.dispatchEvent(new Event("input"));
+    assert(!clearConfirm.disabled,"Correct phrase did not enable inline confirmation");
+    clearConfirm.click();
     await until(()=>clear.hidden&&by("local-ai-geography-learned").textContent==="0","Behaviour clear did not refresh counters");
     await until(()=>!document.querySelector('.ai-subnav [data-ai-view="overview"]').disabled,"Navigation locked");
     current.active=[openEpisode];current.history=[openEpisode,oldEpisode];
@@ -345,14 +363,25 @@ CONTROLLER_TEST = """
     await until(()=>by("local-ai-overview-action-status").textContent.includes("no longer available"),"Replay failure not visible on Overview");
     assert(openedReplay.length===1&&replay().disabled,"Expired history must not open another replay");
     // All operations use the existing action API with the original episode ID.
+    for(const [action,word] of [["normal_manoeuvre","learning"],["acknowledge","stays open"],["reset","History and learning stay"]]){
+      const button=card().querySelector('[data-anomaly-action="'+action+'"]');
+      const hint=by(button.getAttribute("aria-describedby"));
+      assert(hint?.textContent.includes(word),"Visible action explanation missing: "+action);
+    }
     card().querySelector('[data-anomaly-action="normal_manoeuvre"]').click();
     await until(()=>card()?.textContent.includes("Normal manoeuvre saved"),"Normal manoeuvre feedback missing");
+    assert(card().querySelector(".ai-alert-action-feedback").textContent.includes("Alert remains open"),"Normal manoeuvre result must explain effect");
+    assert(card().querySelector(".ai-alert-action-feedback").textContent.includes("1/3"),"Learning progress missing");
+    assert(requests.filter(([route,b])=>route==="anomaly-action"&&b.action==="normal_manoeuvre").length===1,"One click must record once");
     await until(()=>!card()?.querySelector('[data-anomaly-action="acknowledge"]').disabled,"Action still locked");
     card().querySelector('[data-anomaly-action="acknowledge"]').click();
     await until(()=>card()?.textContent.includes("Acknowledged"),"Acknowledge missing");
     await until(()=>!card()?.querySelector('[data-anomaly-action="reset"]').disabled,"Reset locked");
     card().querySelector('[data-anomaly-action="reset"]').click();
     await until(()=>by("local-ai-overview-alerts").hidden,"Alert block remains after reset");
+    assert(by("local-ai-overview-action-status").textContent.includes("History and learned behaviour retained"),"Reset result must explain retained history and learning");
+    assert(requests.filter(([route,b])=>route==="anomaly-action"&&b.action==="reset").length===1,"One click must reset once");
+    assert(popupCalls===0,"Routine actions and inline confirmation must never show browser popups");
     await until(()=>!by("local-ai-overview-activity").querySelector('[data-episode-id="closed-test"]').disabled,"History locked");
     by("local-ai-overview-activity").querySelector('[data-episode-id="closed-test"]').click();
     await until(()=>by("local-ai-inspect-data").querySelector(".ai-focused-episode"),"Recent episode link failed");
