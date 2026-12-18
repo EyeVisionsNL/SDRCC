@@ -79,6 +79,23 @@ const fixture = (mock, bridge = false) => {
     assert.match(badCdn.nodes["map-error"].textContent,
         /MapLibre library could not load.*Map export is missing/);
 
+    // Actual geography fetch logic must explain empty and failed imports.
+    const loader=source.slice(source.indexOf("    async function loadGeography()"),source.indexOf("    async function refresh()"));
+    const testGeo=new Function("fetch","document","map","el","geographyToggle",`
+        let loaded=true, geographyBusy=false, lastGeographyFetch=0;
+        ${loader}
+        return loadGeography();
+    `);
+    for(const [state,expected] of [["off","Import off"],["downloading","Downloading…"],["failed","Download failed"],["no_home","Home Position required"],["cached","No mapped features"]]){
+        const rows={};
+        const el=id=>rows[id]||=( {checked:true,textContent:""} );
+        await testGeo(async()=>({ok:true,json:async()=>({type:"FeatureCollection",features:[],geography:{status:state}})}),
+            {hidden:false},{getSource:()=>({setData(){}})},el,{checked:true});
+        assert.equal(el("geography-status").textContent,expected);
+    }
+    const template=fs.readFileSync(path.join(__dirname,"../dashboard/templates/traffic_map_lab.html"),"utf8");
+    assert(template.includes('href="/#maritime-intelligence"'),"Direct settings link missing");
+    console.log("PASS: clear regional maritime import statuses and direct Settings link");
     console.log("PASS: MapLibre v6 boots without supported(), CDN/GPU errors separated");
 })().catch(error => {
     console.error(error);

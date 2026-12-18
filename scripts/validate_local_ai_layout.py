@@ -100,6 +100,9 @@ try {
     observer.hidden=true;settingsView.hidden=false;
     assert(rect(by("local-ai-anomaly-settings")).height>0 && rect(by("local-ai-voice-settings")).height>0,"Monitoring and voice settings unreachable");
     const management=ai.querySelector(".ai-management-card"),monitor=ai.querySelector(".ai-monitor-card"),voice=ai.querySelector(".ai-voice-card");
+    const geography=by("local-ai-maritime-geography");
+    assert(rect(geography).height>0&&management.contains(geography),"Maritime Intelligence must be visible directly in Settings");
+    assert(rect(by("local-ai-geography-toggle")).top<innerHeight,"Maritime map import must be visible without searching");
     const resources=by("local-ai-resource-usage");
     const marine=by("marine-asr-settings");
     const left=[management,monitor,resources],right=[settings,voice,marine].filter(Boolean);
@@ -194,7 +197,8 @@ const current={kind:"anomaly_detection",status:"monitoring",observed_utc:new Dat
       ais_density:{title:"AIS received traffic density",state:"unknown",presentation:"unavailable",detail:"Missing valid data",consecutive:0},
       ais_course:{title:"AIS abrupt reported course change",state:"ok",presentation:"normal",detail:"Known course manoeuvre",consecutive:1,known_count:1}
     },
-    manoeuvre_learning:{status:"ok",approvals:3,capacity:5000,required:3,recent:[{
+    maritime_geography:{enabled:false,status:"off",points:0,retry_seconds:0},
+    manoeuvre_learning:{status:"ok",approvals:3,capacity:5000,required:3,geographic_zones:3,learned_zones:1,recent:[{
       name:"TEST TOUR",mmsi:"244123456",rule:"ais_course",profile:"passenger",turn_deg:100,max_sog_knots:8,
       support:3,confirm_utc:new Date().toISOString()}]}};
 const testVessel={name:"TEST CARGO",mmsi:"123456789",measurement:"COG changed 120 degrees",
@@ -219,9 +223,15 @@ window.fetch=async (url,options={})=>{
     else if(route==="anomaly-status")response={enabled:true,active_count:0,status:"monitoring"};
     else if(route==="inspect"&&body.kind==="anomaly_detection")response={evidence:current};
     else if(route==="anomaly-settings"){Object.assign(current,body);response={evidence:current};}
+    else if(route==="anomaly-action"&&["enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones"].includes(body.action)){
+      if(body.action==="disable_maritime_zones")current.maritime_geography={enabled:false,status:"off",points:0,retry_seconds:0};
+      else if(body.action==="enable_maritime_zones")current.maritime_geography={enabled:true,status:"cached",points:386,retry_seconds:0};
+      else current.maritime_geography={enabled:true,status:"failed",points:0,retry_seconds:3600,error:"Provider unavailable"};
+      response={evidence:current};
+    }
     else if(route==="anomaly-action"&&body.action==="clear_manoeuvre_learning"){
       assert(body.confirmation==="CLEAR BEHAVIOUR","Missing behaviour reset confirmation");
-      current.manoeuvre_learning={...current.manoeuvre_learning,approvals:0,recent:[]};
+      current.manoeuvre_learning={...current.manoeuvre_learning,approvals:0,geographic_zones:0,learned_zones:0,recent:[]};
       current.checks.ais_course.known_count=0;current.checks.ais_course.known_examples=[];
       response={evidence:current};
     }
@@ -260,6 +270,17 @@ CONTROLLER_TEST = """
     assert(by("local-ai-backend-engine").textContent==="llama.cpp · Auto · Vulkan GPU preferred","Engine must reflect Auto preference");
     assert(by("local-ai-status").textContent.includes("Last analysis: 5 s · Vulkan GPU"),"Actual last analysis backend missing");
     await until(()=>!by("local-ai-anomaly-save").disabled,"Saved monitoring settings not ready");
+    const geoToggle=by("local-ai-geography-toggle"),geoRefresh=by("local-ai-geography-refresh");
+    assert(!geoToggle.disabled&&by("local-ai-geography-state").textContent==="Disabled","Map import must be visible and operable in Settings");
+    assert(by("local-ai-geography-learning").textContent==="2"&&by("local-ai-geography-learned").textContent==="1","Learning counters wrong");
+    geoToggle.click();
+    await until(()=>by("local-ai-geography-mapped").textContent==="386"&&!geoRefresh.disabled,"Map import status did not update");
+    geoRefresh.click();
+    await until(()=>by("local-ai-geography-state").textContent==="Download failed"&&!geoToggle.disabled,"Map failure not clearly displayed");
+    assert(geoRefresh.disabled&&by("local-ai-geography-status").textContent.includes("Map provider unavailable"),"Retry status not shown");
+    geoToggle.click();
+    await until(()=>by("local-ai-geography-state").textContent==="Disabled"&&!geoToggle.disabled,"Map disable not reflected");
+    assert(by("local-ai-geography-learned").textContent==="1","Disabling map import must retain learned zones");
     const device=by("local-ai-device");
     for(const [mode,label] of [["cpu","CPU"],["vulkan","Vulkan GPU"],["auto","Auto · Vulkan GPU preferred"]]){
       device.value=mode;
@@ -291,15 +312,16 @@ CONTROLLER_TEST = """
     assert(detail.textContent.includes("Adaptive Vessel Behaviour")&&detail.textContent.includes("TEST TOUR")&&detail.textContent.includes("3/3 · Known"),"Learned vessel progress missing");
     assert(detail.textContent.includes("Known vessel behaviour · current observation"),"Known live manoeuvre missing");
     assert(!by("local-ai-assessment-panel").open,"Assessment not collapsed");
-    await until(()=>!detail.querySelector('[data-anomaly-action="clear_manoeuvre_learning"]').disabled,"Behaviour reset locked");
-    detail.open=true;
+    assert(!detail.querySelector('[data-anomaly-action="clear_manoeuvre_learning"]'),"Behaviour controls must not be hidden in analysis");
+    go("settings");
+    const clear=by("local-ai-geography-clear");
+    await until(()=>!clear.disabled&&!clear.hidden,"Behaviour reset not visible in Settings");
     behaviourConfirmation="wrong";
-    detail.querySelector('[data-anomaly-action="clear_manoeuvre_learning"]').click();
+    clear.click();
     assert(!requests.some(([route,b])=>route==="anomaly-action"&&b.action==="clear_manoeuvre_learning"),"Unconfirmed behaviour reset sent");
     behaviourConfirmation="CLEAR BEHAVIOUR";
-    detail.querySelector('[data-anomaly-action="clear_manoeuvre_learning"]').click();
-    await until(()=>by("local-ai-inspect-data").textContent.includes("Vessel behaviour memory cleared"),"Behaviour reset feedback missing");
-    assert(!by("local-ai-inspect-data").querySelector('[data-anomaly-action="clear_manoeuvre_learning"]'),"Behaviour reset control still visible after clear");
+    clear.click();
+    await until(()=>clear.hidden&&by("local-ai-geography-learned").textContent==="0","Behaviour clear did not refresh counters");
     await until(()=>!document.querySelector('.ai-subnav [data-ai-view="overview"]').disabled,"Navigation locked");
     current.active=[openEpisode];current.history=[openEpisode,oldEpisode];
     current.checks.ais_course={title:openEpisode.title,state:"bad",presentation:"threshold",severity:"warning",detail:"Course change",consecutive:1};

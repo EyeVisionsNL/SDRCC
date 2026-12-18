@@ -2677,7 +2677,7 @@ def api_traffic_map_intelligence_zones():
     """Read cached public map context and anonymized learned cells only."""
     from core import local_ai_zones
     if not get_features().get("ais", True):
-        return jsonify(type="FeatureCollection", features=[])
+        return jsonify(type="FeatureCollection", features=[], geography={"status":"unavailable","enabled":False})
     return jsonify(local_ai_zones.overlay(PROJECT_ROOT))
 
 

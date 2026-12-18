@@ -179,8 +179,10 @@ def status(root):
     with _lock:
         running = root in _running
         error = _errors.get(root, "")
+        retry_seconds = max(0, math.ceil(_attempts.get(root, 0) + RETRY - time.time()))
     return {"enabled": enabled, "status": "off" if not enabled else "downloading" if running else
-            "no_home" if home_region() is None else "cached" if data else "waiting",
+            "no_home" if home_region() is None else "cached" if data else "failed" if error else "waiting",
+            "retry_seconds": retry_seconds if enabled else 0,
             "points": len(data.get("points", [])), "error": error if enabled else "",
             "updated_utc": datetime.fromtimestamp(stamp, timezone.utc).isoformat() if type(stamp) in (int,float) and 0 < stamp < 4102444800 else None}
 
@@ -225,4 +227,4 @@ def overlay(root):
         features.append({"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [
             [[west,south],[east,south],[east,north],[west,north],[west,south]]]},
             "properties": {"status": zone["status"], "approvals": zone["approvals"], "support": zone["support"]}})
-    return {"type": "FeatureCollection", "features": features}
+    return {"type": "FeatureCollection", "features": features, "geography": status(root)}

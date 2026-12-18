@@ -2519,6 +2519,7 @@
         if (!loaded || !geographyToggle?.checked || !el("layer-ais").checked || document.hidden
                 || geographyBusy || Date.now()-lastGeographyFetch<60000) return;
         geographyBusy = true;
+        if(!lastGeographyFetch)el("geography-status").textContent="Loading…";
         lastGeographyFetch = Date.now();
         try {
             const response = await fetch("/api/map-lab/intelligence-zones",{cache:"no-store"});
@@ -2526,10 +2527,32 @@
             const data = await response.json();
             if (data.type !== "FeatureCollection" || !Array.isArray(data.features)) throw new Error("Invalid map context");
             map.getSource("sdrcc-geography").setData(data);
-            if (geographyToggle.checked && el("layer-ais").checked)
-                el("geography-status").textContent = data.features.length ? data.features.length + " zones" : "No zones";
+            if (geographyToggle.checked && el("layer-ais").checked) {
+                const g=data.geography||{};
+                const mapped=data.features.filter(f=>f.properties?.status==="mapped").length;
+                const learning=data.features.filter(f=>f.properties?.status==="learning").length;
+                const learned=data.features.filter(f=>f.properties?.status==="learned").length;
+                const labels={off:"Import off",downloading:"Downloading…",waiting:"Waiting for import",
+                    no_home:"Home Position required",failed:"Download failed",unavailable:"Unavailable"};
+                el("geography-status").textContent=g.status==="cached"?(data.features.length?data.features.length+" zones":"No mapped features"):
+                    labels[g.status]||(data.features.length?data.features.length+" zones":"Status unavailable");
+                const counts=mapped+" mapped · "+learning+" learning · "+learned+" learned.";
+                const guidance=g.status==="off"?"Enable regional map import in Intelligence → Settings.":
+                    g.status==="no_home"?"Set Home Position in System → Maintenance.":
+                    g.status==="failed"?"Map provider unavailable; refresh from Settings after the retry interval.":
+                    g.status==="cached"&&g.error?"Previous map data retained; last refresh failed.":
+                    g.status==="downloading"?"Downloading regional data…":
+                    g.status==="waiting"?"Waiting for a regional download.":
+                    g.status==="cached"&&!mapped?"No mapped features found in this region.":"";
+                el("geography-detail").textContent=counts+(guidance?" "+guidance:"");
+                // Poll faster while an opt-in download is still running.
+                if(["off","waiting","downloading"].includes(g.status))lastGeographyFetch=Date.now()-55000;
+            }
         } catch (_) {
-            if (geographyToggle.checked && el("layer-ais").checked) el("geography-status").textContent = "Unavailable";
+            if (geographyToggle.checked && el("layer-ais").checked) {
+                el("geography-status").textContent = "Unavailable";
+                el("geography-detail").textContent = "Could not read map status from SDRCC.";
+            }
         } finally { geographyBusy = false; }
     }
     async function refresh() {

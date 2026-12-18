@@ -1971,6 +1971,23 @@
                     <div class="ai-actions"><button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-gpu-install" disabled>Install &amp; test GPU engine</button></div>
                     <p class="ai-note" id="local-ai-gpu-status" role="status">Checking GPU support…</p>
                     <p class="ai-note">The local model is optional. Reception always has priority.</p>
+                    <section class="ai-geography-panel" id="local-ai-maritime-geography" data-ai-requires="ais" aria-labelledby="local-ai-geography-title">
+                        <div class="ai-heading"><h3 id="local-ai-geography-title">Maritime Intelligence</h3></div>
+                        <div class="ai-metrics ai-geography-metrics">
+                            <div class="ai-metric"><span>Regional map import</span><strong id="local-ai-geography-state">Checking…</strong></div>
+                            <div class="ai-metric"><span>Mapped features</span><strong id="local-ai-geography-mapped">—</strong></div>
+                            <div class="ai-metric"><span>Learning zones</span><strong id="local-ai-geography-learning">—</strong></div>
+                            <div class="ai-metric"><span>Learned zones</span><strong id="local-ai-geography-learned">—</strong></div>
+                        </div>
+                        <p class="ai-subtitle" id="local-ai-geography-status" role="status" aria-live="polite">Reading regional map status…</p>
+                        <div class="ai-actions ai-geography-actions">
+                            <button type="button" class="control-button ai-secondary" id="local-ai-geography-toggle" data-local-ai-control disabled>Enable regional map import</button>
+                            <button type="button" class="control-button ai-secondary" id="local-ai-geography-refresh" data-local-ai-control hidden disabled>Refresh map</button>
+                            <button type="button" class="control-button ai-danger" id="local-ai-geography-clear" data-local-ai-control hidden disabled>Clear learned behaviour</button>
+                        </div>
+                        <p class="ai-note">Region: Home Position · Learning from Normal manoeuvre approvals is automatic and independent of map import and Station Memory retention.</p>
+                        <p class="ai-note">To display the zones, open the 2D/3D map and select Maritime intelligence zones in the legend.</p>
+                    </section>
                 </section>
             <section class="ai-card ai-settings" aria-labelledby="local-ai-settings-title">
                 <div class="ai-heading">

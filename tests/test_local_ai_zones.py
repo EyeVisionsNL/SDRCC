@@ -86,6 +86,19 @@ class MapCacheTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 zones.download(rot)
 
+    def test_overlay_explains_empty_import(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            bbox=[51,3,53,5]
+            with patch.object(zones,"home_region",return_value=bbox):
+                self.assertEqual(zones.overlay(root)["geography"]["status"],"off")
+                zones.configure(root,True)
+                self.assertEqual(zones.overlay(root)["geography"]["status"],"waiting")
+                with patch.dict(zones._errors,{root:"Provider failed"}):
+                    self.assertEqual(zones.overlay(root)["geography"]["status"],"failed")
+                zones.atomic_json(root/zones.CACHE,{"region":bbox,"updated_epoch":2000,"points":[]})
+                self.assertEqual(zones.overlay(root)["geography"]["status"],"cached")
+
     def test_cache_opt_in_region_and_disable(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

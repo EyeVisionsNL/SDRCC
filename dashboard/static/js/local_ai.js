@@ -616,6 +616,62 @@
   }
   const anomalySettings=by("local-ai-anomaly-settings"), anomalyEnabled=by("local-ai-anomaly-enabled"), anomalyMqtt=by("local-ai-anomaly-mqtt"), anomalySave=by("local-ai-anomaly-save"), anomalyCount=by("local-ai-anomaly-count");
   const anomalyAuto=by("local-ai-anomaly-auto"), anomalyRecovery=by("local-ai-anomaly-recovery"), anomalyAISRecovery=by("local-ai-anomaly-ais-recovery");
+  const geographyPanel=by("local-ai-maritime-geography"), geographyToggle=by("local-ai-geography-toggle"),
+    geographyRefresh=by("local-ai-geography-refresh"), geographyClear=by("local-ai-geography-clear");
+  let geographyActionError="";
+  function paintGeography(s,busy) {
+    if(!geographyPanel||!aisAvailable)return;
+    const g=overviewData?.maritime_geography, b=overviewData?.manoeuvre_learning;
+    const available=!!s?.enabled&&!!s?.installed;
+    const ready=available&&monitorPrefsReady&&!overviewError&&!!g;
+    const state=ready?g.status:available?(overviewError?"unavailable":"checking"):"unavailable";
+    const labels={off:"Disabled",downloading:"Downloading…",cached:"Ready",no_home:"Home Position required",
+      waiting:"Waiting",failed:"Download failed",unavailable:"Unavailable",checking:"Checking…"};
+    const stateNode=by("local-ai-geography-state");
+    stateNode.textContent=labels[state]||"Unavailable";stateNode.dataset.state=state;
+    by("local-ai-geography-mapped").textContent=ready?String(g.points??0):"—";
+    const learned=ready&&b?.status==="ok"&&Number.isInteger(b.geographic_zones)&&Number.isInteger(b.learned_zones);
+    by("local-ai-geography-learning").textContent=learned?String(b.geographic_zones-b.learned_zones):"—";
+    by("local-ai-geography-learned").textContent=learned?String(b.learned_zones):"—";
+    let message=!available?"Install and enable Local AI first.":overviewError||"Reading regional map status…";
+    if(ready){
+      const retry=Number(g.retry_seconds)||0;
+      const retryText=retry>0?" Retry available in "+Math.ceil(retry/60)+" min.":"";
+      message=state==="off"?"Enable regional map import to download public map features.":
+        state==="downloading"?"Downloading features around Home Position. This may take a minute.":
+        state==="no_home"?"Configure Home Position in System → Maintenance first.":
+        state==="failed"?"Map provider unavailable. No map features are cached."+retryText:
+        state==="cached"?(g.points?"Map features downloaded.":"Download complete; no mapped features found in this region.")+
+          (g.updated_utc?" Updated: "+localHealthTime(g.updated_utc)+".":"")+(g.error?" Refresh failed; previous data retained."+retryText:""):
+        "Waiting for map download."+retryText;
+    }
+    by("local-ai-geography-status").textContent=geographyActionError||message;
+    geographyToggle.textContent=g?.enabled?"Disable map import":"Enable regional map import";
+    geographyToggle.disabled=busy||!ready;
+    geographyRefresh.hidden=!g?.enabled;
+    geographyRefresh.disabled=busy||!ready||state==="downloading"||state==="no_home"||Number(g?.retry_seconds)>0;
+    geographyClear.hidden=!b?.approvals;
+    geographyClear.disabled=busy||!ready||b?.status!=="ok";
+  }
+  async function geographyAction(action) {
+    if(pending||view!=="settings"||!aisAvailable||!snapshot?.enabled||!snapshot?.installed||snapshot.busy||!monitorPrefsReady)return;
+    if(action==="enable_maritime_zones"&&!confirm("Download regional maritime map features from OpenStreetMap via public Overpass providers? Only a rounded Home Position region is sent, never AIS records or vessel identities. Free public service; availability and coverage vary."))return;
+    let confirmation;
+    if(action==="clear_manoeuvre_learning"){
+      confirmation=prompt("Forget all learned vessel and geographic manoeuvres? Station Memory, map data and active alerts are unaffected. Type CLEAR BEHAVIOUR to confirm.");
+      if(confirmation!=="CLEAR BEHAVIOUR")return;
+    }
+    geographyActionError="";epoch++;pending=true;render();
+    try{
+      const data=await api("anomaly-action",{action,...(confirmation?{confirmation}:{})});
+      overviewData=visibleAnomaly(data.evidence,adsbAvailable,aisAvailable);
+      overviewError="";applyMonitorPreferences(overviewData);
+    }catch(error){geographyActionError=String(error.message||error);}
+    finally{epoch++;pending=false;lastOverviewRead=0;render();schedule();void readOverview();}
+  }
+  geographyToggle?.addEventListener("click",()=>geographyAction(overviewData?.maritime_geography?.enabled?"disable_maritime_zones":"enable_maritime_zones"));
+  geographyRefresh?.addEventListener("click",()=>geographyAction("refresh_maritime_zones"));
+  geographyClear?.addEventListener("click",()=>geographyAction("clear_manoeuvre_learning"));
   let anomalyDirty=false;
   let anomalyActionMessage = "";
   let lastAnomalyRead = 0;
@@ -649,20 +705,14 @@
     if(pending || !["overview","anomaly_detection"].includes(view) || snapshot?.busy || !snapshot?.enabled || !snapshot?.installed) return;
     if(action==="reset" && !confirm("Reset this alert without deleting its history? If the condition persists, the monitor will open a new alert.")) return;
     if(action==="normal_manoeuvre" && !confirm("Mark this retained vessel example as a normal manoeuvre? A protected note is saved. Eligible course / circle examples also train local Vessel Behaviour Learning. Three independent similar approvals are required; other alerts remain unaffected."))return;
-    if(action==="enable_maritime_zones" && !confirm("Download regional maritime map features from OpenStreetMap via public Overpass providers? Only a rounded Home Position region is sent, never AIS records or vessel identities. Free public service; availability and coverage vary.")) return;
-    let confirmation;
-    if(action==="clear_manoeuvre_learning"){
-      confirmation=prompt("Forget all learned vessel and geographic manoeuvres? Station Memory and active alerts are unaffected. Type CLEAR BEHAVIOUR to confirm.");
-      if(confirmation!=="CLEAR BEHAVIOUR")return;
-    }
     epoch++;pending=true;render();
     try {
-      const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id,...(action==="normal_manoeuvre"?{index}:action==="clear_manoeuvre_learning"?{confirmation}:{})});
+      const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id,...(action==="normal_manoeuvre"?{index}:{})});
       anomalyActionMessage=action==="normal_manoeuvre"?
         (data.evidence?.manoeuvre_feedback==="saved"?"Normal manoeuvre saved. Learning example recorded."+(Number.isInteger(data.evidence.manoeuvre_feedback_count)?" Vessel: "+Math.min(data.evidence.manoeuvre_feedback_count,3)+"/3.":"")+(Number.isInteger(data.evidence.manoeuvre_geo_feedback_count)?" Location (distinct vessels / windows): "+Math.min(data.evidence.manoeuvre_geo_feedback_count,3)+"/3.":""):
           data.evidence?.manoeuvre_feedback==="duplicate_window"?"Normal manoeuvre saved. Same 20-minute observation window; no additional learning credit.":
           "Normal manoeuvre saved in Station Memory. No new learning example (legacy, speed drop or missing context)."):
-        action==="enable_maritime_zones"?"Regional maritime map import enabled.":action==="disable_maritime_zones"?"Map import disabled and public map cache removed. Learned behaviour retained.":action==="refresh_maritime_zones"?"Map refresh requested (at most once per hour).":action==="clear_manoeuvre_learning"?"Vessel and geographic behaviour memory cleared. Full alerts restored.":action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
+        action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
       if(view==="overview"){
         overviewData=visibleAnomaly(data.evidence,adsbAvailable,aisAvailable);
         overviewError="";lastOverviewRead=Date.now();
@@ -958,17 +1008,15 @@
         note("Geographic Behaviour Learning: "+(behaviour.learned_zones||0)+" learned / "+(behaviour.geographic_zones||0)+" observed zones. A geographic match requires three distinct vessels in separate 20-minute windows, same fine cell, type, turn, approach and speed.");
         if(!behaviour.approvals)note("No learning examples yet. Use Normal manoeuvre on an eligible vessel alert.");
         note("Learning data is retained separately from Station Memory, including Clear All and 30-day retention. Only independent approvals in different 20-minute observation windows count.");
-        if(behaviour.approvals)inspectData.append(alertButton("Clear learned behaviour","clear_manoeuvre_learning",null));
       }else note("Vessel behaviour memory unavailable. Ordinary alerts remain enabled.");
     }
-    const geography=data.maritime_geography;
-    if(geography){
-      const summary=geography.status==="no_home"?"Configure Home Position first.":geography.status==="downloading"?"Downloading regional features…":geography.status==="cached"?geography.points+" mapped features · "+localHealthTime(geography.updated_utc):geography.enabled?"Waiting for regional map data.":"Optional public map download is off.";
-      detailTable("Maritime Geography",["State","Regional OpenStreetMap context"],[[geography.enabled?"Enabled":"Disabled",summary]]);
-      if(geography.error)note(geography.error);
-      note("Mapped features add context but never exempt a vessel from alerts. Learning works regardless of download availability. In the 2D/3D map legend, enable Maritime intelligence zones.");
-      inspectData.append(alertButton(geography.enabled?"Disable map import":"Enable regional map import",geography.enabled?"disable_maritime_zones":"enable_maritime_zones",null));
-      if(geography.enabled)inspectData.append(alertButton("Refresh regional map","refresh_maritime_zones",null,geography.status==="downloading"));
+    if(data.maritime_geography){
+      note("Maritime map import and learned behaviour controls are in Intelligence → Settings → Maritime Intelligence.");
+      const settingsShortcut=document.createElement("button");
+      settingsShortcut.type="button";settingsShortcut.className="control-button ai-secondary";
+      settingsShortcut.textContent="Open Maritime Intelligence settings";settingsShortcut.dataset.localAiControl="";
+      settingsShortcut.addEventListener("click",()=>switchView("settings"));
+      inspectData.append(settingsShortcut);
     }
     note("Course changes with corroborated slow manoeuvre context, or sufficiently similar operator-approved course / circular manoeuvres, are informational. Unknown or different manoeuvres still warn. AIS data does not prove a manoeuvre is normal or safe. Speed drop and consistency checks remain independent.");
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");
@@ -1832,6 +1880,7 @@
     renderMemoryControls(busy || !s?.enabled || !s?.installed);
     renderRFControls(busy || !s?.enabled || !s?.installed);
     anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalyRecovery.disabled=anomalyAISRecovery.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed || !monitorPrefsReady;
+    paintGeography(s,busy);
     renderVoiceControls(s);
     restoreVoiceIfReady(s);
     if(s&&(!s.enabled||!s.installed)&&(voiceEnabled||voicePlaying))stopVoice("Off · Local AI unavailable.");
@@ -1999,7 +2048,7 @@
     } catch (err) {
       if (requestEpoch === epoch) { status.textContent = err.message; }
     } finally { refreshing = false; schedule(); }
-    if(isOverviewView()&&Date.now()-lastOverviewRead>=60000)void readOverview();
+    if(isOverviewView()&&Date.now()-lastOverviewRead>=(view==="settings"&&overviewData?.maritime_geography?.status==="downloading"?5000:60000))void readOverview();
     if (visible() && (view === "station_health" || view === "anomaly_detection" || view === "intelligence_feed") && !pending && !snapshot?.busy &&
         snapshot?.enabled && snapshot?.installed && Date.now() - (view==="station_health"?lastHealthRead:view==="intelligence_feed"?lastFeedRead:lastAnomalyRead) >= 60000) {
       void inspect(false, true);
@@ -2072,6 +2121,15 @@
     if (event.detail?.tab === "intelligence") { lastOverviewRead=0; refresh(); void refreshReplayAvailability(); }
     else clearTimeout(timer);
   });
+  if(window.location?.hash==="#maritime-intelligence"){
+    const openGeographySettings=()=>{
+      document.querySelector('.tab-button[data-tab="intelligence"]')?.click();
+      switchView("settings");
+      geographyPanel?.scrollIntoView?.({block:"nearest"});
+    };
+    if(document.readyState==="complete")openGeographySettings();
+    else window.addEventListener("load",openGeographySettings,{once:true});
+  }
   render();
   setInterval(refreshResources, 2000);
   setInterval(refreshMarineSpeech, 2000);

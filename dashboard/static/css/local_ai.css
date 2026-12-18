@@ -561,3 +561,20 @@
 #tab-intelligence .ai-resource-card progress::-webkit-progress-bar {background:#203044;border-radius:6px;}
 #tab-intelligence .ai-resource-card progress::-webkit-progress-value {background:var(--metric-accent);border-radius:6px;}
 #tab-intelligence .ai-resource-card progress::-moz-progress-bar {background:var(--metric-accent);border-radius:6px;}
+
+
+/* Visible in the spare space of Local AI management; all three paired rows
+   remain aligned, including installations without AIS. */
+#tab-intelligence .ai-geography-panel {
+    --ai-accent:#2dd4bf;
+    margin-top:12px;padding:12px;border:1px solid #287f79;border-radius:8px;
+    background:linear-gradient(145deg,#102c36,#0c1928);min-width:0;
+}
+#tab-intelligence .ai-geography-panel .ai-heading h3 {color:#5eead4;}
+#tab-intelligence .ai-geography-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}
+#tab-intelligence .ai-geography-actions {display:flex;flex-wrap:wrap;gap:7px;}
+#tab-intelligence #local-ai-geography-toggle:not(:disabled) {font-weight:600;}
+#tab-intelligence #local-ai-geography-state[data-state="cached"] {color:#34d399;}
+#tab-intelligence #local-ai-geography-state[data-state="downloading"] {color:#60a5fa;}
+#tab-intelligence #local-ai-geography-state[data-state="failed"] {color:#fb923c;}
+#tab-intelligence #local-ai-geography-status {margin:8px 0;overflow-wrap:anywhere;}
