@@ -191,16 +191,24 @@ const current={kind:"anomaly_detection",status:"monitoring",observed_utc:new Dat
     active:[],history:[],checks:{
       ram:{title:"Available RAM",state:"ok",presentation:"normal",detail:"9 GiB",consecutive:3},
       ais_loop:{title:"AIS possible circular movement",state:"unknown",presentation:"collecting",detail:"Waiting for sufficient distinct fresh reports",consecutive:0},
-      ais_density:{title:"AIS received traffic density",state:"unknown",presentation:"unavailable",detail:"Missing valid data",consecutive:0}
-    }};
+      ais_density:{title:"AIS received traffic density",state:"unknown",presentation:"unavailable",detail:"Missing valid data",consecutive:0},
+      ais_course:{title:"AIS abrupt reported course change",state:"ok",presentation:"normal",detail:"Known course manoeuvre",consecutive:1,known_count:1}
+    },
+    manoeuvre_learning:{status:"ok",approvals:3,capacity:5000,required:3,recent:[{
+      name:"TEST TOUR",mmsi:"244123456",rule:"ais_course",profile:"passenger",turn_deg:100,max_sog_knots:8,
+      support:3,confirm_utc:new Date().toISOString()}]}};
 const testVessel={name:"TEST CARGO",mmsi:"123456789",measurement:"COG changed 120 degrees",
     first_report_utc:new Date(Date.now()-120000).toISOString(),confirm_report_utc:new Date(Date.now()-60000).toISOString()};
 const openEpisode={id:"open-test",rule:"ais_course",title:"AIS abrupt reported course change",timestamp:new Date().toISOString(),detail:"Confirmed course change",transition:"opened",local_vessels:[testVessel]};
 const oldEpisode={...openEpisode,id:"closed-test",timestamp:new Date(Date.now()-180000).toISOString(),transition:"cleared"};
+current.checks.ais_course.known_examples=[{...testVessel,name:"TEST TOUR",mmsi:"244123456",
+  manoeuvre_sample:{profile:"passenger"},approval_count:3}];
 const requests=[],openedReplay=[];
 let replayHistoryAvailable=true;
+let behaviourConfirmation="CLEAR BEHAVIOUR";
 window.open=()=>({opener:window,closed:false,close(){this.closed=true;},location:{replace(url){openedReplay.push(url);}}});
 window.confirm=()=>true;
+window.prompt=()=>behaviourConfirmation;
 window.fetch=async (url,options={})=>{
     const route=String(url).split("/api/local-ai/")[1],body=options.body?JSON.parse(options.body):null;
     requests.push([route,body]);
@@ -211,6 +219,12 @@ window.fetch=async (url,options={})=>{
     else if(route==="anomaly-status")response={enabled:true,active_count:0,status:"monitoring"};
     else if(route==="inspect"&&body.kind==="anomaly_detection")response={evidence:current};
     else if(route==="anomaly-settings"){Object.assign(current,body);response={evidence:current};}
+    else if(route==="anomaly-action"&&body.action==="clear_manoeuvre_learning"){
+      assert(body.confirmation==="CLEAR BEHAVIOUR","Missing behaviour reset confirmation");
+      current.manoeuvre_learning={...current.manoeuvre_learning,approvals:0,recent:[]};
+      current.checks.ais_course.known_count=0;current.checks.ais_course.known_examples=[];
+      response={evidence:current};
+    }
     else if(route==="anomaly-action"){
       const event=current.active.find(e=>e.id===body.id);
       if(!event)throw Error("Incorrect episode");
@@ -273,7 +287,19 @@ CONTROLLER_TEST = """
     assert(document.querySelector('.ai-subnav [data-ai-view="intelligence_feed"]').getAttribute("aria-pressed")==="true","Activity grouping not selected");
     assert(by("local-ai-inspect-data").textContent.includes("Collecting data")&&by("local-ai-inspect-data").textContent.includes("Data unavailable"),"Context labels missing");
     assert(!by("local-ai-inspect-data").querySelector(".ai-technical-details").open,"Technical detail not collapsed");
+    const detail=by("local-ai-inspect-data").querySelector(".ai-technical-details");
+    assert(detail.textContent.includes("Adaptive Vessel Behaviour")&&detail.textContent.includes("TEST TOUR")&&detail.textContent.includes("3/3 · Known"),"Learned vessel progress missing");
+    assert(detail.textContent.includes("Known vessel behaviour · current observation"),"Known live manoeuvre missing");
     assert(!by("local-ai-assessment-panel").open,"Assessment not collapsed");
+    await until(()=>!detail.querySelector('[data-anomaly-action="clear_manoeuvre_learning"]').disabled,"Behaviour reset locked");
+    detail.open=true;
+    behaviourConfirmation="wrong";
+    detail.querySelector('[data-anomaly-action="clear_manoeuvre_learning"]').click();
+    assert(!requests.some(([route,b])=>route==="anomaly-action"&&b.action==="clear_manoeuvre_learning"),"Unconfirmed behaviour reset sent");
+    behaviourConfirmation="CLEAR BEHAVIOUR";
+    detail.querySelector('[data-anomaly-action="clear_manoeuvre_learning"]').click();
+    await until(()=>by("local-ai-inspect-data").textContent.includes("Vessel behaviour memory cleared"),"Behaviour reset feedback missing");
+    assert(!by("local-ai-inspect-data").querySelector('[data-anomaly-action="clear_manoeuvre_learning"]'),"Behaviour reset control still visible after clear");
     await until(()=>!document.querySelector('.ai-subnav [data-ai-view="overview"]').disabled,"Navigation locked");
     current.active=[openEpisode];current.history=[openEpisode,oldEpisode];
     current.checks.ais_course={title:openEpisode.title,state:"bad",presentation:"threshold",severity:"warning",detail:"Course change",consecutive:1};

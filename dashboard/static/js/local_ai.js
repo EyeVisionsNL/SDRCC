@@ -32,6 +32,7 @@
     return {...data, checks, active:(data.active || []).filter(e=>visible(e.rule)),
       history:(data.history || []).filter(e=>visible(e.rule)),
       incident_jobs:(data.incident_jobs || []).filter(e=>visible(e.rule)),
+      ...(!ais ? {manoeuvre_learning:undefined,manoeuvre_feedback:undefined,manoeuvre_feedback_count:undefined} : {}),
       ...(data.recheck ? {recheck:{...data.recheck, checks:Object.fromEntries(Object.entries(data.recheck.checks || {}).filter(([rule])=>visible(rule)))}} : {})};
   }
   applyDecoderVisibility(page, adsbAvailable);
@@ -553,7 +554,7 @@
     memoryMatched=data.matched ?? 0;
     memoryTotal=data.total;
     memoryRetention.value=String(data.retention_days||0);
-    memoryManagementStatus.textContent=(data.pinned_count??0)+" protected · "+(data.retention_days?data.retention_days+"-day automatic retention":"Automatic retention off")+". Age-based cleanup keeps protected entries; Clear all removes them too.";
+    memoryManagementStatus.textContent=(data.pinned_count??0)+" protected · "+(data.retention_days?data.retention_days+"-day automatic retention":"Automatic retention off")+". Age-based cleanup keeps protected entries; Clear all removes them too. Learned vessel behaviour is separate.";
     metric("Stored entries",data.total);
     metric("Incidents / log entries",data.total == null ? null : (data.counts.incident ?? 0));
     metric("Hardware changes",data.total == null ? null : (data.counts.hardware ?? 0));
@@ -647,11 +648,20 @@
   async function performAlertAction(action,event,index=null) {
     if(pending || !["overview","anomaly_detection"].includes(view) || snapshot?.busy || !snapshot?.enabled || !snapshot?.installed) return;
     if(action==="reset" && !confirm("Reset this alert without deleting its history? If the condition persists, the monitor will open a new alert.")) return;
-    if(action==="normal_manoeuvre" && !confirm("Mark this retained vessel example as a normal manoeuvre? A protected feedback note is saved locally. Monitoring continues and other alerts remain unaffected."))return;
+    if(action==="normal_manoeuvre" && !confirm("Mark this retained vessel example as a normal manoeuvre? A protected note is saved. Eligible course / circle examples also train local Vessel Behaviour Learning. Three independent similar approvals are required; other alerts remain unaffected."))return;
+    let confirmation;
+    if(action==="clear_manoeuvre_learning"){
+      confirmation=prompt("Forget all learned vessel manoeuvres? Station Memory and active alerts are unaffected. Type CLEAR BEHAVIOUR to confirm.");
+      if(confirmation!=="CLEAR BEHAVIOUR")return;
+    }
     epoch++;pending=true;render();
     try {
-      const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id,...(action==="normal_manoeuvre"?{index}:{})});
-      anomalyActionMessage=action==="normal_manoeuvre"?"Normal manoeuvre saved in Station Memory. Monitoring continues.":action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
+      const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id,...(action==="normal_manoeuvre"?{index}:action==="clear_manoeuvre_learning"?{confirmation}:{})});
+      anomalyActionMessage=action==="normal_manoeuvre"?
+        (data.evidence?.manoeuvre_feedback==="saved"?"Normal manoeuvre saved. Learning example recorded."+(Number.isInteger(data.evidence.manoeuvre_feedback_count)?" Similar approvals: "+Math.min(data.evidence.manoeuvre_feedback_count,3)+"/3.":""):
+          data.evidence?.manoeuvre_feedback==="duplicate_window"?"Normal manoeuvre saved. Same 20-minute observation window; no additional learning credit.":
+          "Normal manoeuvre saved in Station Memory. No new learning example (legacy, speed drop or missing context)."):
+        action==="clear_manoeuvre_learning"?"Vessel behaviour memory cleared. Full alerts restored.":action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
       if(view==="overview"){
         overviewData=visibleAnomaly(data.evidence,adsbAvailable,aisAvailable);
         overviewError="";lastOverviewRead=Date.now();
@@ -920,7 +930,7 @@
     const contexts=course.manoeuvre_counts;
     if(contexts && data.status==="monitoring"){
       detailTable("Maritime Behaviour Awareness · current observation window",
-        ["Classification","Vessels"],[["Possible departure / turning",contexts.possible_departure||0],["Possible reverse motion",contexts.possible_reverse||0],["Unexplained confirmed course changes",course.confirmed_count||0]]);
+        ["Classification","Vessels"],[["Possible departure / turning",contexts.possible_departure||0],["Possible reverse motion",contexts.possible_reverse||0],["Known course manoeuvres",course.known_count||0],["Known circular manoeuvres",data.checks?.ais_loop?.known_count||0],["Unexplained confirmed course changes",course.confirmed_count||0]]);
       const examples=course.manoeuvre_examples||[];
       if(examples.length)detailTable("Informational manoeuvre examples",
         ["Vessel","Context","Evidence","Reports (local, estimated)"],
@@ -928,7 +938,27 @@
           v.classification==="possible_reverse"?"Possible reverse motion":"Possible departure / turning",v.measurement,
           localHealthTime(v.first_report_utc)+" → "+localHealthTime(v.confirm_report_utc)]));
     }
-    note("Course changes with corroborated slow manoeuvre context are informational. No learned port zones yet; unknown context stays advisory. AIS data does not prove a manoeuvre is normal or safe. Speed drop, loop and consistency checks remain independent.");
+    const behaviour=data.manoeuvre_learning;
+    if(behaviour){
+      const known=["ais_course","ais_loop"].flatMap(rule=>
+        (data.checks?.[rule]?.known_examples||[]).map(v=>({...v,rule})));
+      if(data.status==="monitoring"&&known.length)detailTable("Known vessel behaviour · current observation",
+        ["Vessel","Type","Manoeuvre","Independent approvals","Evidence"],
+        known.map(v=>[(v.name||"Name unavailable")+" · MMSI "+v.mmsi,v.manoeuvre_sample?.profile||"—",
+          v.rule==="ais_loop"?"Circular movement":"Course change",v.approval_count,v.measurement]));
+      if(behaviour.status==="ok"){
+        detailTable("Adaptive Vessel Behaviour · recent approvals ("+behaviour.approvals+"/"+behaviour.capacity+")",
+          ["Vessel","Type","Manoeuvre","Turn / speed","Similar approvals","Observed (local)"],
+          (behaviour.recent||[]).map(v=>[v.name+" · MMSI "+v.mmsi,v.profile,
+            v.rule==="ais_loop"?"Circular movement":"Course change",v.turn_deg+"° / "+v.max_sog_knots+" kn",
+            Math.min(v.support,behaviour.required)+"/"+behaviour.required+(v.support>=behaviour.required?" · Known":" · Learning"),
+            localHealthTime(v.confirm_utc)]));
+        if(!behaviour.approvals)note("No learning examples yet. Use Normal manoeuvre on an eligible vessel alert.");
+        note("Learning data is retained separately from Station Memory, including Clear All and 30-day retention. Only independent approvals in different 20-minute observation windows count.");
+        if(behaviour.approvals)inspectData.append(alertButton("Clear learned behaviour","clear_manoeuvre_learning",null));
+      }else note("Vessel behaviour memory unavailable. Ordinary alerts remain enabled.");
+    }
+    note("Course changes with corroborated slow manoeuvre context, or sufficiently similar operator-approved course / circular manoeuvres, are informational. Unknown or different manoeuvres still warn. AIS data does not prove a manoeuvre is normal or safe. Speed drop and consistency checks remain independent.");
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");
     }
     if(adsbAvailable){
@@ -1613,7 +1643,7 @@
     if(!days||confirm("Automatically delete unprotected entries older than "+days+" days? Protected notes are retained."))memoryAction({action:"retention",days});
   });
   memoryClear.addEventListener("click",()=>{
-    const confirmation=prompt("Permanently remove every Station Memory entry, including protected notes? Export first if needed. Other databases and active alerts are unaffected. Type CLEAR ALL to confirm.");
+    const confirmation=prompt("Permanently remove every Station Memory entry, including protected notes? Export first if needed. Learned vessel behaviour, other databases and active alerts are unaffected. Type CLEAR ALL to confirm.");
     if(confirmation==="CLEAR ALL")memoryAction({action:"clear",confirmation});
   });
   async function api(path, body) {
@@ -1891,7 +1921,10 @@
     for(const el of overview.querySelectorAll("[data-ai-overview-status]")){
       const [label,state]=groupOverview(data,groups[el.dataset.aiOverviewStatus]||[],summary.fresh);
       const matching=(data?.active||[]).filter(e=>groups[el.dataset.aiOverviewStatus]?.includes(e.rule));
-      el.textContent=matching.length?matching.length+" open alert"+(matching.length===1?"":"s"):label;el.dataset.state=state;
+      const known=el.dataset.aiOverviewStatus==="maritime"&&summary.fresh?
+        (data?.checks?.ais_course?.known_count||0)+(data?.checks?.ais_loop?.known_count||0):0;
+      el.textContent=matching.length?matching.length+" open alert"+(matching.length===1?"":"s"):
+        known?label+" · "+known+" known manoeuvre"+(known===1?"":"s"):label;el.dataset.state=state;
       const button=el.closest("button");
       if(matching.length)button.dataset.overviewAlertId=matching[0].id;
       else delete button.dataset.overviewAlertId;

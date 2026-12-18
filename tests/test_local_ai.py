@@ -829,8 +829,14 @@ class LocalAI(unittest.TestCase):
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=dict(body,index=True)).status_code,400)
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=body).status_code,200)
                 monitor.normal_manoeuvre.assert_called_once_with("ais_course","episode",0)
+                clear={"action":"clear_manoeuvre_learning","confirmation":"CLEAR BEHAVIOUR"}
+                monitor.clear_manoeuvre_learning.return_value=evidence
+                self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=clear,headers={"Origin":"https://foreign.example"}).status_code,403)
+                self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=clear).status_code,200)
+                monitor.clear_manoeuvre_learning.assert_called_once_with("CLEAR BEHAVIOUR")
             with patch.object(ai.features,"intelligence_features",return_value={"ais":False}):
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=body).status_code,503)
+                self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=clear).status_code,503)
             self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":"reset","rule":"ram","id":"episode"},headers={"Origin":"https://foreign.example"}).status_code,403)
 
     def test_intelligence_feed_api(self):
