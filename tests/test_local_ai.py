@@ -834,6 +834,13 @@ class LocalAI(unittest.TestCase):
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=clear,headers={"Origin":"https://foreign.example"}).status_code,403)
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=clear).status_code,200)
                 monitor.clear_manoeuvre_learning.assert_called_once_with("CLEAR BEHAVIOUR")
+                from core import local_ai_zones as zones
+                with patch.object(zones,"configure") as configure, patch.object(zones,"schedule") as schedule:
+                    for action in ("enable_maritime_zones","refresh_maritime_zones","disable_maritime_zones"):
+                        self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":action},headers={"Origin":"https://foreign.example"}).status_code,403)
+                        self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":action}).status_code,200)
+                    self.assertEqual([call.args for call in configure.call_args_list],[(ai.ROOT,True),(ai.ROOT,False)])
+                    self.assertEqual(schedule.call_count,2)
             with patch.object(ai.features,"intelligence_features",return_value={"ais":False}):
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=body).status_code,503)
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=clear).status_code,503)

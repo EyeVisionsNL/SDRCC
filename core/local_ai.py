@@ -1539,7 +1539,7 @@ def api_anomaly_action():
     if not change_allowed():
         return jsonify(error="Invalid request origin or format."),403
     body=request.get_json(silent=True)
-    if not isinstance(body,dict) or body.get("action") not in ("acknowledge","reset","recheck","normal_manoeuvre","clear_manoeuvre_learning"):
+    if not isinstance(body,dict) or body.get("action") not in ("acknowledge","reset","recheck","normal_manoeuvre","clear_manoeuvre_learning","enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones"):
         return jsonify(error="Invalid alert action."),400
     if not enabled() or not installed():
         return jsonify(error="Install and enable Local AI first."),503
@@ -1550,6 +1550,15 @@ def api_anomaly_action():
     try:
         if body["action"]=="recheck":
             return jsonify(evidence=monitor.recheck(lambda: enabled() and installed() and not (ROOT/"data/state/update_service_state.json").exists()))
+        if body["action"] in ("enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones"):
+            if not features.intelligence_features()["ais"]:
+                return jsonify(error="AIS is unavailable in this installation."),503
+            from core import local_ai_zones as zones
+            if body["action"] != "refresh_maritime_zones":
+                zones.configure(ROOT, body["action"] == "enable_maritime_zones")
+            if body["action"] != "disable_maritime_zones":
+                zones.schedule(ROOT, force=True)
+            return jsonify(evidence=monitor.snapshot())
         if body["action"]=="clear_manoeuvre_learning":
             if not features.intelligence_features()["ais"]:
                 return jsonify(error="AIS is unavailable in this installation."),503

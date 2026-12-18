@@ -53,6 +53,15 @@ class BridgeStateTests(unittest.TestCase):
                 bridge.validate_view({**extended, **bad})
         self.assertEqual(bridge.validate_view(view()), view())
 
+    def test_geography_layer_roundtrip_and_legacy_view(self):
+        self.assertEqual(bridge.validate_view(view()),view())
+        for flag in (True,False):
+            extended={**view(),"geography":flag}
+            self.assertEqual(bridge.validate_view(extended),extended)
+        with self.assertRaises(ValueError):
+            bridge.validate_view({**view(),"geography":"true"})
+        self.assertIn("api_traffic_map_intelligence_zones",bridge.PUBLIC_READ)
+
     def test_retired_building_flag_is_ignored(self):
         for flag in (True, False, "true"):
             self.assertEqual(bridge.validate_view({**view(), "nlBuildings": flag}), view())

@@ -32,7 +32,7 @@
     return {...data, checks, active:(data.active || []).filter(e=>visible(e.rule)),
       history:(data.history || []).filter(e=>visible(e.rule)),
       incident_jobs:(data.incident_jobs || []).filter(e=>visible(e.rule)),
-      ...(!ais ? {manoeuvre_learning:undefined,manoeuvre_feedback:undefined,manoeuvre_feedback_count:undefined} : {}),
+      ...(!ais ? {manoeuvre_learning:undefined,maritime_geography:undefined,manoeuvre_feedback:undefined,manoeuvre_feedback_count:undefined,manoeuvre_geo_feedback_count:undefined} : {}),
       ...(data.recheck ? {recheck:{...data.recheck, checks:Object.fromEntries(Object.entries(data.recheck.checks || {}).filter(([rule])=>visible(rule)))}} : {})};
   }
   applyDecoderVisibility(page, adsbAvailable);
@@ -649,19 +649,20 @@
     if(pending || !["overview","anomaly_detection"].includes(view) || snapshot?.busy || !snapshot?.enabled || !snapshot?.installed) return;
     if(action==="reset" && !confirm("Reset this alert without deleting its history? If the condition persists, the monitor will open a new alert.")) return;
     if(action==="normal_manoeuvre" && !confirm("Mark this retained vessel example as a normal manoeuvre? A protected note is saved. Eligible course / circle examples also train local Vessel Behaviour Learning. Three independent similar approvals are required; other alerts remain unaffected."))return;
+    if(action==="enable_maritime_zones" && !confirm("Download regional maritime map features from OpenStreetMap via public Overpass providers? Only a rounded Home Position region is sent, never AIS records or vessel identities. Free public service; availability and coverage vary.")) return;
     let confirmation;
     if(action==="clear_manoeuvre_learning"){
-      confirmation=prompt("Forget all learned vessel manoeuvres? Station Memory and active alerts are unaffected. Type CLEAR BEHAVIOUR to confirm.");
+      confirmation=prompt("Forget all learned vessel and geographic manoeuvres? Station Memory and active alerts are unaffected. Type CLEAR BEHAVIOUR to confirm.");
       if(confirmation!=="CLEAR BEHAVIOUR")return;
     }
     epoch++;pending=true;render();
     try {
       const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id,...(action==="normal_manoeuvre"?{index}:action==="clear_manoeuvre_learning"?{confirmation}:{})});
       anomalyActionMessage=action==="normal_manoeuvre"?
-        (data.evidence?.manoeuvre_feedback==="saved"?"Normal manoeuvre saved. Learning example recorded."+(Number.isInteger(data.evidence.manoeuvre_feedback_count)?" Similar approvals: "+Math.min(data.evidence.manoeuvre_feedback_count,3)+"/3.":""):
+        (data.evidence?.manoeuvre_feedback==="saved"?"Normal manoeuvre saved. Learning example recorded."+(Number.isInteger(data.evidence.manoeuvre_feedback_count)?" Vessel: "+Math.min(data.evidence.manoeuvre_feedback_count,3)+"/3.":"")+(Number.isInteger(data.evidence.manoeuvre_geo_feedback_count)?" Location (distinct vessels / windows): "+Math.min(data.evidence.manoeuvre_geo_feedback_count,3)+"/3.":""):
           data.evidence?.manoeuvre_feedback==="duplicate_window"?"Normal manoeuvre saved. Same 20-minute observation window; no additional learning credit.":
           "Normal manoeuvre saved in Station Memory. No new learning example (legacy, speed drop or missing context)."):
-        action==="clear_manoeuvre_learning"?"Vessel behaviour memory cleared. Full alerts restored.":action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
+        action==="enable_maritime_zones"?"Regional maritime map import enabled.":action==="disable_maritime_zones"?"Map import disabled and public map cache removed. Learned behaviour retained.":action==="refresh_maritime_zones"?"Map refresh requested (at most once per hour).":action==="clear_manoeuvre_learning"?"Vessel and geographic behaviour memory cleared. Full alerts restored.":action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
       if(view==="overview"){
         overviewData=visibleAnomaly(data.evidence,adsbAvailable,aisAvailable);
         overviewError="";lastOverviewRead=Date.now();
@@ -804,6 +805,7 @@
   function localVesselLines(event) {
     const rows = (event.local_vessels || []).map(v =>
       (v.name || "Name unavailable") + " · MMSI " + v.mmsi + " · " + v.measurement +
+      (v.map_context?" · Mapped nearby: "+v.map_context.kind+(v.map_context.name?" · "+v.map_context.name:"")+" (~"+v.map_context.distance_m+" m; context only)":"") +
       " · Reports (local, estimated): " + localHealthTime(v.first_report_utc) + " → " + localHealthTime(v.confirm_report_utc)+(v.normal_manoeuvre_at?" · Operator: normal manoeuvre":""));
     if (event.local_vessels_omitted) rows.push(event.local_vessels_omitted + " additional matching vessel(s) not retained.");
     if (!rows.length && vesselReplayRule(event.rule)) rows.push("Vessel evidence not retained for this alert. Replay unavailable.");
@@ -943,9 +945,9 @@
       const known=["ais_course","ais_loop"].flatMap(rule=>
         (data.checks?.[rule]?.known_examples||[]).map(v=>({...v,rule})));
       if(data.status==="monitoring"&&known.length)detailTable("Known vessel behaviour · current observation",
-        ["Vessel","Type","Manoeuvre","Independent approvals","Evidence"],
+        ["Vessel","Type","Manoeuvre","Learning source / approvals","Evidence"],
         known.map(v=>[(v.name||"Name unavailable")+" · MMSI "+v.mmsi,v.manoeuvre_sample?.profile||"—",
-          v.rule==="ais_loop"?"Circular movement":"Course change",v.approval_count,v.measurement]));
+          v.rule==="ais_loop"?"Circular movement":"Course change",(v.learning_source==="location"?"Location":"Vessel")+" · "+v.approval_count,v.measurement]));
       if(behaviour.status==="ok"){
         detailTable("Adaptive Vessel Behaviour · recent approvals ("+behaviour.approvals+"/"+behaviour.capacity+")",
           ["Vessel","Type","Manoeuvre","Turn / speed","Similar approvals","Observed (local)"],
@@ -953,10 +955,20 @@
             v.rule==="ais_loop"?"Circular movement":"Course change",v.turn_deg+"° / "+v.max_sog_knots+" kn",
             Math.min(v.support,behaviour.required)+"/"+behaviour.required+(v.support>=behaviour.required?" · Known":" · Learning"),
             localHealthTime(v.confirm_utc)]));
+        note("Geographic Behaviour Learning: "+(behaviour.learned_zones||0)+" learned / "+(behaviour.geographic_zones||0)+" observed zones. A geographic match requires three distinct vessels in separate 20-minute windows, same fine cell, type, turn, approach and speed.");
         if(!behaviour.approvals)note("No learning examples yet. Use Normal manoeuvre on an eligible vessel alert.");
         note("Learning data is retained separately from Station Memory, including Clear All and 30-day retention. Only independent approvals in different 20-minute observation windows count.");
         if(behaviour.approvals)inspectData.append(alertButton("Clear learned behaviour","clear_manoeuvre_learning",null));
       }else note("Vessel behaviour memory unavailable. Ordinary alerts remain enabled.");
+    }
+    const geography=data.maritime_geography;
+    if(geography){
+      const summary=geography.status==="no_home"?"Configure Home Position first.":geography.status==="downloading"?"Downloading regional features…":geography.status==="cached"?geography.points+" mapped features · "+localHealthTime(geography.updated_utc):geography.enabled?"Waiting for regional map data.":"Optional public map download is off.";
+      detailTable("Maritime Geography",["State","Regional OpenStreetMap context"],[[geography.enabled?"Enabled":"Disabled",summary]]);
+      if(geography.error)note(geography.error);
+      note("Mapped features add context but never exempt a vessel from alerts. Learning works regardless of download availability. In the 2D/3D map legend, enable Maritime intelligence zones.");
+      inspectData.append(alertButton(geography.enabled?"Disable map import":"Enable regional map import",geography.enabled?"disable_maritime_zones":"enable_maritime_zones",null));
+      if(geography.enabled)inspectData.append(alertButton("Refresh regional map","refresh_maritime_zones",null,geography.status==="downloading"));
     }
     note("Course changes with corroborated slow manoeuvre context, or sufficiently similar operator-approved course / circular manoeuvres, are informational. Unknown or different manoeuvres still warn. AIS data does not prove a manoeuvre is normal or safe. Speed drop and consistency checks remain independent.");
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");

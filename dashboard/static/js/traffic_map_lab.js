@@ -22,6 +22,12 @@
     // their existing 1–60 min history length).
     try { el("layer-tracks").checked = window.localStorage.getItem(trackEnabledKey) === "1"; }
     catch (_) { el("layer-tracks").checked = false; }
+    const geographyToggle = el("layer-geography");
+    const geographyKey = "sdrcc.mapLab.geographyEnabled";
+    if (geographyToggle && !bridgeViewer) {
+        try { geographyToggle.checked = window.localStorage.getItem(geographyKey) === "1"; }
+        catch (_) { geographyToggle.checked = false; }
+    }
     const trafficGroup=el("traffic-layer-settings");
     const trafficGroupKey="sdrcc.mapLab.trafficLayersOpen";
     const coloursGroup = el("map-lab-colours");
@@ -2488,8 +2494,47 @@
         }
     }
 
+    let lastGeographyFetch = 0, geographyBusy = false;
+    function addGeographyLayers() {
+        map.addSource("sdrcc-geography", {type:"geojson", data:empty, attribution:'© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>'});
+        const color = ["match", ["get","status"], "learned","#34d399","learning","#fb923c","#60a5fa"];
+        map.addLayer({id:"sdrcc-geography-fill",type:"fill",source:"sdrcc-geography",
+            filter:["==",["geometry-type"],"Polygon"],paint:{"fill-color":color,"fill-opacity":.28}});
+        map.addLayer({id:"sdrcc-geography-outline",type:"line",source:"sdrcc-geography",
+            filter:["==",["geometry-type"],"Polygon"],paint:{"line-color":color,"line-width":2}});
+        map.addLayer({id:"sdrcc-geography-points",type:"circle",source:"sdrcc-geography",
+            filter:["==",["geometry-type"],"Point"],paint:{"circle-color":"#60a5fa","circle-radius":5,
+                "circle-stroke-color":"#0f172a","circle-stroke-width":1.5}});
+    }
+    function setGeographyVisibility() {
+        if (!loaded || !geographyToggle) return;
+        const show = geographyToggle.checked && el("layer-ais").checked;
+        for (const id of ["sdrcc-geography-fill","sdrcc-geography-outline","sdrcc-geography-points"])
+            if (map.getLayer(id)) map.setLayoutProperty(id,"visibility",show?"visible":"none");
+        el("geography-key").hidden = !show;
+        if (!show) el("geography-status").textContent = "Off";
+        else void loadGeography();
+    }
+    async function loadGeography() {
+        if (!loaded || !geographyToggle?.checked || !el("layer-ais").checked || document.hidden
+                || geographyBusy || Date.now()-lastGeographyFetch<60000) return;
+        geographyBusy = true;
+        lastGeographyFetch = Date.now();
+        try {
+            const response = await fetch("/api/map-lab/intelligence-zones",{cache:"no-store"});
+            if (!response.ok) throw new Error("Map context unavailable");
+            const data = await response.json();
+            if (data.type !== "FeatureCollection" || !Array.isArray(data.features)) throw new Error("Invalid map context");
+            map.getSource("sdrcc-geography").setData(data);
+            if (geographyToggle.checked && el("layer-ais").checked)
+                el("geography-status").textContent = data.features.length ? data.features.length + " zones" : "No zones";
+        } catch (_) {
+            if (geographyToggle.checked && el("layer-ais").checked) el("geography-status").textContent = "Unavailable";
+        } finally { geographyBusy = false; }
+    }
     async function refresh() {
         if (inFlight || document.hidden) return;
+        void loadGeography();
         inFlight = true;
         try {
             const response = await fetch("/api/map-lab/traffic", {cache: "no-store"});
@@ -2552,6 +2597,7 @@
     map.on("load", () => {
         addBuildings();
         addSectorLayers();
+        addGeographyLayers();
         registerSprites();
         addTrackLayer();
         addHullLayer();
@@ -2561,7 +2607,21 @@
         addAircraft3dLayers();
         addAlertLayers();
         addStationLayer();
+        // Register after vessel popups so traffic retains click priority.
+        for (const id of ["sdrcc-geography-points","sdrcc-geography-fill"]) {
+            map.on("click",id,event=>{
+                const f=event.features?.[0]?.properties;
+                if (!f) return;
+                const content=document.createElement("div");
+                content.textContent = f.status==="mapped"
+                    ? (f.kind||"Mapped feature")+(f.name?" · "+f.name:"")+" · OpenStreetMap context only"
+                    : (f.status==="learned"?"Learned geographic zone":"Geographic learning zone")
+                        +" · "+f.approvals+" approvals · similar patterns only";
+                showSingleMapPopup(event,event.lngLat,content,{maxWidth:"300px"});
+            });
+        }
         loaded = true;
+        setGeographyVisibility();
         setAuxVisibility("station", el("layer-station").checked);
         setAuxVisibility("vts", el("layer-vts").checked);
         void loadSectors();
@@ -2585,7 +2645,15 @@
     });
     el("mode-2d").addEventListener("click", () => setMode(false));
     el("mode-3d").addEventListener("click", () => setMode(true));
+    geographyToggle?.addEventListener("change", () => {
+        if (!bridgeViewer) {
+            try { window.localStorage.setItem(geographyKey, geographyToggle.checked ? "1" : "0"); } catch (_) {}
+        }
+        lastGeographyFetch=0;
+        setGeographyVisibility();
+    });
     el("layer-ais").addEventListener("change", () => {
+        setGeographyVisibility();
         setLayerVisibility("ais", el("layer-ais").checked);
         setAlertVisibility();
         if (el("layer-ais").checked && el("layer-tracks").checked)
@@ -2669,7 +2737,7 @@
         const lon = ((c.lng + 180) % 360 + 360) % 360 - 180;
         return {center:[lon,c.lat], zoom:map.getZoom(), pitch:map.getPitch(),
             bearing:((map.getBearing()+180)%360+360)%360-180,
-            mode3d, speaker:speakerVisible, trackMinutes,
+            mode3d, speaker:speakerVisible, trackMinutes, geography:!!geographyToggle?.checked,
             legend:{open:!!legend?.open,traffic:!!trafficGroup?.open,
                 colours:!!coloursGroup?.open,scroll:Math.max(0,Math.round(legendContent?.scrollTop||0)),
                 autoFocus:atisAutoFocus,focusZoom:atisFocusZoom},
@@ -2683,6 +2751,8 @@
         const oldAis = el("layer-ais").checked;
         const oldMinutes = trackMinutes;
         for (const id of bridgeLayers) el(id).checked = view.layers[id];
+        if (geographyToggle) geographyToggle.checked = view.geography === true;
+        setGeographyVisibility();
         trackMinutes = view.trackMinutes;
         el("track-duration").value = String(trackMinutes);
         el("track-duration-value").textContent = trackMinutes + " min";

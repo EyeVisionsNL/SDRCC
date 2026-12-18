@@ -14,7 +14,7 @@ import time
 from uuid import uuid4
 
 from core import local_ai_health as health, local_ai_reception as reception, local_ai_memory as memory
-from core import local_ai_manoeuvres as learning
+from core import local_ai_manoeuvres as learning, local_ai_zones as zones
 
 INTERVAL=60
 CONFIRM=3
@@ -150,6 +150,11 @@ def model_evidence(data):
         state = row.get("state", "unknown")
         item = {"check": row.get("title", RULES.get(rule, rule)), "observation": row.get("detail"),
                 "presentation": check_presentation(rule,row,checks,data.get("status","unavailable"))}
+        if rule in learning.RULES:
+            examples = row.get("local_vessels", []) + row.get("known_examples", [])
+            categories = {v.get("map_context", {}).get("kind") for v in examples}
+            item["mapped_context_categories"] = sorted(categories.intersection(t[2] for t in zones.TAGS))
+            item["retained_geographic_matches"] = sum(v.get("learning_source") == "location" for v in row.get("known_examples", []))
         if state == "bad":
             item["consecutive"] = row.get("consecutive")
             item["confirm_required"] = row.get("confirm_required")
@@ -636,6 +641,7 @@ def store_manoeuvre_feedback(root,event,index,stamp):
     if valid_manoeuvre_sample(sample):
         # Identity-free note remains separate from the local learning database.
         combined=learning.sample_for(vessel)
+        combined.pop("geo_cell",None)
         version="v2" if "approach_cog" in combined else "v1"
         details+="Sample "+version+": "+json.dumps(combined,separators=(",",":"),sort_keys=True)+". "
     elif event["rule"]=="ais_motion":
@@ -662,7 +668,7 @@ def local_vessel_evidence(ident,first,last,detail):
             "measurement":detail}
 
 
-def navigation_checks(previous, observations, now, approved=None):
+def navigation_checks(previous, observations, now, approved=None, geography=None):
     """Bounded in-memory history and limited local evidence for verification."""
     titles={
         "ais_course":"abrupt course change confirmed by a following report",
@@ -679,8 +685,13 @@ def navigation_checks(previous, observations, now, approved=None):
     manoeuvre_examples=[]
     known={"ais_course":0,"ais_loop":0}
     known_examples={"ais_course":[],"ais_loop":[]}
-    def support(rule,example):
-        return approved.support(example["mmsi"],example["name"],rule,learning.sample_for(example)) if approved else 0
+    def support(rule,example,point):
+        example["manoeuvre_geo_cell"]=learning.geo_cell(point[3],point[4])
+        if geography:
+            context=geography.near(point)
+            if context:
+                example["map_context"]=context
+        return approved.match(example["mmsi"],example["name"],rule,learning.sample_for(example)) if approved else (0,"location")
     for ident,point in observations.items():
         old=[p for p in previous.get(ident,[]) if 0<=now-p[0]<=NAV_WINDOW_SECONDS]
         if old:
@@ -724,9 +735,9 @@ def navigation_checks(previous, observations, now, approved=None):
                         example["manoeuvre_sample"]=manoeuvre_sample(b,course_delta(a[2],b[2]),max(a[1],b[1],c[1]))
                         # Keep the original sample schema rollback-compatible.
                         example["manoeuvre_approach_cog"]=round(a[2])%360
-                        count=support("ais_course",example)
+                        count,source=support("ais_course",example,b)
                         if count>=learning.REQUIRED:
-                            known_course=dict(example,approval_count=count)
+                            known_course=dict(example,approval_count=count,learning_source=source)
                         else:
                             course_hit=True
                             course_example=example
@@ -747,6 +758,7 @@ def navigation_checks(previous, observations, now, approved=None):
             course_hit=True
             course_example=known_course
             course_example.pop("approval_count",None)
+            course_example.pop("learning_source",None)
         if contextual_kind and not course_hit:
             manoeuvres[contextual_kind]+=1
             if len(manoeuvre_examples)<LOCAL_VESSEL_LIMIT:
@@ -783,9 +795,9 @@ def navigation_checks(previous, observations, now, approved=None):
                     f"{len(segment)} reports; signed COG turn {total:.1f} deg; sampled path {path:.2f} km; displacement {displacement:.2f} km")
                 example["manoeuvre_sample"]=manoeuvre_sample(segment[-1],total,max(p[1] for p in segment))
                 example["manoeuvre_approach_cog"]=round(segment[0][2])%360
-                count=support("ais_loop",example)
+                count,source=support("ais_loop",example,segment[-1])
                 if count>=learning.REQUIRED and not consistency_hit:
-                    known_loop=dict(example,approval_count=count)
+                    known_loop=dict(example,approval_count=count,learning_source=source)
                     continue
                 loop_hit=True
                 if len(examples["ais_loop"])<LOCAL_VESSEL_LIMIT:
@@ -1013,6 +1025,14 @@ def load(root):
                     cog=item["manoeuvre_approach_cog"]
                     if "manoeuvre_sample" not in item or type(cog) is not int or not 0<=cog<360:
                         raise ValueError("Invalid stored manoeuvre approach course")
+                if "manoeuvre_geo_cell" in item and ("manoeuvre_sample" not in item or not learning.valid_geo(item["manoeuvre_geo_cell"])):
+                    raise ValueError("Invalid stored geographic manoeuvre cell")
+                if "map_context" in item:
+                    context=item["map_context"]
+                    if (not isinstance(context,dict) or context.get("kind") not in {t[2] for t in zones.TAGS}
+                            or not isinstance(context.get("name"),str) or len(context["name"])>100
+                            or type(context.get("distance_m")) is not int or not 0<=context["distance_m"]<=250):
+                        raise ValueError("Invalid stored geographic map context")
                 if "normal_manoeuvre_at" in item:
                     if event["rule"] not in MANOEUVRE_FEEDBACK_RULES or not isinstance(item["normal_manoeuvre_at"],str) or len(item["normal_manoeuvre_at"])>40:
                         raise ValueError("Invalid manoeuvre feedback timestamp")
@@ -1299,8 +1319,11 @@ class Monitor:
             vessel=vessels[index]
             if feedback!="note_only":
                 try:
-                    data["manoeuvre_feedback_count"]=learning.load(self.root).support(
-                        vessel["mmsi"],vessel["name"],rule,learning.sample_for(vessel))
+                    learned=learning.load(self.root)
+                    sample=learning.sample_for(vessel)
+                    data["manoeuvre_feedback_count"]=learned.support(vessel["mmsi"],vessel["name"],rule,sample)
+                    if learning.valid_geo(sample.get("geo_cell")):
+                        data["manoeuvre_geo_feedback_count"]=learned.geo_support(rule,sample)
                 except (OSError,ValueError,sqlite3.Error):
                     pass
             return data
@@ -1386,6 +1409,7 @@ class Monitor:
                 behaviour={"status":"unavailable","required":learning.REQUIRED,"recent":[]}
             return {"kind":"anomaly_detection","status":monitor_status,
                     "manoeuvre_learning":behaviour,
+                    "maritime_geography":zones.status(self.root),
                     "enabled":state["enabled"],"mqtt":state["mqtt"],"observed_utc":self.last,
                     "auto_analysis":state.get("auto_analysis",False),
                     "auto_recovery":state.get("auto_recovery",False),
@@ -1400,7 +1424,7 @@ class Monitor:
                     "checks":checks,
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. At <=6 kn, corroborated recent nearby stationary reports or opposing stable reported heading plus aligned ground displacement are informational, not proof of normal harbour manoeuvres. Matching operator-approved course and circular movement examples are informational after three independent approvals for the same vessel, type, small area, approach, signed turn and similar speed. Other changes still warn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. AIS raw input checks require distinct native byte and message counters from the same runtime; three unchanged intervals after previous input confirm an observation, missing diagnostics never trigger restart. Optional confirmed AIS and ADS-B flow restarts use existing Receiver Manager authority, one attempt per episode and independent 15-minute cooldowns; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair; optional guarded decoder restarts only."}
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. At <=6 kn, corroborated recent nearby stationary reports or opposing stable reported heading plus aligned ground displacement are informational, not proof of normal harbour manoeuvres. Matching operator-approved course and circular movement examples are informational after three independent approvals for the same vessel, or three distinct vessels in separated windows in the same fine geographic cell, with matching type, approach, signed turn and similar speed. Mapped features are context only. Other changes still warn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. AIS raw input checks require distinct native byte and message counters from the same runtime; three unchanged intervals after previous input confirm an observation, missing diagnostics never trigger restart. Optional confirmed AIS and ADS-B flow restarts use existing Receiver Manager authority, one attempt per episode and independent 15-minute cooldowns; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair; optional guarded decoder restarts only."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now
@@ -1439,7 +1463,8 @@ class Monitor:
                     approved=learning.load(self.root)
                 except (OSError,ValueError,sqlite3.Error) as exc:
                     LOG.warning("Vessel behaviour memory unavailable; ordinary alerts retained: %s",exc)
-            nav_checks,self.navigation_history=navigation_checks(self.navigation_history,navigation,now,approved)
+            geography=zones.Context(zones.cache(self.root).get("points",[])) if navigation else None
+            nav_checks,self.navigation_history=navigation_checks(self.navigation_history,navigation,now,approved,geography)
             checks.update(nav_checks)
             # Do not let a cached or overlapping statistics interval count
             # as a new independent scheduled observation.
@@ -1571,6 +1596,10 @@ class Monitor:
         while True:
             try:
                 self.incident_tick(permitted)
+                if permitted():
+                    from core.features import intelligence_features
+                    if intelligence_features()["ais"]:
+                        zones.schedule(self.root)
             except Exception as exc:
                 LOG.warning("Automatic incident observer failed: %s",type(exc).__name__)
             time.sleep(15)
