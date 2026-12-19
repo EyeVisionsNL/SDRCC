@@ -415,6 +415,7 @@
       }
     }
     scroll.append(table); section.append(heading,scroll); inspectData.append(section);
+    return section;
   }
   function comparisonBars(label, metric, unit, currentLabel="Last 24h", baselineLabel="Prior 7d") {
     const group = document.createElement("div"); group.className = "ai-compare-group";
@@ -1636,7 +1637,7 @@
           ["AIS matched",atis.ais_matched,numberUnit(atis.ais_match_pct,"%")+" of decoded"],
           ["Photos found",atis.photo_found,numberUnit(atis.photo_pct,"%")+" of decoded"],
           ["Decoded without recorded match",atis.decoded_without_match,"—"]
-        ]);
+        ]).classList.add("ai-atis-correlation-table");
         note("Recorded events, not unique vessels or all voice transmissions. No per-channel data or confirmed speaker identification.");
       }
       return;

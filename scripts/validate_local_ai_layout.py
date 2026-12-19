@@ -253,7 +253,7 @@ window.fetch=async (url,options={})=>{
       response={evidence:{kind:"intelligence_feed",status:"ok",entries:[entry(openEpisode),entry(oldEpisode)],matched:2,retained_total:2,open_alert_count:0,analysis_count:0,monitor_status:"monitoring",recovery_status:"observed",scope:"Test history"}};
     }
     else if(route==="inspect"&&body.kind==="maritime"){
-      response={evidence:{kind:"maritime",status:"ok",radius_km:25,scope:"Received AIS only",ais:{status:"ok",validated_targets:3,moving:1,stationary_or_slow:2,freshness_seconds:300,speed_unknown:0,by_profile:{cargo:2,tug:1},nearest_examples:[{name:"TEST CARGO",profile:"cargo",distance_km:1,speed_knots:3}]},atis:{status:"ok",decoded:2,ais_matched:1}}};
+      response={evidence:{kind:"maritime",status:"ok",radius_km:25,scope:"Received AIS only",ais:{status:"ok",validated_targets:3,moving:1,stationary_or_slow:2,freshness_seconds:300,speed_unknown:0,by_profile:{cargo:2,tug:1},nearest_examples:[{name:"TEST CARGO",profile:"cargo",distance_km:1,speed_knots:3}]},atis:{status:"ok",candidates:3,decoded:2,ais_matched:2,photo_found:1,decoded_without_match:0,decode_pct:66.7,ais_match_pct:100,photo_pct:50}}};
     }
     else throw Error("Unexpected API: "+route);
     return {ok:true,json:async()=>response};
@@ -397,6 +397,30 @@ CONTROLLER_TEST = """
     await until(()=>by("local-ai-inspect-data").querySelector(".ai-vessel-profile-chart"),"Maritime chart missing");
     assert(by("local-ai-inspect-data").querySelector(".ai-detail-table table"),"Vessel table missing");
     assert(!by("local-ai-inspect-data").querySelector(".ai-maritime-columns details").open,"Vessel details not collapsed");
+    const correlation=by("local-ai-inspect-data").querySelector(".ai-atis-correlation-table");
+    assert(correlation&&correlation.querySelectorAll("tbody tr").length===5,"ATIS correlation table missing");
+    const values=[...correlation.querySelectorAll("tbody tr")].map(row=>[...row.cells].map(cell=>cell.textContent));
+    assert(values[1].join("|")==="Decoded|2|66.7 % of candidates"&&values[4][1]==="0","ATIS counts or ratios missing");
+    // Use the rendered card and real styles inside phone-sized viewports.
+    for(const [width,mobile] of [[320,true],[360,true],[390,true],[600,true],[820,true],[390,false]]){
+      const frame=document.createElement("iframe");
+      frame.width=width;frame.height=820;frame.style.border="0";
+      const ready=new Promise(resolve=>frame.onload=resolve);
+      frame.srcdoc='<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+layoutCss+'</style></head><body><main class="'+(mobile?'mobile-intelligence-embed':'')+'"><section class="tab-page active" id="tab-intelligence"><div class="ai-page">'+by("local-ai-inspect-view").outerHTML+'</div></section></main></body></html>';
+      document.body.append(frame);await ready;
+      const doc=frame.contentDocument,win=frame.contentWindow;
+      const table=doc.querySelector(".ai-atis-correlation-table table"),scroll=table.parentElement;
+      const narrow=mobile&&width<=600;
+      assert(win.getComputedStyle(table).tableLayout===(narrow?"fixed":"auto"),"ATIS responsive layout scope incorrect at "+width);
+      if(mobile){
+        assert(table.getBoundingClientRect().right<=scroll.getBoundingClientRect().right+1&&scroll.scrollWidth<=scroll.clientWidth+1,"ATIS columns overflow at "+width);
+        for(const cell of table.querySelectorAll("th,td")){
+          assert(cell.scrollWidth<=cell.clientWidth+1,"ATIS text clipped at "+width+": "+cell.textContent);
+          assert(cell.getBoundingClientRect().right<=scroll.getBoundingClientRect().right+1,"ATIS cell outside visible table at "+width);
+        }
+      }
+      frame.remove();
+    }
     assert(!document.body.dataset.controllerError,document.body.dataset.controllerError);
     document.body.dataset.controllerResult="PASS";
   }catch(error){document.body.dataset.controllerResult="FAIL";document.body.dataset.controllerError=error.message;}
@@ -405,7 +429,8 @@ CONTROLLER_TEST = """
 with tempfile.TemporaryDirectory() as temp:
     fixture=Path(temp)/"intelligence-controller.html"
     script=(ROOT/"dashboard/static/js/local_ai.js").read_text()
-    fixture.write_text('<!doctype html><html><head><meta charset="UTF-8"></head><body><main><section class="tab-page active" id="tab-intelligence">'+SECTION+'</main><script>'+CONTROLLER_MOCK+'</script><script>'+script+'</script><script>'+CONTROLLER_TEST+'</script></body></html>',encoding="utf-8")
+    layout_css = "\n".join((ROOT/"dashboard/static/css"/name).read_text() for name in re.findall(r'href="/static/css/([^?"\s]+)(?:\?[^"]*)?"', TEMPLATE))
+    fixture.write_text('<!doctype html><html><head><meta charset="UTF-8"></head><body><main><section class="tab-page active" id="tab-intelligence">'+SECTION+'</main><script>'+CONTROLLER_MOCK+'\nconst layoutCss='+json.dumps(layout_css,ensure_ascii=True)+';</script><script>'+script+'</script><script>'+CONTROLLER_TEST+'</script></body></html>',encoding="utf-8")
     # Serve this mock-only fixture on loopback so the actual replay URL builder
     # sees HTTP rather than file://. Fetch and popup navigation are mocked.
     from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
