@@ -143,13 +143,13 @@ body.bridge-view .speaker-photo-heading button{display:none}
     <div class="map-stage">
       <div id="map" aria-label="Map of ships and aircraft" {{ 'inert' if bridge_view else '' }}></div>
       {% if bridge_view %}
-      <div class="bridge-status" aria-live="polite"><strong>Bridge View · READ ONLY</strong><span id="bridge-view-status">Waiting for operator view…</span><div id="bridge-counts"></div></div>
+      <div class="bridge-status" aria-live="polite"><strong>Remote Display · READ ONLY</strong><span id="bridge-view-status">Waiting for operator view…</span><div id="bridge-counts"></div></div>
       {% endif %}
       <div class="map-tools" role="group" aria-label="Map mode">
         <button type="button" id="mode-2d" aria-pressed="true">▣ 2D map</button>
         <button type="button" id="mode-3d" aria-pressed="false">◩ 3D</button>
         {% if not bridge_view and request.args.get('mobile') != '1' and bridge_enabled %}
-        <button type="button" id="bridge-publish" aria-pressed="false">Share to bridge</button>
+        <button type="button" id="bridge-publish" aria-pressed="false">Share to Remote Display</button>
         <span id="bridge-publish-status" role="status"></span>
         {% endif %}
       </div>
@@ -176,6 +176,8 @@ body.bridge-view .speaker-photo-heading button{display:none}
           <div class="row"><label><input id="layer-adsb" type="checkbox" checked><span><i class="dot adsb"></i> ADS-B aircraft</span></label><span id="count-adsb" class="count">—</span></div>
           <div class="row"><label><input id="layer-tracks" type="checkbox"> AIS tracks · all vessels</label><span id="track-status" class="muted">Off</span></div>
           <div class="track-duration-control"><label for="track-duration">Track length</label><input id="track-duration" type="range" min="1" max="60" step="1" value="15" aria-label="AIS track length in minutes"><output id="track-duration-value" for="track-duration">15 min</output></div>
+          <div class="row"><label><input id="layer-geography" type="checkbox"> Maritime intelligence zones</label><span id="geography-status" class="muted">Off</span></div>
+          <div id="geography-key" class="muted" hidden><span style="color:#60a5fa">●</span> Mapped · <span style="color:#fb923c">■</span> Learning · <span style="color:#34d399">■</span> Learned<br><span id="geography-detail" role="status">Reading map status…</span>{% if not bridge_view %}<br><a href="/#maritime-intelligence" target="_blank" rel="noopener" style="color:#67e8f9">Open Maritime Intelligence settings ↗</a>{% endif %}<br>Advisory only · © OpenStreetMap contributors</div>
           <div class="row"><label><input id="show-names" type="checkbox" checked> Show vessel / aircraft names</label></div>
           <div class="row"><label><input id="layer-station" type="checkbox" checked><span style="color:#fbbf56">◎</span> My SDRCC station</label><span id="station-status" class="muted">Loading…</span></div>
           <div class="row"><label><input id="layer-vts" type="checkbox" checked> Rijnmond VTS sectors</label><span id="vts-status" class="muted">Loading…</span></div>

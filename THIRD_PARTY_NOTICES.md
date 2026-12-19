@@ -19,3 +19,7 @@ Vessel photographs remain the property of their respective photographers and pro
 ## Optional Local AI
 
 Qwen3-4B-GGUF (Q4_K_M) is published by Qwen under Apache-2.0: https://huggingface.co/Qwen/Qwen3-4B-GGUF. llama.cpp is MIT-licensed: https://github.com/ggml-org/llama.cpp. The optional model and runtime are downloaded separately, with pinned SHA-256 values, rather than bundled with SDRCC. Original upstream license terms apply.
+
+## Optional maritime geography
+
+Public maritime map context is derived from © OpenStreetMap contributors and distributed under the Open Database License (ODbL): https://www.openstreetmap.org/copyright. It is retrieved on operator request via a public Overpass instance, cached locally and shown as approximate context rather than navigational information. Locally approved AIS manoeuvre examples are independent of this dataset.

@@ -80,6 +80,52 @@ class VoiceTests(unittest.TestCase):
             self.assertEqual([e["code"] for e in voice.recovery_events(root,now,{"ais":True,"adsb":False})],["ais_attempt","ais_verified"])
             self.assertEqual(voice.recovery_events(root,now+91,caps),[])
 
+    def test_emergency_projection_independent_of_anomaly_monitoring(self):
+        now=1795887600
+        def row(category,source,identifier,offset=-5,kind="nearby_detected"):
+            return {"id":identifier,"category":category,"source":source,"kind":kind,
+                    "timestamp":datetime.fromtimestamp(now+offset,timezone.utc).isoformat(),
+                    "detail":"untrusted text"}
+        emergency={"running":True,"settings":{"enabled":True,"categories":{
+            "lifeliner":True,"police_helicopter":True,"knrm":True,"waterpolitie":False}},
+            "events":[row("lifeliner","adsb","heli"),row("knrm","ais","boat"),
+                      dict(row("lifeliner","adsb","repeat"),repeat=True),
+                      row("waterpolitie","ais","disabled"),row("knrm","adsb","wrong"),
+                      row("knrm","ais","clear",kind="nearby_cleared"),
+                      row("police_helicopter","adsb","old",-121),
+                      row("lifeliner","adsb","future",1),
+                      dict(row("knrm","ais","test"),test=True)]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            data={"enabled":False,"status":"paused"}
+            caps={"ais":True,"adsb":True}
+            result=voice.snapshot(root,data,caps,now=now,emergency=emergency)
+            self.assertEqual([e["id"] for e in result["events"]],
+                             ["emergency-boat","emergency-heli","emergency-repeat"])
+            self.assertNotIn("untrusted",str(result))
+            self.assertEqual([e["code"] for e in voice.snapshot(root,data,{"ais":True},now=now,emergency=emergency)["events"]],
+                             ["emergency_knrm"])
+            self.assertEqual(voice.snapshot(root,data,caps,now=now,emergency=dict(emergency,running=False))["events"],[])
+
+    def test_emergency_reuses_prepared_piper_cache(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            path=voice._voice_dir(root,"nathalie")
+            path.mkdir(parents=True)
+            data=b"RIFF"+b"1234"+b"WAVE"+b"x"*100
+            for code in voice.DUTCH:
+                if code not in voice._EMERGENCY_CODES:
+                    (path/(code+".wav")).write_bytes(data)
+            (path/"receipt.json").write_text(json.dumps(voice._receipt("nathalie")))
+            self.assertTrue(voice.ready(root,"nathalie"))
+            voice._emergency_piper_audio.cache_clear()
+            self.addCleanup(voice._emergency_piper_audio.cache_clear)
+            with patch.object(voice,"dynamic_audio",return_value=(data,"audio/wav")) as run:
+                self.assertEqual(voice.cached_audio(root,"nathalie","emergency_knrm"),(data,"audio/wav"))
+                self.assertEqual(voice.cached_audio(root,"nathalie","emergency_knrm"),(data,"audio/wav"))
+                run.assert_called_once_with(root,"nathalie",voice.DUTCH["emergency_knrm"])
+
     def test_synthesis_allowlist_and_no_cloud_or_shell(self):
         voice.audio.cache_clear()
         self.addCleanup(voice.audio.cache_clear)

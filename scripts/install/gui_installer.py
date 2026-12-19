@@ -112,6 +112,7 @@ be configured later in SDRCC.</p>
 <div class="note" id="introNote">If AIS is selected, the AIS-catcher wizard opens automatically near the end
 of installation. <strong>Keep this terminal open</strong>: Ubuntu might ask for your
 sudo password there.</div>
+<div class="note hidden" id="existingAis"></div>
 <div class="actions"><button id="start">Install SDRCC</button></div>
 </section>
 <section class="panel hidden" id="progress">
@@ -182,7 +183,12 @@ async function refresh() {
  if (closing) return;
  try {
   const s = await api("/api/status");
-  if (!s.started) return;
+  if (!s.started) {
+   const notice = by("existingAis");
+   notice.classList.toggle("hidden", !s.existing_ais || !by("ais").checked);
+   if (s.existing_ais) notice.textContent = s.existing_ais;
+   return;
+  }
   by("selection").classList.add("hidden");
   by("progress").classList.remove("hidden");
   by("stage").textContent = s.stage;
@@ -278,9 +284,35 @@ refresh();
 """
 
 
+def existing_ais_notice():
+    """Unprivileged read-only hint; the root preflight is authoritative."""
+    binary = shutil.which("AIS-catcher")
+    if not binary and not Path("/etc/AIS-catcher").exists():
+        return None
+    version = "unknown version"
+    running = "status unknown"
+    try:
+        if binary:
+            result = subprocess.run([binary, "-h"], capture_output=True, text=True, timeout=3)
+            match = re.search(r"\bv\d+\.\d+(?:\.\d+)?(?:-[\w.-]+)?\b", result.stdout + result.stderr)
+            if match:
+                version = match.group(0)
+        result = subprocess.run(["systemctl", "is-active", "ais-catcher.service"],
+                                capture_output=True, text=True, timeout=3)
+        running = "running" if result.returncode == 0 else "not running"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ("Existing AIS-catcher installation detected (" + version + ", " + running + "). "
+            "SDRCC checks compatibility and creates a private backup before taking over. "
+            "Supported managed installations keep their configuration and skip the wizard. "
+            "Unsupported layouts stop safely before takeover. Reception is paused during handover; "
+            "if installation fails, SDRCC attempts to restore the previous AIS service and configuration.")
+
+
 class InstallState:
     def __init__(self, preview=False):
         self.preview = preview
+        self.existing_ais = None if preview else existing_ais_notice()
         self.lock = threading.RLock()
         self.started = False
         self.finished = False
@@ -298,6 +330,7 @@ class InstallState:
         with self.lock:
             return {
                 "preview": self.preview,
+                "existing_ais": self.existing_ais,
                 "started": self.started,
                 "finished": self.finished,
                 "awaiting_ais": self.awaiting_ais,

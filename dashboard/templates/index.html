@@ -548,7 +548,7 @@
                 <details class="system-maintenance-group-v0540f bridge-display-panel" id="bridge-display" aria-labelledby="bridge-display-title">
                     <summary class="bridge-display-summary">
                         <span class="system-maintenance-copy-v0540f">
-                            <strong id="bridge-display-title">▣ Bridge Display</strong>
+                            <strong id="bridge-display-title">▣ Remote Display</strong>
                             <small>Read-only synchronized traffic map for an additional display.</small>
                         </span>
                         <span id="bridge-display-badge" class="bridge-display-badge" data-state="unknown" role="status">CHECKING</span>
@@ -559,14 +559,14 @@
                             <div class="bridge-display-tile"><span>Map synchronization</span><strong id="bridge-display-sync">Checking…</strong></div>
                         </div>
                         <div class="bridge-display-url-block" id="bridge-display-viewer" hidden>
-                            <label for="bridge-display-url">Bridge View URL</label>
+                            <label for="bridge-display-url">Remote Display URL</label>
                             <div class="bridge-display-url-row">
-                                <input id="bridge-display-url" readonly aria-label="Bridge View URL">
+                                <input id="bridge-display-url" readonly aria-label="Remote Display URL">
                                 <button type="button" class="control-button" id="bridge-display-copy">Copy URL</button>
-                                <button type="button" class="control-button" id="bridge-display-open">Open Bridge View ↗</button>
+                                <button type="button" class="control-button" id="bridge-display-open">Open Remote Display ↗</button>
                             </div>
                             <p class="muted" id="bridge-display-url-note">Use a separate browser profile on the display. Never sign in as operator there.</p>
-                            <p class="muted">Use Share to bridge in the 2D/3D map to choose the shared position, zoom and layers.</p>
+                            <p class="muted">Use Share to Remote Display in the 2D/3D map to choose the shared position, zoom and layers.</p>
                         </div>
                         <form id="bridge-display-form" class="bridge-display-form" hidden>
                             <div class="bridge-display-fields">
@@ -578,14 +578,14 @@
                                     <input id="bridge-display-confirm" type="password" minlength="14" maxlength="256" autocomplete="new-password"></label>
                             </div>
                             <div class="bridge-display-actions">
-                                <button type="submit" class="control-button" id="bridge-display-save">Enable Bridge Display</button>
-                                <button type="button" class="control-button danger" id="bridge-display-disable" hidden>Disable Bridge Display</button>
+                                <button type="submit" class="control-button" id="bridge-display-save">Enable Remote Display</button>
+                                <button type="button" class="control-button danger" id="bridge-display-disable" hidden>Disable Remote Display</button>
                                 <button type="button" class="control-button" id="bridge-display-logout" hidden>Sign out</button>
                             </div>
                         </form>
                         <p id="bridge-display-setup-note" class="muted" hidden>First activation is only available from a browser on the SDRCC host (http://127.0.0.1:8080). Once enabled, sign in to manage it remotely.</p>
                         <p class="bridge-display-warning">Use HTTPS or a trusted encrypted network for operator access. Restrict separate AIS-Catcher, readsb and other service ports from the viewer network. The Android app does not yet support operator login.</p>
-                        <p class="control-result" id="bridge-display-result" role="status" aria-live="polite">Reading Bridge Display configuration…</p>
+                        <p class="control-result" id="bridge-display-result" role="status" aria-live="polite">Reading Remote Display configuration…</p>
                     </div>
                 </details>
                 <details class="system-maintenance-group-v0540f mission-sounds-panel" id="mission-sounds-panel" aria-labelledby="mission-sounds-title">
@@ -1971,6 +1971,39 @@
                     <div class="ai-actions"><button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-gpu-install" disabled>Install &amp; test GPU engine</button></div>
                     <p class="ai-note" id="local-ai-gpu-status" role="status">Checking GPU support…</p>
                     <p class="ai-note">The local model is optional. Reception always has priority.</p>
+                    <section class="ai-geography-panel" id="local-ai-maritime-geography" data-ai-requires="ais" aria-labelledby="local-ai-geography-title">
+                        <div class="ai-heading"><h3 id="local-ai-geography-title">Maritime Intelligence</h3></div>
+                        <div class="ai-metrics ai-geography-metrics">
+                            <div class="ai-metric"><span>Regional map import</span><strong id="local-ai-geography-state">Checking…</strong></div>
+                            <div class="ai-metric"><span>Mapped features</span><strong id="local-ai-geography-mapped">—</strong></div>
+                            <div class="ai-metric"><span>Learning zones</span><strong id="local-ai-geography-learning">—</strong></div>
+                            <div class="ai-metric"><span>Learned zones</span><strong id="local-ai-geography-learned">—</strong></div>
+                        </div>
+                        <p class="ai-subtitle" id="local-ai-geography-status" role="status" aria-live="polite">Reading regional map status…</p>
+                        <div class="ai-actions ai-geography-actions">
+                            <div class="ai-action-with-hint">
+                                <button type="button" class="control-button ai-secondary" id="local-ai-geography-toggle" aria-describedby="local-ai-geography-toggle-hint" data-local-ai-control disabled>Enable regional map import</button>
+                                <small class="ai-action-hint" id="local-ai-geography-toggle-hint">Download public OpenStreetMap features around Home Position.</small>
+                            </div>
+                            <div class="ai-action-with-hint" id="local-ai-geography-refresh-wrap" hidden>
+                                <button type="button" class="control-button ai-secondary" id="local-ai-geography-refresh" aria-describedby="local-ai-geography-refresh-hint" data-local-ai-control hidden disabled>Refresh map</button>
+                                <small class="ai-action-hint" id="local-ai-geography-refresh-hint">Request fresh map data; at most once per hour.</small>
+                            </div>
+                            <div class="ai-action-with-hint" id="local-ai-geography-clear-wrap" hidden>
+                                <button type="button" class="control-button ai-danger" id="local-ai-geography-clear" aria-describedby="local-ai-geography-clear-hint" aria-expanded="false" aria-controls="local-ai-geography-clear-panel" data-local-ai-control hidden disabled>Clear learned behaviour</button>
+                                <small class="ai-action-hint" id="local-ai-geography-clear-hint">Forget learned vessel and location patterns, not the map or Station Memory.</small>
+                            </div>
+                        </div>
+                        <div class="ai-geography-clear-panel" id="local-ai-geography-clear-panel" hidden>
+                            <p><strong>Permanently clear learned behaviour?</strong> Vessel and location approvals will be deleted. Map data, Station Memory and active alerts stay unchanged.</p>
+                            <label class="ai-field"><span>Type CLEAR BEHAVIOUR to confirm</span><input type="text" id="local-ai-geography-clear-text" autocomplete="off" spellcheck="false"></label>
+                            <div class="ai-actions"><button type="button" class="control-button ai-danger" id="local-ai-geography-clear-confirm" data-local-ai-control disabled>Clear learning data permanently</button><button type="button" class="control-button ai-secondary" id="local-ai-geography-clear-cancel" data-local-ai-control>Cancel</button></div>
+                        </div>
+                        <p class="ai-action-feedback" id="local-ai-geography-feedback" role="status" hidden></p>
+                        <p class="ai-note">Map import sends only a rounded Home Position region to public Overpass providers; never vessel identities or AIS reports. Free service; coverage may vary.</p>
+                        <p class="ai-note">Learning from Normal manoeuvre approvals is automatic and independent of map import and Station Memory retention.</p>
+                        <p class="ai-note">To display the zones, open the 2D/3D map and select Maritime intelligence zones in the legend.</p>
+                    </section>
                 </section>
             <section class="ai-card ai-settings" aria-labelledby="local-ai-settings-title">
                 <div class="ai-heading">
@@ -2033,6 +2066,7 @@
                     <label><input type="checkbox" id="local-ai-voice-recovery" checked> Automatic recovery</label>
                     <label data-ai-requires="ais"><input type="checkbox" id="local-ai-voice-maritime" checked> Maritime anomalies</label>
                     <label data-ai-requires-adsb><input type="checkbox" id="local-ai-voice-aviation" checked> Aviation anomalies</label>
+                    <label><input type="checkbox" id="local-ai-voice-emergency"> Emergency Monitor Voice Alerts</label>
                     <label><input type="checkbox" id="local-ai-voice-reception"> Reception / traffic changes</label>
                     <label><input type="checkbox" id="local-ai-voice-cleared"> Return to normal</label>
                     <label><input type="checkbox" id="local-ai-voice-remember" checked> Restore voice alerts after reload</label>

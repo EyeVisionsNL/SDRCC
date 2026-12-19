@@ -34,7 +34,7 @@ Build a dedicated marine station, an aircraft receiver, a radio listening statio
 
 No cloud account is required for reception or local AI. Initial installation, updates and optional online map, photo and model downloads require internet access.
 
-**Current stable release: v0.81.5** · **Android companion: v2.0.8**
+**Current stable release: v0.81.27** · **Android companion: v2.0.8**
 
 ### One station, several worlds
 
@@ -46,7 +46,7 @@ No cloud account is required for reception or local AI. Initial installation, up
 - **🚁 Emergency Monitor:** Optional alerts for configured emergency aircraft and vessels, with Home Assistant MQTT integration.
 - **🗺️ 2D & 3D traffic maps:** MapLibre vessel and aircraft views, configurable emergency rings, ATIS highlights and Own Fleet identification.
 - **🧠 Local AI Intelligence (optional):** Station health, reception analysis, maritime and aviation observations, unusual vessel movements and local voice alerts.
-- **⚓ Bridge Display (optional):** A synchronized, read-only traffic map for an additional display, with operator authentication.
+- **⚓ Remote Display (optional):** A synchronized, read-only traffic map for an additional display, with operator authentication.
 - **🛠️ Managed updates and recovery:** Stable/Beta updates, receiver diagnostics and guarded recovery for supported failures.
 
 ![SDRCC Radio View with aircraft, ships and satellites](https://eyevisionsnl.github.io/SDRCC/screenshots/radio-view.webp)
@@ -92,15 +92,15 @@ Compatible antennas and receivers are required for your chosen frequencies. Simu
 
 **Using a Raspberry Pi?** Choose the lightweight [AIS-ATIS Bridge](https://github.com/EyeVisionsNL/AIS-ATIS-Bridge) for an existing AIS-catcher station and a spare RTL-SDR. Full SDRCC is intended for Ubuntu x86-64 PCs.
 
-## 🗺️ Live traffic maps & Bridge Display
+## 🗺️ Live traffic maps & Remote Display
 
 Track ships and aircraft using 2D and 3D maps, with vessel geometry, aircraft symbols, ATIS highlights, configurable emergency rings and a separate Own Fleet overlay for selected vessels, whether moving or stationary.
 
 ![SDRCC 3D traffic map](https://eyevisionsnl.github.io/SDRCC/screenshots/map-3d.webp)
 
-Enable **Bridge Display** under System → Advanced Maintenance for a synchronized, read-only map on a second screen. The operator controls the view, map position and zoom; viewers do not receive station controls. Use a trusted network or HTTPS and restrict access to separate decoder service ports.
+Enable **Remote Display** under System → Advanced Maintenance for a synchronized, read-only map on a second screen. The operator controls the view, map position and zoom; viewers do not receive station controls. Use a trusted network or HTTPS and restrict access to separate decoder service ports.
 
-![SDRCC read-only Bridge Display](https://eyevisionsnl.github.io/SDRCC/screenshots/bridge-view.webp)
+![SDRCC read-only Remote Display](https://eyevisionsnl.github.io/SDRCC/screenshots/bridge-view.webp)
 
 ## 🧠 Optional Local AI Intelligence
 
@@ -170,7 +170,7 @@ Already installed? Use **System → Advanced Maintenance** for updates. [Install
 
 ## 📱 SDRCC Mobile
 
-The optional **Android companion** connects to your running SDRCC station over trusted Wi-Fi or private Tailscale. Follow AIS and ADS-B, use 2D/3D maps, listen to Marine Voice, replay recordings and view satellite and Intelligence information when the corresponding features are enabled. Full receiver configuration and mission planning remain on the desktop. Authenticated operator access via Bridge Display is not supported by the Android app.
+The optional **Android companion** connects to your running SDRCC station over trusted Wi-Fi or private Tailscale. Follow AIS and ADS-B, use 2D/3D maps, listen to Marine Voice, replay recordings and view satellite and Intelligence information when the corresponding features are enabled. Full receiver configuration and mission planning remain on the desktop. Authenticated operator access via Remote Display is not supported by the Android app.
 
 <p align="center">
   <img src="https://eyevisionsnl.github.io/SDRCC/screenshots/android-marine-control.webp" alt="SDRCC Mobile Marine controls" width="220">
@@ -202,7 +202,7 @@ Special thanks to **Mbruins** for extensive testing and feedback. ❤️
 
 **Original SDRCC software:** GNU GPL-3.0-only — see [LICENSE](LICENSE). © 2026 EyeVisionsNL. The SDRCC logo, project branding and original project graphics are EyeVisionsNL assets. Third-party software, data and photographs have their own rights: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-**Stable:** SDRCC v0.81.5 · **Android:** v2.0.8 · Development happens on `develop`; stable releases use `main`.
+**Stable:** SDRCC v0.81.27 · **Android:** v2.0.8 · Development happens on `develop`; stable releases use `main`.
 
 **For monitoring, learning and experimentation only.** SDRCC, its AI assessments and its traffic maps are not certified navigation or safety systems.
 

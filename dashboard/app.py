@@ -2672,6 +2672,15 @@ def api_traffic_map_lab():
     """Read live positions only; never operate receiver hardware."""
     return jsonify(traffic_map_core.snapshot())
 
+@app.route("/api/map-lab/intelligence-zones")
+def api_traffic_map_intelligence_zones():
+    """Read cached public map context and anonymized learned cells only."""
+    from core import local_ai_zones
+    if not get_features().get("ais", True):
+        return jsonify(type="FeatureCollection", features=[], geography={"status":"unavailable","enabled":False})
+    return jsonify(local_ai_zones.overlay(PROJECT_ROOT))
+
+
 @app.route("/api/map-lab/ais-tracks")
 def api_traffic_map_all_ais_tracks():
     """Read-only AIS-Catcher paths, clipped to a bounded 1–60 minute interval."""

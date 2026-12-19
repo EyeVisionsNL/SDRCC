@@ -32,6 +32,7 @@
     return {...data, checks, active:(data.active || []).filter(e=>visible(e.rule)),
       history:(data.history || []).filter(e=>visible(e.rule)),
       incident_jobs:(data.incident_jobs || []).filter(e=>visible(e.rule)),
+      ...(!ais ? {manoeuvre_learning:undefined,maritime_geography:undefined,manoeuvre_feedback:undefined,manoeuvre_feedback_count:undefined,manoeuvre_geo_feedback_count:undefined} : {}),
       ...(data.recheck ? {recheck:{...data.recheck, checks:Object.fromEntries(Object.entries(data.recheck.checks || {}).filter(([rule])=>visible(rule)))}} : {})};
   }
   applyDecoderVisibility(page, adsbAvailable);
@@ -553,7 +554,7 @@
     memoryMatched=data.matched ?? 0;
     memoryTotal=data.total;
     memoryRetention.value=String(data.retention_days||0);
-    memoryManagementStatus.textContent=(data.pinned_count??0)+" protected · "+(data.retention_days?data.retention_days+"-day automatic retention":"Automatic retention off")+". Age-based cleanup keeps protected entries; Clear all removes them too.";
+    memoryManagementStatus.textContent=(data.pinned_count??0)+" protected · "+(data.retention_days?data.retention_days+"-day automatic retention":"Automatic retention off")+". Age-based cleanup keeps protected entries; Clear all removes them too. Learned vessel behaviour is separate.";
     metric("Stored entries",data.total);
     metric("Incidents / log entries",data.total == null ? null : (data.counts.incident ?? 0));
     metric("Hardware changes",data.total == null ? null : (data.counts.hardware ?? 0));
@@ -615,8 +616,132 @@
   }
   const anomalySettings=by("local-ai-anomaly-settings"), anomalyEnabled=by("local-ai-anomaly-enabled"), anomalyMqtt=by("local-ai-anomaly-mqtt"), anomalySave=by("local-ai-anomaly-save"), anomalyCount=by("local-ai-anomaly-count");
   const anomalyAuto=by("local-ai-anomaly-auto"), anomalyRecovery=by("local-ai-anomaly-recovery"), anomalyAISRecovery=by("local-ai-anomaly-ais-recovery");
+  const geographyPanel=by("local-ai-maritime-geography"), geographyToggle=by("local-ai-geography-toggle"),
+    geographyRefresh=by("local-ai-geography-refresh"), geographyClear=by("local-ai-geography-clear");
+  const geographyClearPanel=by("local-ai-geography-clear-panel"), geographyClearText=by("local-ai-geography-clear-text"),
+    geographyClearConfirm=by("local-ai-geography-clear-confirm"), geographyClearCancel=by("local-ai-geography-clear-cancel");
+  let geographyActionFeedback=null;
+  function showGeographyClear(open) {
+    if(!geographyClearPanel)return;
+    geographyClearPanel.hidden=!open;
+    geographyClear.setAttribute("aria-expanded",String(open));
+    geographyClearText.value="";
+    geographyClearConfirm.disabled=true;
+    if(open)geographyClearText.focus();
+  }
+
+  function paintGeography(s,busy) {
+    if(!geographyPanel||!aisAvailable)return;
+    const g=overviewData?.maritime_geography, b=overviewData?.manoeuvre_learning;
+    const available=!!s?.enabled&&!!s?.installed;
+    const ready=available&&monitorPrefsReady&&!overviewError&&!!g;
+    const state=ready?g.status:available?(overviewError?"unavailable":"checking"):"unavailable";
+    const labels={off:g?.cache_available?"Paused":"Disabled",downloading:"Downloading…",cached:"Ready",no_home:"Home Position required",
+      waiting:"Waiting",failed:"Download failed",unavailable:"Unavailable",checking:"Checking…"};
+    const stateNode=by("local-ai-geography-state");
+    stateNode.textContent=labels[state]||"Unavailable";stateNode.dataset.state=state;
+    by("local-ai-geography-mapped").textContent=ready?(!g.enabled&&g.cache_available?String(g.saved_points??0)+" (saved)":String(g.points??0)):"—";
+    const learned=ready&&b?.status==="ok"&&Number.isInteger(b.geographic_zones)&&Number.isInteger(b.learned_zones);
+    by("local-ai-geography-learning").textContent=learned?String(b.geographic_zones-b.learned_zones):"—";
+    by("local-ai-geography-learned").textContent=learned?String(b.learned_zones):"—";
+    let message=!available?"Install and enable Local AI first.":overviewError||"Reading regional map status…";
+    if(ready){
+      const retry=Number(g.retry_seconds)||0;
+      const retryText=retry>0?" Retry available in "+Math.ceil(retry/60)+" min.":"";
+      message=state==="off"?(g.cache_available?"Map import paused. Saved regional features are ready to use when resumed.":"Enable regional map import to download public map features."):
+        state==="downloading"?(g.cache_available?"Updating regional map features. Existing map data remains available.":"Downloading features around Home Position. This may take a minute.") :
+        state==="no_home"?"Configure Home Position in System → Maintenance first.":
+        state==="failed"?"Map provider unavailable. No map features are cached."+retryText:
+        state==="cached"?(g.points?"Map features downloaded.":"Download complete; no mapped features found in this region.")+
+          (g.updated_utc?" Updated: "+localHealthTime(g.updated_utc)+".":"")+(g.error?" Refresh failed; previous data retained."+retryText:""):
+        "Waiting for map download."+retryText;
+    }
+    by("local-ai-geography-status").textContent=message;
+    geographyToggle.textContent=g?.enabled?"Pause map import":g?.cache_available?"Resume map import":"Enable regional map import";
+    geographyToggle.disabled=busy||!ready;
+    geographyRefresh.hidden=!g?.enabled;
+    geographyRefresh.disabled=busy||!ready||state==="downloading"||state==="no_home"||Number(g?.retry_seconds)>0;
+    geographyClear.hidden=!b?.approvals;
+    geographyClear.disabled=busy||!ready||b?.status!=="ok";
+    by("local-ai-geography-toggle-hint").textContent=g?.enabled?"Pause map context; keep downloaded features and learned manoeuvres.":g?.cache_available?"Use saved features immediately; download only if a refresh is due.":"Download public map features around Home Position.";
+    by("local-ai-geography-refresh-wrap").hidden=geographyRefresh.hidden;
+    by("local-ai-geography-clear-wrap").hidden=geographyClear.hidden;
+    if(geographyClear.hidden&&!geographyClearPanel.hidden)showGeographyClear(false);
+    geographyClearText.disabled=busy||!ready;
+    geographyClearCancel.disabled=busy;
+    geographyClearConfirm.disabled=busy||!ready||geographyClear.hidden||geographyClearPanel.hidden||geographyClearText.value!=="CLEAR BEHAVIOUR";
+    const feedback=by("local-ai-geography-feedback");
+    feedback.hidden=!geographyActionFeedback;
+    feedback.textContent=geographyActionFeedback?.message||"";
+    feedback.dataset.actionState=geographyActionFeedback?.state||"info";
+
+  }
+  async function geographyAction(action) {
+    if(pending||view!=="settings"||!aisAvailable||!snapshot?.enabled||!snapshot?.installed||snapshot.busy||!monitorPrefsReady)return;
+    const confirmation=action==="clear_manoeuvre_learning"?geographyClearText.value:undefined;
+    if(action==="clear_manoeuvre_learning"&&(geographyClearPanel.hidden||confirmation!=="CLEAR BEHAVIOUR"))return;
+    geographyActionFeedback={message:"Applying change…",state:"info"};epoch++;pending=true;render();
+    try{
+      const data=await api("anomaly-action",{action,...(confirmation?{confirmation}:{})});
+      overviewData=visibleAnomaly(data.evidence,adsbAvailable,aisAvailable);
+      overviewError="";applyMonitorPreferences(overviewData);
+      if(action==="clear_manoeuvre_learning")showGeographyClear(false);
+      geographyActionFeedback={state:"success",message:
+        action==="clear_manoeuvre_learning"?"Learned vessel and location behaviour cleared. Map data and Station Memory retained.":
+        action==="enable_maritime_zones"?(data.evidence?.maritime_geography?.cache_available?"Map import resumed. Saved regional features available.":"Map import enabled. Check the download status above."):
+        action==="disable_maritime_zones"?"Map import paused. Saved map and learned behaviour retained.":
+        "Map refresh requested. Check the download status above."};
+    }catch(error){geographyActionFeedback={state:"error",message:String(error.message||error)};}
+    finally{epoch++;pending=false;lastOverviewRead=0;render();schedule();void readOverview();}
+  }
+  geographyToggle?.addEventListener("click",()=>geographyAction(overviewData?.maritime_geography?.enabled?"disable_maritime_zones":"enable_maritime_zones"));
+  geographyRefresh?.addEventListener("click",()=>geographyAction("refresh_maritime_zones"));
+  geographyClear?.addEventListener("click",()=>showGeographyClear(geographyClearPanel.hidden));
+  geographyClearCancel?.addEventListener("click",()=>{showGeographyClear(false);geographyClear.focus();});
+  geographyClearText?.addEventListener("input",()=>paintGeography(snapshot,pending||!snapshot||snapshot.busy));
+  geographyClearConfirm?.addEventListener("click",()=>geographyAction("clear_manoeuvre_learning"));
   let anomalyDirty=false;
   let anomalyActionMessage = "";
+  let anomalyActionState="info", lastAlertFeedback=null, actionHintSequence=0;
+  function actionWithHint(button,hint) {
+    const wrap=document.createElement("div");wrap.className="ai-action-with-hint";
+    const text=document.createElement("small");text.className="ai-action-hint";
+    text.id="ai-action-hint-"+(++actionHintSequence);text.textContent=hint;
+    button.setAttribute("aria-describedby",text.id);button.title=hint;wrap.append(button,text);
+    return wrap;
+  }
+  function alertActionHint(action,event,index) {
+    if(action==="acknowledge")return "Mark as seen. The alert stays open.";
+    if(action==="reset")return "Close this alert. History and learning stay; it can trigger again.";
+    if(action==="recheck")return "Read fresh diagnostics without closing alerts or advancing scheduled checks.";
+    if(action==="normal_manoeuvre"){
+      const vessel=event?.local_vessels?.[index];
+      if(vessel?.normal_manoeuvre_at)return "Feedback saved for this vessel. The alert stays open.";
+      if(event?.rule==="ais_motion"||!vessel?.name||!vessel?.manoeuvre_sample?.profile||vessel.manoeuvre_sample.profile==="unknown"||!Number.isInteger(vessel?.manoeuvre_approach_cog)||vessel.manoeuvre_approach_cog<0||vessel.manoeuvre_approach_cog>=360)
+        return "Record a normal manoeuvre note. The alert stays open; no eligible learning sample.";
+      return "Save a learning example if eligible. 3 independent similar approvals needed; alert stays open.";
+    }
+    return "";
+  }
+  function paintAlertFeedback(){
+    for(const card of page.querySelectorAll("[data-alert-id]")){
+      const node=card.querySelector(".ai-alert-action-feedback");
+      if(!node)continue;
+      const feedback=lastAlertFeedback?.id===card.dataset.alertId?lastAlertFeedback:null;
+      node.hidden=!feedback;node.textContent=feedback?.message||"";
+      node.dataset.actionState=feedback?.state||"info";
+    }
+  }
+  function reportAlertAction(event,message,state){
+    anomalyActionMessage=message;anomalyActionState=state;
+    lastAlertFeedback=event?{id:event.id,message,state}:null;
+    if(view==="overview")setOverviewActionStatus(message,state);
+    else{
+      const node=inspectData.querySelector(".ai-anomaly-action-message");
+      if(node){node.textContent=message;node.dataset.actionState=state;}
+    }
+    paintAlertFeedback();
+  }
   let lastAnomalyRead = 0;
   let assessmentSnapshot = null;
   function anomalySignature(data) {
@@ -642,27 +767,31 @@
     button.dataset.localAiControl="";button.dataset.anomalyAction=action;
     button.textContent=label;button.disabled=disabled;
     button.addEventListener("click",()=>performAlertAction(action,event,index));
-    return button;
+    return actionWithHint(button,alertActionHint(action,event,index));
   }
   async function performAlertAction(action,event,index=null) {
     if(pending || !["overview","anomaly_detection"].includes(view) || snapshot?.busy || !snapshot?.enabled || !snapshot?.installed) return;
-    if(action==="reset" && !confirm("Reset this alert without deleting its history? If the condition persists, the monitor will open a new alert.")) return;
-    if(action==="normal_manoeuvre" && !confirm("Mark this retained vessel example as a normal manoeuvre? A protected feedback note is saved locally. Monitoring continues and other alerts remain unaffected."))return;
-    epoch++;pending=true;render();
+    epoch++;pending=true;
+    const vesselName=action==="normal_manoeuvre"?(event?.local_vessels?.[index]?.name||event?.local_vessels?.[index]?.mmsi||""): "";
+    reportAlertAction(event,action==="normal_manoeuvre"?"Saving manoeuvre…":action==="reset"?"Closing alert…":action==="acknowledge"?"Marking alert as seen…":"Reading fresh diagnostics…","info");
+    render();
     try {
       const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id,...(action==="normal_manoeuvre"?{index}:{})});
-      anomalyActionMessage=action==="normal_manoeuvre"?"Normal manoeuvre saved in Station Memory. Monitoring continues.":action==="reset"?"Alert reset by operator. No repair inferred.":action==="acknowledge"?"Alert acknowledged; monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
+      anomalyActionMessage=action==="normal_manoeuvre"?
+        (data.evidence?.manoeuvre_feedback==="saved"?"Normal manoeuvre saved. Learning example recorded."+(Number.isInteger(data.evidence.manoeuvre_feedback_count)?" Vessel approvals: "+Math.min(data.evidence.manoeuvre_feedback_count,3)+"/3.":"")+(Number.isInteger(data.evidence.manoeuvre_geo_feedback_count)?" Location approvals (distinct vessels / windows): "+Math.min(data.evidence.manoeuvre_geo_feedback_count,3)+"/3.":""):
+          data.evidence?.manoeuvre_feedback==="duplicate_window"?"Normal manoeuvre saved. Same 20-minute observation window; no additional learning credit.":
+          "Normal manoeuvre saved in Station Memory. No new learning example (legacy, speed drop or missing context).")+(vesselName?" Vessel: "+vesselName+".":"")+" Alert remains open.":
+        action==="reset"?"Alert closed: "+(event?.title||"Alert")+". History and learned behaviour retained. Monitoring continues; not a repair.":action==="acknowledge"?"Alert marked as seen. It remains open and monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
+      reportAlertAction(event,anomalyActionMessage,"success");
       if(view==="overview"){
         overviewData=visibleAnomaly(data.evidence,adsbAvailable,aisAvailable);
         overviewError="";lastOverviewRead=Date.now();
-        setOverviewActionStatus(anomalyActionMessage);
+        setOverviewActionStatus(anomalyActionMessage,"success");
       }else renderObservation(data.evidence);
       await updateAnomalyBadge();
     } catch(err) {
-      anomalyActionMessage=err.message;
-      if(view==="overview"){setOverviewActionStatus(err.message);lastOverviewRead=0;}
-      const message=inspectData.querySelector(".ai-anomaly-action-message");
-      if(message) message.textContent=anomalyActionMessage;
+      reportAlertAction(event,err.message,"error");
+      if(view==="overview")lastOverviewRead=0;
       inspectStatus.textContent=err.message;
     } finally {epoch++;pending=false;render();schedule();if(view==="overview")void refreshReplayAvailability();}
   }
@@ -720,6 +849,8 @@
     button.disabled=button.dataset.aisReplayChecking==="1"||current.state!=="available"||pending||!snapshot?.enabled||!snapshot?.installed;
     button.textContent=(button.dataset.aisReplayChecking==="1"?"Checking replay history…":label)+button.dataset.aisReplaySuffix;
     button.title=title;
+    const hint=button.parentElement?.querySelector(".ai-action-hint");
+    if(hint)hint.textContent=current.state==="available"?"View retained AIS movement in a new tab. Does not change the alert.":title;
   }
   function visibleReplayRoot(){return view==="overview"?by("local-ai-overview-alerts"):inspectView.hidden?null:inspectData;}
   function updateReplayLinks(now=Date.now()){
@@ -787,13 +918,14 @@
           delete button.dataset.aisReplayChecking;paintReplayButton(button);updateReplayLinks();
         }
       });
-      container.append(button);
+      container.append(actionWithHint(button,"View retained AIS movement in a new tab. Does not change the alert."));
       paintReplayButton(button);
     }
   }
   function localVesselLines(event) {
     const rows = (event.local_vessels || []).map(v =>
       (v.name || "Name unavailable") + " · MMSI " + v.mmsi + " · " + v.measurement +
+      (v.map_context?" · Mapped nearby: "+v.map_context.kind+(v.map_context.name?" · "+v.map_context.name:"")+" (~"+v.map_context.distance_m+" m; context only)":"") +
       " · Reports (local, estimated): " + localHealthTime(v.first_report_utc) + " → " + localHealthTime(v.confirm_report_utc)+(v.normal_manoeuvre_at?" · Operator: normal manoeuvre":""));
     if (event.local_vessels_omitted) rows.push(event.local_vessels_omitted + " additional matching vessel(s) not retained.");
     if (!rows.length && vesselReplayRule(event.rule)) rows.push("Vessel evidence not retained for this alert. Replay unavailable.");
@@ -803,7 +935,7 @@
     const section=document.createElement("section");section.className="ai-active-alerts";
     const heading=document.createElement("h4");heading.textContent="Active alerts";section.append(heading);
     if(!compact){
-      const message=document.createElement("p");message.className="ai-anomaly-action-message";message.setAttribute("role","status");message.textContent=anomalyActionMessage;section.append(message);
+      const message=document.createElement("p");message.className="ai-anomaly-action-message";message.setAttribute("role","status");message.textContent=anomalyActionMessage;message.dataset.actionState=anomalyActionState;section.append(message);
       section.append(alertButton("Recheck now","recheck",null,!data.enabled));
     }
     if (!data.active.length) {
@@ -836,6 +968,7 @@
         });
       }
       card.append(actions);
+      const feedback=document.createElement("p");feedback.className="ai-action-feedback ai-alert-action-feedback";feedback.setAttribute("role","status");feedback.hidden=true;card.append(feedback);
       const details=document.createElement("details");details.className="ai-alert-details";details.open=!compact;
       const caption=document.createElement("summary");caption.textContent="Technical details & AI assessment";details.append(caption);card.append(details);
       const detailLine=text=>{const el=document.createElement("p");el.textContent=text;details.append(el);};
@@ -856,7 +989,7 @@
       detailLine("Recommended: "+(recovering?"Allow automatic confirmation; investigate only if the warning recurs.":check.advice||"Review the observation."));
       section.append(card);
     }
-    target.append(section);
+    target.append(section);paintAlertFeedback();
   }
   function applyMonitorPreferences(data){
     if(!data||data.status==="unavailable"){monitorPrefsReady=false;return;}
@@ -920,7 +1053,7 @@
     const contexts=course.manoeuvre_counts;
     if(contexts && data.status==="monitoring"){
       detailTable("Maritime Behaviour Awareness · current observation window",
-        ["Classification","Vessels"],[["Possible departure / turning",contexts.possible_departure||0],["Possible reverse motion",contexts.possible_reverse||0],["Unexplained confirmed course changes",course.confirmed_count||0]]);
+        ["Classification","Vessels"],[["Possible departure / turning",contexts.possible_departure||0],["Possible reverse motion",contexts.possible_reverse||0],["Known course manoeuvres",course.known_count||0],["Known circular manoeuvres",data.checks?.ais_loop?.known_count||0],["Unexplained confirmed course changes",course.confirmed_count||0]]);
       const examples=course.manoeuvre_examples||[];
       if(examples.length)detailTable("Informational manoeuvre examples",
         ["Vessel","Context","Evidence","Reports (local, estimated)"],
@@ -928,7 +1061,35 @@
           v.classification==="possible_reverse"?"Possible reverse motion":"Possible departure / turning",v.measurement,
           localHealthTime(v.first_report_utc)+" → "+localHealthTime(v.confirm_report_utc)]));
     }
-    note("Course changes with corroborated slow manoeuvre context are informational. No learned port zones yet; unknown context stays advisory. AIS data does not prove a manoeuvre is normal or safe. Speed drop, loop and consistency checks remain independent.");
+    const behaviour=data.manoeuvre_learning;
+    if(behaviour){
+      const known=["ais_course","ais_loop"].flatMap(rule=>
+        (data.checks?.[rule]?.known_examples||[]).map(v=>({...v,rule})));
+      if(data.status==="monitoring"&&known.length)detailTable("Known vessel behaviour · current observation",
+        ["Vessel","Type","Manoeuvre","Learning source / approvals","Evidence"],
+        known.map(v=>[(v.name||"Name unavailable")+" · MMSI "+v.mmsi,v.manoeuvre_sample?.profile||"—",
+          v.rule==="ais_loop"?"Circular movement":"Course change",(v.learning_source==="location"?"Location":"Vessel")+" · "+v.approval_count,v.measurement]));
+      if(behaviour.status==="ok"){
+        detailTable("Adaptive Vessel Behaviour · recent approvals ("+behaviour.approvals+"/"+behaviour.capacity+")",
+          ["Vessel","Type","Manoeuvre","Turn / speed","Similar approvals","Observed (local)"],
+          (behaviour.recent||[]).map(v=>[v.name+" · MMSI "+v.mmsi,v.profile,
+            v.rule==="ais_loop"?"Circular movement":"Course change",v.turn_deg+"° / "+v.max_sog_knots+" kn",
+            Math.min(v.support,behaviour.required)+"/"+behaviour.required+(v.support>=behaviour.required?" · Known":" · Learning"),
+            localHealthTime(v.confirm_utc)]));
+        note("Geographic Behaviour Learning: "+(behaviour.learned_zones||0)+" learned / "+(behaviour.geographic_zones||0)+" observed zones. A geographic match requires three distinct vessels in separate 20-minute windows, same fine cell, type, turn, approach and speed.");
+        if(!behaviour.approvals)note("No learning examples yet. Use Normal manoeuvre on an eligible vessel alert.");
+        note("Learning data is retained separately from Station Memory, including Clear All and 30-day retention. Only independent approvals in different 20-minute observation windows count.");
+      }else note("Vessel behaviour memory unavailable. Ordinary alerts remain enabled.");
+    }
+    if(data.maritime_geography){
+      note("Maritime map import and learned behaviour controls are in Intelligence → Settings → Maritime Intelligence.");
+      const settingsShortcut=document.createElement("button");
+      settingsShortcut.type="button";settingsShortcut.className="control-button ai-secondary";
+      settingsShortcut.textContent="Open Maritime Intelligence settings";settingsShortcut.dataset.localAiControl="";
+      settingsShortcut.addEventListener("click",()=>switchView("settings"));
+      inspectData.append(settingsShortcut);
+    }
+    note("Course changes with corroborated slow manoeuvre context, or sufficiently similar operator-approved course / circular manoeuvres, are informational. Unknown or different manoeuvres still warn. AIS data does not prove a manoeuvre is normal or safe. Speed drop and consistency checks remain independent.");
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");
     }
     if(adsbAvailable){
@@ -970,7 +1131,7 @@
     for(const [id,label] of choices){const option=document.createElement("option");option.value=id;option.textContent=label;voiceChoice.append(option);}
     voiceChoice.value=choices.some(v=>v[0]===preferred)?preferred:choices[0][0];
   }
-  const voiceCategoryFields=Object.fromEntries(["technical","recovery","maritime","aviation","reception","cleared","remember"].map(key=>[key,by("local-ai-voice-"+key)]));
+  const voiceCategoryFields=Object.fromEntries(["technical","recovery","maritime","aviation","emergency","reception","cleared","remember"].map(key=>[key,by("local-ai-voice-"+key)]));
   function voiceCategories(){return Object.fromEntries(Object.entries(voiceCategoryFields).map(([key,field])=>[key,field.checked]));}
   function saveVoicePreferences(){
     try{localStorage.setItem("sdrcc-voice-preferences",JSON.stringify({engine:voiceEngine.value,language:voiceLanguage.value,voice:voiceChoice.value,volume:Number(voiceVolume.value),categories:voiceCategories(),enabled:voiceRequested&&voiceCategoryFields.remember.checked}));}catch(_){}
@@ -1016,6 +1177,7 @@
   let voiceEnabled=false, voiceAudio=null, voiceBaseline=null, voiceSeen=new Map(),
       voiceQueue=[], voiceGeneration=0, voicePlaying=false, anomalyPollBusy=false;
   function voiceCategory(code){
+    if(/^emergency_/.test(code))return "emergency";
     if(/_(attempt|verified|failed|attention)$/.test(code))return "recovery";
     if(/^ais_(motion|course|loop|consistency)_/.test(code))return "maritime";
     if(/^adsb_fields_/.test(code))return "aviation";
@@ -1023,10 +1185,11 @@
     return "technical";
   }
   function voiceAllowed(code,preferences){
-    return preferences[voiceCategory(code)]!==false&&(!code.endsWith("_cleared")||preferences.cleared===true);
+    const category=voiceCategory(code);
+    return (category==="emergency"?preferences.emergency===true:preferences[category]!==false)&&(!code.endsWith("_cleared")||preferences.cleared===true);
   }
   function voicePriority(event){
-    return {technical:0,recovery:1,maritime:2,aviation:2,reception:3}[voiceCategory(event.code)];
+    return {emergency:-1,technical:0,recovery:1,maritime:2,aviation:2,reception:3}[voiceCategory(event.code)];
   }
   function prioritizeVoice(events){
     return events.sort((a,b)=>voicePriority(a)-voicePriority(b)||a.epoch-b.epoch).slice(0,3);
@@ -1138,7 +1301,7 @@
       }
       if(view==="overview"&&count!==(overviewData?.active||[]).length){lastOverviewRead=0;void readOverview();}
       if(voiceEnabled&&generation===voiceGeneration&&!document.hidden){
-        if(!data.voice||data.status!=="monitoring"){
+        if(!data.voice){
           voiceBaseline=null;voiceSeen.clear();voiceQueue=[];
           voiceStatus.textContent="Voice enabled · waiting for active monitoring.";
         }else if(voiceBaseline===null){
@@ -1552,6 +1715,7 @@
     focusedFeedId=next==="intelligence_feed"?options.feedId||null:null;
     focusFeedOnce=!!focusedFeedId;
     if(focusedFeedId)feedCategory.value="all";
+    if(view==="settings"&&next!=="settings")showGeographyClear(false);
     view = next;
     if(next==="settings"){void refreshResources();void refreshMarineSpeech();}
     overview.hidden=next!=="overview";settingsView.hidden=next!=="settings";
@@ -1611,7 +1775,7 @@
     if(!days||confirm("Automatically delete unprotected entries older than "+days+" days? Protected notes are retained."))memoryAction({action:"retention",days});
   });
   memoryClear.addEventListener("click",()=>{
-    const confirmation=prompt("Permanently remove every Station Memory entry, including protected notes? Export first if needed. Other databases and active alerts are unaffected. Type CLEAR ALL to confirm.");
+    const confirmation=prompt("Permanently remove every Station Memory entry, including protected notes? Export first if needed. Learned vessel behaviour, other databases and active alerts are unaffected. Type CLEAR ALL to confirm.");
     if(confirmation==="CLEAR ALL")memoryAction({action:"clear",confirmation});
   });
   async function api(path, body) {
@@ -1788,6 +1952,7 @@
     renderMemoryControls(busy || !s?.enabled || !s?.installed);
     renderRFControls(busy || !s?.enabled || !s?.installed);
     anomalyEnabled.disabled=anomalyMqtt.disabled=anomalyAuto.disabled=anomalyRecovery.disabled=anomalyAISRecovery.disabled=anomalySave.disabled=busy || !s?.enabled || !s?.installed || !monitorPrefsReady;
+    paintGeography(s,busy);
     renderVoiceControls(s);
     restoreVoiceIfReady(s);
     if(s&&(!s.enabled||!s.installed)&&(voiceEnabled||voicePlaying))stopVoice("Off · Local AI unavailable.");
@@ -1848,9 +2013,9 @@
     installError.textContent = actionError || s.error || "";
   }
   let overviewAlertKey="",overviewActivityKey="";
-  function setOverviewActionStatus(text){
+  function setOverviewActionStatus(text,state="info"){
     const status=by("local-ai-overview-action-status");
-    status.textContent=text;status.hidden=!text;
+    status.textContent=text;status.hidden=!text;status.dataset.actionState=state;
   }
   function focusOverviewAlert(id){
     const card=Array.from(by("local-ai-overview-alerts").querySelectorAll("[data-alert-id]")).find(el=>el.dataset.alertId===id);
@@ -1889,7 +2054,10 @@
     for(const el of overview.querySelectorAll("[data-ai-overview-status]")){
       const [label,state]=groupOverview(data,groups[el.dataset.aiOverviewStatus]||[],summary.fresh);
       const matching=(data?.active||[]).filter(e=>groups[el.dataset.aiOverviewStatus]?.includes(e.rule));
-      el.textContent=matching.length?matching.length+" open alert"+(matching.length===1?"":"s"):label;el.dataset.state=state;
+      const known=el.dataset.aiOverviewStatus==="maritime"&&summary.fresh?
+        (data?.checks?.ais_course?.known_count||0)+(data?.checks?.ais_loop?.known_count||0):0;
+      el.textContent=matching.length?matching.length+" open alert"+(matching.length===1?"":"s"):
+        known?label+" · "+known+" known manoeuvre"+(known===1?"":"s"):label;el.dataset.state=state;
       const button=el.closest("button");
       if(matching.length)button.dataset.overviewAlertId=matching[0].id;
       else delete button.dataset.overviewAlertId;
@@ -1952,7 +2120,7 @@
     } catch (err) {
       if (requestEpoch === epoch) { status.textContent = err.message; }
     } finally { refreshing = false; schedule(); }
-    if(isOverviewView()&&Date.now()-lastOverviewRead>=60000)void readOverview();
+    if(isOverviewView()&&Date.now()-lastOverviewRead>=(view==="settings"&&overviewData?.maritime_geography?.status==="downloading"?5000:60000))void readOverview();
     if (visible() && (view === "station_health" || view === "anomaly_detection" || view === "intelligence_feed") && !pending && !snapshot?.busy &&
         snapshot?.enabled && snapshot?.installed && Date.now() - (view==="station_health"?lastHealthRead:view==="intelligence_feed"?lastFeedRead:lastAnomalyRead) >= 60000) {
       void inspect(false, true);
@@ -2025,6 +2193,15 @@
     if (event.detail?.tab === "intelligence") { lastOverviewRead=0; refresh(); void refreshReplayAvailability(); }
     else clearTimeout(timer);
   });
+  if(window.location?.hash==="#maritime-intelligence"){
+    const openGeographySettings=()=>{
+      document.querySelector('.tab-button[data-tab="intelligence"]')?.click();
+      switchView("settings");
+      geographyPanel?.scrollIntoView?.({block:"nearest"});
+    };
+    if(document.readyState==="complete")openGeographySettings();
+    else window.addEventListener("load",openGeographySettings,{once:true});
+  }
   render();
   setInterval(refreshResources, 2000);
   setInterval(refreshMarineSpeech, 2000);

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core import local_ai_anomaly as anomaly, local_ai_memory as memory
+from core import local_ai_anomaly as anomaly, local_ai_memory as memory, local_ai_manoeuvres as learning
 
 
 class AnomalyTests(unittest.TestCase):
@@ -519,13 +519,123 @@ class AnomalyTests(unittest.TestCase):
             self.assertEqual(notebook["total"],2)
             note=notebook["entries"][0]
             self.assertTrue(note["pinned"])
-            self.assertIn("Sample v1:",note["details"])
+            self.assertIn("Sample v2:",note["details"])
             self.assertNotIn(ident,str(note))
             self.assertNotIn("TEST CARGO",str(note))
             self.assertEqual(again.snapshot()["active"][0]["id"],event["id"])
             again.normal_manoeuvre("ais_course",event["id"],1,now=224)
             self.assertEqual(memory.snapshot(root)["total"],3)
             self.assertEqual(len(again.snapshot()["active"]),1)
+
+    def test_adaptive_behaviour_independent_feedback_persists_and_preserves_alerts(self):
+        ident="244123456"
+        other="244123457"
+        def reports(start, mmsi=ident, name="TEST TOUR", profile="passenger",
+                    lat=51.901, lon=4.301, speed=8, courses=(0,100,105)):
+            return [(start+i*60,speed,course,lat,lon+i*.0005,name,None,profile)
+                    for i,course in enumerate(courses)]
+        def observe(monitor, rows, other_rows=None):
+            for i,point in enumerate(rows):
+                observations={ident:point}
+                if other_rows:
+                    observations[other]=other_rows[i]
+                with patch.object(anomaly,"collect",return_value={"_navigation_observations":observations}):
+                    monitor.tick(lambda:True,now=point[0])
+            return monitor.snapshot()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            self.assertFalse((root/learning.SOURCE).exists())
+            for start, expected in ((100,"saved"),(500,"duplicate_window"),(1500,"saved"),(2900,"saved")):
+                data=observe(monitor,reports(start))
+                event=next(e for e in data["active"] if e["rule"]=="ais_course")
+                data=monitor.normal_manoeuvre("ais_course",event["id"],0,now=start+121)
+                self.assertEqual(data["manoeuvre_feedback"],expected)
+                monitor.alert_action("reset","ais_course",event["id"],now=start+122)
+            self.assertEqual(learning.load(root).summary()["approvals"],3)
+            self.assertEqual((root/learning.SOURCE).stat().st_mode & 0o777,0o600)
+            # Pinned notebook notes survive age cleanup; even Clear All does
+            # not affect the separate behaviour database.
+            memory.set_retention(root,30)
+            memory.maintain(root,now=40*86400)
+            self.assertGreater(memory.snapshot(root)["total"],0)
+            memory.clear_all(root,"CLEAR ALL",now=40*86400)
+            self.assertEqual(memory.snapshot(root)["total"],0)
+            monitor=anomaly.Monitor(root)
+            data=observe(monitor,reports(41*86400))
+            self.assertEqual(data["checks"]["ais_course"]["state"],"ok")
+            self.assertEqual(data["checks"]["ais_course"]["known_count"],1)
+            self.assertEqual(data["checks"]["ais_course"]["known_examples"][0]["approval_count"],3)
+            self.assertFalse(data["active"])
+            self.assertNotIn(ident,str(anomaly.model_evidence(data)))
+            self.assertNotIn("TEST TOUR",str(anomaly.model_evidence(data)))
+            # The matched ship does not mask a different vessel.
+            data=observe(monitor,reports(41*86400+1800),reports(41*86400+1800,mmsi=other,name="OTHER TOUR"))
+            self.assertEqual(data["checks"]["ais_course"]["state"],"bad")
+            self.assertEqual(data["checks"]["ais_course"]["known_count"],1)
+            event=next(e for e in data["active"] if e["rule"]=="ais_course")
+            self.assertEqual([v["mmsi"] for v in event["local_vessels"]],[other])
+            monitor.alert_action("reset","ais_course",event["id"],now=41*86400+1922)
+            for i,changes in enumerate(({"lat":51.921},{"speed":11},{"profile":"cargo"},
+                                       {"courses":(40,140,145)},{"courses":(0,260,255)},
+                                       {"name":"RENAMED"})):
+                start=42*86400+i*1800
+                data=observe(monitor,reports(start,**changes))
+                self.assertEqual(data["checks"]["ais_course"]["state"],"bad",changes)
+                self.assertEqual(data["checks"]["ais_course"]["known_count"],0)
+                event=next(e for e in data["active"] if e["rule"]=="ais_course")
+                monitor.alert_action("reset","ais_course",event["id"],now=start+122)
+            # A different turn by the same vessel, even in the same window,
+            # wins over an earlier learned manoeuvre.
+            start=43*86400
+            rows=reports(start,courses=(0,100,105,240,245))
+            data=observe(monitor,rows)
+            self.assertEqual(data["checks"]["ais_course"]["state"],"bad")
+            self.assertEqual(data["checks"]["ais_course"]["known_count"],0)
+            event=next(e for e in data["active"] if e["rule"]=="ais_course")
+            monitor.alert_action("reset","ais_course",event["id"],now=start+242)
+            with self.assertRaises(ValueError):
+                monitor.clear_manoeuvre_learning("wrong")
+            self.assertEqual(learning.load(root).summary()["approvals"],3)
+            self.assertEqual(monitor.clear_manoeuvre_learning("CLEAR BEHAVIOUR")["manoeuvre_learning"]["approvals"],0)
+            data=observe(monitor,reports(44*86400))
+            self.assertEqual(data["checks"]["ais_course"]["state"],"bad")
+
+    def test_adaptive_loop_and_read_failure_leave_independent_checks_enabled(self):
+        import math
+        ident="244123456"
+        def run(root,start,approved):
+            history={}
+            for i in range(7):
+                angle=math.radians(i*60)
+                now=start+i*60
+                point=(now,8,(i*60)%360,51.9+.0015*math.sin(angle),4.3+.0024*math.cos(angle),"TOUR",None,"passenger")
+                checks,history=anomaly.navigation_checks(history,{ident:point},now,approved)
+            return checks
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for start in (100,1600,3100):
+                checks=run(root,start,learning.load(root))
+                self.assertEqual(checks["ais_loop"]["state"],"bad")
+                vessel=checks["ais_loop"]["local_vessels"][0]
+                self.assertEqual(learning.record(root,{"id":str(start),"rule":"ais_loop","local_vessels":[vessel]},0),"saved")
+            checks=run(root,4600,learning.load(root))
+            self.assertEqual(checks["ais_loop"]["state"],"ok")
+            self.assertEqual(checks["ais_loop"]["known_count"],1)
+            self.assertEqual(checks["ais_consistency"]["state"],"ok")
+            self.assertEqual(run(root,6000,None)["ais_loop"]["state"],"bad")
+            # An independently corrupted learning database never stops
+            # ordinary alerts or invalidates the other station state.
+            (root/learning.SOURCE).write_text("invalid database")
+            monitor=anomaly.Monitor(root)
+            for i,course in enumerate((0,100,105)):
+                now=8000+i*60
+                point=(now,8,course,51.901,4.301+i*.0005,"TOUR",None,"passenger")
+                with patch.object(anomaly,"collect",return_value={"_navigation_observations":{ident:point}}):
+                    monitor.tick(lambda:True,now=now)
+            data=monitor.snapshot()
+            self.assertEqual(data["manoeuvre_learning"]["status"],"unavailable")
+            self.assertEqual(data["checks"]["ais_course"]["state"],"bad")
+            self.assertTrue(data["active"])
 
     def test_normal_manoeuvre_legacy_alert_and_failed_write(self):
         with tempfile.TemporaryDirectory() as tmp:
