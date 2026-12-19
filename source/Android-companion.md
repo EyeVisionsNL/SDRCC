@@ -42,6 +42,8 @@ When optional Local AI is enabled on the station, use the **Intelligence** tab t
 
 Maritime Intelligence, vessel behaviour learning and regional map import are station features; the phone uses the station’s Intelligence view. The monitoring overview distinguishes open alerts from checks that are still collecting data or waiting for a baseline. See [Intelligence & Local AI](intelligence.html) for the available analyses and settings.
 
+With station version 0.81.28 or newer, the last-24-hour ATIS / AIS correlation table in Maritime Intelligence fits all three columns (Stage, Recorded events and Ratio) at narrow mobile widths, wrapping long text. Update the station and refresh the app; no new APK is needed for this layout change.
+
 <img src="screenshots/android-intelligence.webp" alt="Local AI status and Intelligence overview on Android" width="240" loading="lazy">
 
 <h2 id="3-check-map-addresses">6. System and map connections</h2>

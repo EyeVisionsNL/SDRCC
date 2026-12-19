@@ -2,7 +2,7 @@
 
 Published from the dedicated `gh-pages` branch, root folder. Application branches are independent.
 
-Documentation baseline: stable SDRCC v0.81.27 and Android v2.0.8 (19 December 2026).
+Documentation baseline: stable SDRCC v0.81.29 and Android v2.0.8 (19 December 2026).
 
 The published HTML currently contains eleven individually maintained pages, shared navigation, local screenshots and a full-text search index (`search.json`). The original Markdown snapshots are in `source/`; the newer Intelligence, Traffic Map and Remote Display guides are included there as well. Screenshots may depict earlier versions. Keep the published pages, search data and matching source snapshots synchronized when editing.
 

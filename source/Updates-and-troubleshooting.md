@@ -4,7 +4,7 @@
 
 In **System → Advanced Maintenance**, check the offered version and notes. Finish active reception before starting a managed update.
 
-**Stable = main; Beta = develop.** Current documented stable version: **SDRCC v0.81.27** (19 December 2026). Local station settings and receiver bindings are kept. Android has a separate [v2.0.8 update channel](android-companion.html#4-audio-and-updates).
+**Stable = main; Beta = develop.** Current documented stable version: **SDRCC v0.81.29** (19 December 2026). Local station settings and receiver bindings are kept. Android has a separate [v2.0.8 update channel](android-companion.html#4-audio-and-updates).
 
 <img src="screenshots/maintenance.webp" alt="Advanced Maintenance: SDRCC Update, AIS update protection and UI sound settings (operator password field obscured)." loading="lazy">
 
@@ -12,6 +12,8 @@ In **System → Advanced Maintenance**, check the offered version and notes. Fin
 
 <h2 id="release-highlights">Stable release highlights</h2>
 
+- [Passenger-service behaviour context](intelligence.html#passenger-context): possible traffic avoidance and terminal stops when supported by received AIS evidence; unknown manoeuvres still warn.
+- [Mobile Intelligence](android-companion.html#intelligence): the ATIS / AIS correlation table now fits narrow screens, including all three columns. This is a station dashboard update, not an APK release.
 - [Maritime behaviour learning](intelligence.html#maritime-learning): similar vessel and location patterns from operator approvals, with clear alert actions and a separate learning reset.
 - [Regional map import](intelligence.html#regional-map): optional OpenStreetMap context, learned zones, cached data retained when pausing, and controlled retries.
 - [Emergency Monitor Voice Alerts](intelligence.html#monitoring): optional local Basic/Piper speech for confirmed emergency detections in addition to MQTT.

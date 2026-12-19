@@ -46,7 +46,7 @@ Voice alerts offers Basic TTS or Piper Neural TTS, language, voice and volume. C
 
 <img src="screenshots/intelligence-settings.webp" alt="Local AI management, monitoring, recovery and voice alert settings." loading="lazy">
 
-*Earlier Local AI settings screenshot. Current v0.81.27 also includes separate GPU, Maritime Intelligence and Marine Speech controls described in this guide.*
+*Earlier Local AI settings screenshot. Current v0.81.29 also includes separate GPU, Maritime Intelligence and Marine Speech controls described in this guide.*
 
 <h2 id="maritime-learning">Maritime Intelligence: vessel behaviour learning</h2>
 
@@ -57,7 +57,16 @@ SDRCC learns from operator feedback on eligible, confirmed unusual course change
 - **Recheck now:** read fresh diagnostics without closing alerts or advancing scheduled checks.
 - **Normal manoeuvre:** record operator feedback for the selected vessel. An eligible example is saved to local learning; the alert remains open. Missing context or other ineligible observations can be saved as notes without adding learning credit.
 
-Three independent similar approvals are required to recognise a vessel-specific pattern, separated by at least 20 minutes. For a location pattern, three distinct vessels with similar manoeuvres in distinct observation windows are required. Duplicate feedback on the same window does not accelerate learning. SDRCC compares vessel type, location, direction and shape of turn, approach and speed; new or different behaviour still warns. Known patterns are informational, not an exemption for all movements. Speed-drop and consistency checks remain independent.
+Three independent similar approvals are required to recognise a vessel-specific pattern, separated by at least 20 minutes. For a location pattern, three distinct vessels with similar manoeuvres in distinct observation windows are required. Duplicate feedback on the same window does not accelerate learning. SDRCC compares vessel type, location, direction and shape of turn, approach and speed; new or different behaviour still warns. Known patterns are informational, not an exemption for all movements. Water taxi feedback remains vessel-specific; it does not train a geographic pattern for other passenger vessels. Consistency and circular-movement checks remain independent.
+
+<h3 id="passenger-context">Passenger services and nearby traffic</h3>
+
+SDRCC recognises ferries, passenger vessels (including recognised Waterbus types) and recognised water taxis as passenger services. Open **Intelligence → Overview → View checks & alerts → Maritime Behaviour Awareness** for the current observation window and informational examples.
+
+- **Possible traffic avoidance:** a sharp course change may be informational when distinct, closely time-matched AIS reports show another moving vessel ahead before the turn, closing and then increasing separation, and consistent ground movement. Optional regional map import is not required for this check.
+- **Possible passenger stop:** a measured approach followed by at least three distinct stable stopped reports over at least 90 seconds within 75 m of the same imported ferry terminal may be informational. Enable regional map import and ensure the terminal is present in the map data. A generic dock or turning point alone does not qualify.
+
+New or unexplained manoeuvres and independent AIS inconsistencies still warn. No vessel-type whitelist, complete route or timetable learning, collision prediction, verified intent or safety judgement is provided. The checks run locally on CPU without using the language model or GPU.
 
 <h3 id="regional-map">Regional map import and learned zones</h3>
 

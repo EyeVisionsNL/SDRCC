@@ -2,7 +2,7 @@
 
 **Listen · Decode · Analyze · Share**
 
-**Current stable release: SDRCC v0.81.27 · Android v2.0.8.** Updated 19 December 2026.
+**Current stable release: SDRCC v0.81.29 · Android v2.0.8.** Updated 19 December 2026.
 
 [Stable release highlights](updates-and-troubleshooting.html#release-highlights) · [Intelligence & Local AI](intelligence.html) · [2D / 3D Traffic Map](traffic-map.html) · [Remote Display](bridge-view.html)
 
