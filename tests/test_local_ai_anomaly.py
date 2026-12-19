@@ -430,6 +430,137 @@ class AnomalyTests(unittest.TestCase):
         self.assertEqual(checks["ais_course"]["local_vessels"][0]["mmsi"],other)
         self.assertNotIn(ident,str(anomaly.model_evidence({"checks":checks,"active":[]})))
 
+    @staticmethod
+    def passenger_points(profile="ferry"):
+        # Local test coordinates, metres east/north relative to a point;
+        # 200 m in 60 sec is about 6.5 kn, the peer travels 100 m/60 sec.
+        import math
+        def point(stamp,speed,cog,x,y,name,kind):
+            return (stamp,speed,cog,51.9+y/111195,4.3+x/(111195*math.cos(math.radians(51.9))),name,None,kind)
+        subject=[point(100,6.5,90,0,0,"SERVICE",profile),point(160,6.5,180,200,0,"SERVICE",profile),
+                 point(220,6.5,180,200,-200,"SERVICE",profile)]
+        peer=[point(100,3.2,270,400,0,"NEARBY", "tug"),point(160,3.2,270,300,0,"NEARBY","tug"),
+              point(220,3.2,270,200,0,"NEARBY","tug")]
+        return subject,peer
+
+    def test_passenger_traffic_avoidance_requires_corroborating_reports(self):
+        ident,other="123456781","123456782"
+        def evaluate(subject,peer,additional=None):
+            history={}
+            for i,a in enumerate(subject):
+                obs={ident:a}
+                if peer:
+                    obs[other]=peer[i]
+                if additional:
+                    obs["123456783"]=additional[i]
+                checks,history=anomaly.navigation_checks(history,obs,a[0])
+            return checks
+        for profile in ("ferry","passenger","watertaxi"):
+            with self.subTest(profile=profile):
+                subject,peer=self.passenger_points(profile)
+                checks=evaluate(subject,peer)
+                course=checks["ais_course"]
+                self.assertEqual(course["state"],"ok")
+                self.assertEqual(course["manoeuvre_counts"]["possible_traffic_avoidance"],1)
+                self.assertIn("separation",course["manoeuvre_examples"][0]["measurement"])
+                self.assertNotIn(other,str(course))
+                self.assertNotIn(ident,str(anomaly.model_evidence({"checks":checks,"active":[]})))
+                self.assertEqual(checks["ais_consistency"]["comparable_count"],1)
+                self.assertEqual(evaluate(subject,None)["ais_course"]["state"],"bad")
+                self.assertEqual(evaluate(subject,[p[:1]+(0,)+p[2:] for p in peer])["ais_course"]["state"],"bad")
+                self.assertEqual(evaluate(subject,[(p[0]-21,)+p[1:] for p in peer])["ais_course"]["state"],"bad")
+                self.assertEqual(evaluate(subject,[peer[0]]*3)["ais_course"]["state"],"bad")
+                self.assertEqual(evaluate(subject,[p[:2]+(90,)+p[3:] for p in peer])["ais_course"]["state"],"bad")
+                self.assertEqual(evaluate(subject,[p[:2]+(None,)+p[3:] for p in peer])["ais_course"]["state"],"bad")
+                # A peer behind the vessel, or a distant peer, is not context.
+                self.assertEqual(evaluate(subject,[p[:4]+(p[4]-.012,)+p[5:] for p in peer])["ais_course"]["state"],"bad")
+                self.assertEqual(evaluate(subject,[p[:4]+(p[4]+.03,)+p[5:] for p in peer])["ais_course"]["state"],"bad")
+        cargo,_=self.passenger_points("cargo")
+        self.assertEqual(evaluate(cargo,peer)["ais_course"]["state"],"bad")
+        subject,peer=self.passenger_points("ferry")
+        self.assertEqual(evaluate(subject,peer,cargo)["ais_course"]["confirmed_count"],1)
+        # Peer exits coverage: earlier corroborated measurements remain usable
+        # only within the existing bounded observation window.
+        history={}
+        for a,b in zip(subject,peer):
+            checks,history=anomaly.navigation_checks(history,{ident:a,other:b},a[0])
+        continued=(280,6.5,180,subject[-1][3]-.0018,subject[-1][4],"SERVICE",None,"ferry")
+        checks,history=anomaly.navigation_checks(history,{ident:continued},280)
+        self.assertEqual(checks["ais_course"]["manoeuvre_counts"]["possible_traffic_avoidance"],1)
+        self.assertEqual(checks["ais_course"]["state"],"ok")
+        self.assertEqual(checks["ais_consistency"]["comparable_count"],1)
+        # Another unexplained turn on the same vessel still takes precedence.
+        second=[(280,6.5,270,subject[-1][3],subject[-1][4]-.0029,"SERVICE",None,"ferry"),
+                (340,6.5,270,subject[-1][3],subject[-1][4]-.0058,"SERVICE",None,"ferry")]
+        self.assertEqual(evaluate(subject+second,None)["ais_course"]["state"],"bad")
+        history={}
+        for i,a in enumerate(subject+second):
+            obs={ident:a}
+            if i<3:
+                obs[other]=peer[i]
+            checks,history=anomaly.navigation_checks(history,obs,a[0])
+        self.assertEqual(checks["ais_course"]["state"],"bad")
+
+    def test_passenger_stop_requires_stable_reports_at_mapped_terminal(self):
+        ident="123456781"
+        from core import local_ai_zones as zones
+        mapped=zones.Context([{"kind":"Ferry terminal","name":"TEST TERMINAL","lat":51.9,"lon":4.3}])
+        dock=zones.Context([{"kind":"Dock","name":"TEST DOCK","lat":51.9,"lon":4.3}])
+        def evaluate(profile,geography,move=False,only_two=False):
+            rows=[(100,8,90,51.9,4.297,"SERVICE",None,profile),
+                  (160,.2,90,51.9,4.3,"SERVICE",None,profile),
+                  (220,.2,90,51.9,4.301 if move else 4.3,"SERVICE",None,profile),
+                  (280,.2,90,51.9,4.3,"SERVICE",None,profile)]
+            old,pending={},{}
+            for point in rows[:3] if only_two else rows:
+                check,old,pending=anomaly.motion_check(old,pending,{ident:point},point[0],geography)
+            return check
+        for profile in ("ferry","passenger","watertaxi"):
+            check=evaluate(profile,mapped)
+            self.assertEqual(check["state"],"ok")
+            self.assertEqual(check["manoeuvre_counts"]["possible_passenger_stop"],1)
+            self.assertIn("mapped ferry terminal",check["manoeuvre_examples"][0]["measurement"])
+            self.assertEqual(evaluate(profile,None)["state"],"bad")
+            self.assertEqual(evaluate(profile,dock)["state"],"bad")
+            self.assertEqual(evaluate(profile,mapped,move=True)["state"],"bad")
+            self.assertEqual(evaluate(profile,mapped,only_two=True)["state"],"hold")
+        self.assertEqual(evaluate("cargo",mapped)["state"],"bad")
+        # Informational stop cannot hide a separate genuine speed-drop alert.
+        old,pending={},{}
+        cargo="123456782"
+        for stamp,speed,lon in ((100,8,4.297),(160,.2,4.3),(220,.2,4.3),(280,.2,4.3)):
+            obs={ident:(stamp,speed,90,51.9,lon,"FERRY",None,"ferry"),
+                 cargo:(stamp,speed,90,51.9,lon,"CARGO",None,"cargo")}
+            check,old,pending=anomaly.motion_check(old,pending,obs,stamp,mapped)
+        self.assertEqual(check["state"],"bad")
+        self.assertEqual(check["confirmed_count"],1)
+        self.assertEqual(check["local_vessels"][0]["mmsi"],cargo)
+        self.assertEqual(check["manoeuvre_counts"]["possible_passenger_stop"],1)
+        self.assertNotIn(ident,str(anomaly.model_evidence({"checks":{"ais_motion":check},"active":[]})))
+
+    def test_passenger_observation_types_and_taxi_learning_stay_compatible(self):
+        def row(ident,name,shiptype,**extra):
+            return dict({"mmsi":ident,"shipname":name,"lat":51.9,"lon":4.3,"speed":8,
+                         "shiptype":shiptype,"validated":1,"last_signal":10},**extra)
+        rows=[row("123456781","MSTX 01",40),row("123456782","WATERBUS 1",1920),
+              row("123456783","FERRY",8441),row("123456784","TUG",52),
+              row("123456785","MSTX 02",40,validated=0),row("123456786","FAST CAT",1920)]
+        observations=anomaly.motion_observations(rows,100,navigation=True)
+        self.assertEqual({i:p[7] for i,p in observations.items()},
+                         {"123456781":"watertaxi","123456782":"passenger","123456783":"ferry"})
+        peer=anomaly.motion_observations(rows,100,navigation=True,traffic_context=True)
+        self.assertEqual(peer["123456784"][7],"tug")
+        self.assertEqual(peer["123456786"][7],"catamaran")
+        self.assertNotIn("123456785",peer)
+        subject,_=self.passenger_points("watertaxi")
+        history={}
+        for point in subject:
+            checks,history=anomaly.navigation_checks(history,{"123456781":point},point[0])
+        example=checks["ais_course"]["local_vessels"][0]
+        self.assertEqual(example["manoeuvre_sample"]["profile"],"passenger")
+        self.assertNotIn("manoeuvre_geo_cell",example)
+        self.assertTrue(anomaly.valid_manoeuvre_sample(example["manoeuvre_sample"]))
+
     def test_navigation_possible_loop_and_consistency(self):
         import math
         ident="123456781"

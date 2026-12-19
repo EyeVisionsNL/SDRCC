@@ -1051,15 +1051,24 @@
     detailTable("Maritime observations · advisory alerts",["Check","Status","Observation"],
       ["ais_density","ais_motion","ais_course","ais_loop","ais_consistency"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,checkLabel(c),c.detail||"Not observed"];}));
     const course=data.checks?.ais_course||{};
+    const motion=data.checks?.ais_motion||{};
     const contexts=course.manoeuvre_counts;
-    if(contexts && data.status==="monitoring"){
-      detailTable("Maritime Behaviour Awareness · current observation window",
-        ["Classification","Vessels"],[["Possible departure / turning",contexts.possible_departure||0],["Possible reverse motion",contexts.possible_reverse||0],["Known course manoeuvres",course.known_count||0],["Known circular manoeuvres",data.checks?.ais_loop?.known_count||0],["Unexplained confirmed course changes",course.confirmed_count||0]]);
-      const examples=course.manoeuvre_examples||[];
+    const stops=motion.manoeuvre_counts;
+    if((contexts || stops) && data.status==="monitoring"){
+      const contextLabels={possible_departure:"Possible departure / turning",possible_reverse:"Possible reverse motion",
+        possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_stop:"Possible passenger stop"};
+      const rows=[];
+      if(contexts)rows.push(["Possible departure / turning",contexts.possible_departure||0],
+        ["Possible reverse motion",contexts.possible_reverse||0],["Possible traffic avoidance",contexts.possible_traffic_avoidance||0],
+        ["Known course manoeuvres",course.known_count||0],["Known circular manoeuvres",data.checks?.ais_loop?.known_count||0],
+        ["Unexplained confirmed course changes",course.confirmed_count||0]);
+      if(stops)rows.push(["Possible passenger stop",stops.possible_passenger_stop||0]);
+      detailTable("Maritime Behaviour Awareness · current observation window",["Classification","Vessels"],rows);
+      const examples=[...(course.manoeuvre_examples||[]),...(motion.manoeuvre_examples||[])];
       if(examples.length)detailTable("Informational manoeuvre examples",
         ["Vessel","Context","Evidence","Reports (local, estimated)"],
         examples.map(v=>[(v.name||"Name unavailable")+" · MMSI "+v.mmsi,
-          v.classification==="possible_reverse"?"Possible reverse motion":"Possible departure / turning",v.measurement,
+          (contextLabels[v.classification]||"Possible manoeuvre")+(v.service_type?" · "+v.service_type:""),v.measurement,
           localHealthTime(v.first_report_utc)+" → "+localHealthTime(v.confirm_report_utc)]));
     }
     const behaviour=data.manoeuvre_learning;
@@ -1077,7 +1086,7 @@
             v.rule==="ais_loop"?"Circular movement":"Course change",v.turn_deg+"° / "+v.max_sog_knots+" kn",
             Math.min(v.support,behaviour.required)+"/"+behaviour.required+(v.support>=behaviour.required?" · Known":" · Learning"),
             localHealthTime(v.confirm_utc)]));
-        note("Geographic Behaviour Learning: "+(behaviour.learned_zones||0)+" learned / "+(behaviour.geographic_zones||0)+" observed zones. A geographic match requires three distinct vessels in separate 20-minute windows, same fine cell, type, turn, approach and speed.");
+        note("Geographic Behaviour Learning: "+(behaviour.learned_zones||0)+" learned / "+(behaviour.geographic_zones||0)+" observed zones. A geographic match requires three distinct vessels in separate 20-minute windows, same fine cell, type, turn, approach and speed. Water taxi approvals are vessel-specific.");
         if(!behaviour.approvals)note("No learning examples yet. Use Normal manoeuvre on an eligible vessel alert.");
         note("Learning data is retained separately from Station Memory, including Clear All and 30-day retention. Only independent approvals in different 20-minute observation windows count.");
       }else note("Vessel behaviour memory unavailable. Ordinary alerts remain enabled.");
@@ -1090,7 +1099,7 @@
       settingsShortcut.addEventListener("click",()=>switchView("settings"));
       inspectData.append(settingsShortcut);
     }
-    note("Course changes with corroborated slow manoeuvre context, or sufficiently similar operator-approved course / circular manoeuvres, are informational. Unknown or different manoeuvres still warn. AIS data does not prove a manoeuvre is normal or safe. Speed drop and consistency checks remain independent.");
+    note("Course changes with corroborated slow manoeuvre or nearby-traffic context, sufficiently similar operator-approved manoeuvres, and confirmed passenger stops near mapped ferry terminals are informational. Unknown or different manoeuvres still warn. No route or timetable is inferred. AIS data does not prove intent or safety; independent consistency and circular-movement checks remain active.");
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");
     }
     if(adsbAvailable){
