@@ -840,7 +840,7 @@ class LocalAI(unittest.TestCase):
                         self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":action},headers={"Origin":"https://foreign.example"}).status_code,403)
                         self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json={"action":action}).status_code,200)
                     self.assertEqual([call.args for call in configure.call_args_list],[(ai.ROOT,True),(ai.ROOT,False)])
-                    self.assertEqual(schedule.call_count,2)
+                    self.assertEqual([call.kwargs for call in schedule.call_args_list],[{"force":False},{"force":True}])
             with patch.object(ai.features,"intelligence_features",return_value={"ais":False}):
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=body).status_code,503)
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=clear).status_code,503)

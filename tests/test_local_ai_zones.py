@@ -99,23 +99,93 @@ class MapCacheTests(unittest.TestCase):
                 zones.atomic_json(root/zones.CACHE,{"region":bbox,"updated_epoch":2000,"points":[]})
                 self.assertEqual(zones.overlay(root)["geography"]["status"],"cached")
 
-    def test_cache_opt_in_region_and_disable(self):
+    def test_pause_resume_reuses_matching_cache_and_preserves_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             bbox=[51,3,53,5]
-            with patch.object(zones,"home_region",return_value=bbox), patch.object(zones,"download") as download:
-                zones.schedule(root)
-                download.assert_not_called()
+            now=1800000000
+            points=[{"lat":51.9,"lon":4.3,"kind":"Turning point","name":""}]
+            with patch.object(zones,"home_region",return_value=bbox), patch.object(zones,"download") as download, \
+                    patch.object(zones.threading,"Thread") as thread, patch.object(zones.time,"time",return_value=now), \
+                    patch.dict(zones._attempts,{root:now-600}):
+                zones.schedule(root,force=True)
+                thread.assert_not_called()
                 zones.configure(root,True)
-                zones.atomic_json(root/zones.CACHE,{"region":bbox,"updated_epoch":2000,"points":[
-                    {"lat":51.9,"lon":4.3,"kind":"Turning point","name":""}]})
+                zones.atomic_json(root/zones.CACHE,{"region":bbox,"updated_epoch":now-600,"points":points})
+                original=(root/zones.CACHE).read_bytes()
                 self.assertEqual(zones.status(root)["points"],1)
                 self.assertEqual(len(zones.overlay(root)["features"]),1)
-                with patch.object(zones,"home_region",return_value=[52,4,54,6]):
-                    self.assertFalse(zones.cache(root))
                 zones.configure(root,False)
-                self.assertFalse((root/zones.CACHE).exists())
+                self.assertEqual((root/zones.CACHE).read_bytes(),original)
+                self.assertFalse(zones.cache(root))
                 self.assertFalse(zones.overlay(root)["features"])
+                self.assertEqual(zones.status(root)["saved_points"],1)
+                self.assertTrue(zones.status(root)["cache_available"])
+                self.assertEqual(zones.status(root)["status"],"off")
+                zones.schedule(root,force=True)
+                thread.assert_not_called()
+                # Switching regions must never activate the wrong cache.
+                with patch.object(zones,"home_region",return_value=[52,4,54,6]):
+                    self.assertFalse(zones.status(root)["cache_available"])
+                zones.configure(root,True)
+                zones.schedule(root)
+                self.assertEqual(zones.status(root)["status"],"cached")
+                self.assertEqual(zones.status(root)["retry_seconds"],3000)
+                self.assertEqual(zones.cache(root)["points"],points)
+                self.assertEqual(len(zones.overlay(root)["features"]),1)
+                zones.schedule(root,force=True)
+                thread.assert_not_called()
+                # A fresh cache stays valid even after the retry cooldown expires.
+                zones._attempts[root]=now-7200
+                zones.schedule(root)
+                thread.assert_not_called()
+                self.assertEqual((root/zones.CACHE).read_bytes(),original)
+                download.assert_not_called()
+
+    def test_inflight_download_finishes_into_paused_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            bbox=[51,3,53,5]
+            now=1800000000
+            points=[{"lat":51.9,"lon":4.3,"kind":"Turning point","name":"Example"}]
+            with patch.object(zones,"home_region",return_value=bbox), patch.object(zones,"download",return_value=points) as download, \
+                    patch.object(zones.threading,"Thread") as thread, patch.object(zones.time,"time",return_value=now), \
+                    patch.dict(zones._attempts,{},clear=True):
+                zones.configure(root,True)
+                zones.schedule(root)
+                self.assertEqual(zones.status(root)["status"],"downloading")
+                worker=thread.call_args.kwargs["target"]
+                zones.configure(root,False)
+                worker()
+                download.assert_called_once_with(bbox)
+                self.assertEqual(zones.status(root)["status"],"off")
+                self.assertEqual(zones.status(root)["saved_points"],1)
+                self.assertFalse(zones.cache(root))
+                zones.configure(root,True)
+                zones.schedule(root)
+                self.assertEqual(thread.call_count,1)
+                self.assertEqual(zones.status(root)["status"],"cached")
+                self.assertEqual(zones.cache(root)["points"],points)
+
+    def test_stale_cache_remains_active_during_due_refresh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            bbox=[51,3,53,5]
+            now=1800000000
+            with patch.object(zones,"home_region",return_value=bbox), patch.object(zones,"download",side_effect=OSError("test")), \
+                    patch.object(zones.threading,"Thread") as thread, patch.object(zones.time,"time",return_value=now), \
+                    patch.dict(zones._attempts,{},clear=True), patch.dict(zones._errors,{},clear=True):
+                zones.configure(root,True)
+                zones.atomic_json(root/zones.CACHE,{"region":bbox,"updated_epoch":now-zones.REFRESH-1,"points":[]})
+                zones.configure(root,False)
+                zones.configure(root,True)
+                zones.schedule(root)
+                self.assertEqual(zones.status(root)["status"],"downloading")
+                self.assertTrue(zones.status(root)["cache_available"])
+                thread.call_args.kwargs["target"]()
+                self.assertEqual(zones.status(root)["status"],"cached")
+                self.assertTrue(zones.status(root)["error"])
+                self.assertEqual(zones.cache(root)["updated_epoch"],now-zones.REFRESH-1)
 
 
 if __name__=="__main__":

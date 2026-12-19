@@ -110,10 +110,8 @@ def settings(root):
     return read_json(root / SETTINGS)
 
 
-def cache(root, bbox=None):
-    if settings(root).get("enabled") is not True:
-        return {}
-    bbox = home_region() if bbox is None else bbox
+def _saved_cache(root, bbox):
+    """Validate the saved region independently of its active/paused state."""
     data = read_json(root / CACHE)
     stamp = data.get("updated_epoch")
     if (bbox is None or data.get("region") != bbox or not isinstance(data.get("points"), list)
@@ -125,13 +123,19 @@ def cache(root, bbox=None):
     return dict(data, points=points)
 
 
+def cache(root, bbox=None):
+    """Only provide map context and overlay points while import is enabled."""
+    if settings(root).get("enabled") is not True:
+        return {}
+    return _saved_cache(root, home_region() if bbox is None else bbox)
+
+
 def configure(root, enabled):
     with _lock:
         atomic_json(root / SETTINGS, {"enabled": enabled})
-        if not enabled:
-            # Remove externally sourced area data, not locally learned manoeuvres.
-            (root / CACHE).unlink(missing_ok=True)
-        _errors.pop(root, None)
+        # Pausing stops geographic context and new downloads, but retains
+        # the matching-region cache and its original successful timestamp.
+        # Do not reset the attempt timer or hide an outstanding provider error.
 
 
 _lock = threading.Lock()
@@ -150,7 +154,7 @@ def schedule(root, force=False):
     existing = cache(root, bbox)
     now = time.time()
     with _lock:
-        if root in _running or now - _attempts.get(root, 0) < RETRY:
+        if settings(root).get("enabled") is not True or root in _running or now - _attempts.get(root, 0) < RETRY:
             return
         if not force and now - existing.get("updated_epoch", 0) < REFRESH:
             return
@@ -160,7 +164,9 @@ def schedule(root, force=False):
         try:
             points = download(bbox)
             with _lock:
-                if settings(root).get("enabled") is True and home_region() == bbox:
+                # A request already in flight at pause may finish and save
+                # its result; a paused station never exposes the saved points.
+                if home_region() == bbox:
                     atomic_json(root / CACHE, {"region": bbox, "points": points, "updated_epoch": time.time()})
                     _errors.pop(root, None)
         except Exception:
@@ -174,15 +180,18 @@ def schedule(root, force=False):
 
 def status(root):
     enabled = settings(root).get("enabled") is True
-    data = cache(root) if enabled else {}
-    stamp = data.get("updated_epoch")
+    bbox = home_region()
+    saved = _saved_cache(root, bbox)
+    data = saved if enabled else {}
+    stamp = saved.get("updated_epoch")
     with _lock:
         running = root in _running
         error = _errors.get(root, "")
         retry_seconds = max(0, math.ceil(_attempts.get(root, 0) + RETRY - time.time()))
     return {"enabled": enabled, "status": "off" if not enabled else "downloading" if running else
-            "no_home" if home_region() is None else "cached" if data else "failed" if error else "waiting",
+            "no_home" if bbox is None else "cached" if data else "failed" if error else "waiting",
             "retry_seconds": retry_seconds if enabled else 0,
+            "cache_available": bool(saved), "saved_points": len(saved.get("points", [])),
             "points": len(data.get("points", [])), "error": error if enabled else "",
             "updated_utc": datetime.fromtimestamp(stamp, timezone.utc).isoformat() if type(stamp) in (int,float) and 0 < stamp < 4102444800 else None}
 

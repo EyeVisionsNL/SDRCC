@@ -2532,12 +2532,12 @@
                 const mapped=data.features.filter(f=>f.properties?.status==="mapped").length;
                 const learning=data.features.filter(f=>f.properties?.status==="learning").length;
                 const learned=data.features.filter(f=>f.properties?.status==="learned").length;
-                const labels={off:"Import off",downloading:"Downloading…",waiting:"Waiting for import",
+                const labels={off:g.cache_available?"Import paused":"Import off",downloading:"Downloading…",waiting:"Waiting for import",
                     no_home:"Home Position required",failed:"Download failed",unavailable:"Unavailable"};
                 el("geography-status").textContent=g.status==="cached"?(data.features.length?data.features.length+" zones":"No mapped features"):
                     labels[g.status]||(data.features.length?data.features.length+" zones":"Status unavailable");
                 const counts=mapped+" mapped · "+learning+" learning · "+learned+" learned.";
-                const guidance=g.status==="off"?"Enable regional map import in Intelligence → Settings.":
+                const guidance=g.status==="off"?(g.cache_available?(g.saved_points??0)+" saved map features. Resume in Intelligence → Settings.":"Enable regional map import in Intelligence → Settings."):
                     g.status==="no_home"?"Set Home Position in System → Maintenance.":
                     g.status==="failed"?"Map provider unavailable; refresh from Settings after the retry interval.":
                     g.status==="cached"&&g.error?"Previous map data retained; last refresh failed.":

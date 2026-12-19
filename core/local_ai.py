@@ -1557,7 +1557,8 @@ def api_anomaly_action():
             if body["action"] != "refresh_maritime_zones":
                 zones.configure(ROOT, body["action"] == "enable_maritime_zones")
             if body["action"] != "disable_maritime_zones":
-                zones.schedule(ROOT, force=True)
+                # Resume a valid existing cache without a forced download.
+                zones.schedule(ROOT, force=body["action"] == "refresh_maritime_zones")
             return jsonify(evidence=monitor.snapshot())
         if body["action"]=="clear_manoeuvre_learning":
             if not features.intelligence_features()["ais"]:

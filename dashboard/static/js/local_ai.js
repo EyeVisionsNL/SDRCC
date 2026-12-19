@@ -636,11 +636,11 @@
     const available=!!s?.enabled&&!!s?.installed;
     const ready=available&&monitorPrefsReady&&!overviewError&&!!g;
     const state=ready?g.status:available?(overviewError?"unavailable":"checking"):"unavailable";
-    const labels={off:"Disabled",downloading:"Downloading…",cached:"Ready",no_home:"Home Position required",
+    const labels={off:g?.cache_available?"Paused":"Disabled",downloading:"Downloading…",cached:"Ready",no_home:"Home Position required",
       waiting:"Waiting",failed:"Download failed",unavailable:"Unavailable",checking:"Checking…"};
     const stateNode=by("local-ai-geography-state");
     stateNode.textContent=labels[state]||"Unavailable";stateNode.dataset.state=state;
-    by("local-ai-geography-mapped").textContent=ready?String(g.points??0):"—";
+    by("local-ai-geography-mapped").textContent=ready?(!g.enabled&&g.cache_available?String(g.saved_points??0)+" (saved)":String(g.points??0)):"—";
     const learned=ready&&b?.status==="ok"&&Number.isInteger(b.geographic_zones)&&Number.isInteger(b.learned_zones);
     by("local-ai-geography-learning").textContent=learned?String(b.geographic_zones-b.learned_zones):"—";
     by("local-ai-geography-learned").textContent=learned?String(b.learned_zones):"—";
@@ -648,8 +648,8 @@
     if(ready){
       const retry=Number(g.retry_seconds)||0;
       const retryText=retry>0?" Retry available in "+Math.ceil(retry/60)+" min.":"";
-      message=state==="off"?"Enable regional map import to download public map features.":
-        state==="downloading"?"Downloading features around Home Position. This may take a minute.":
+      message=state==="off"?(g.cache_available?"Map import paused. Saved regional features are ready to use when resumed.":"Enable regional map import to download public map features."):
+        state==="downloading"?(g.cache_available?"Updating regional map features. Existing map data remains available.":"Downloading features around Home Position. This may take a minute.") :
         state==="no_home"?"Configure Home Position in System → Maintenance first.":
         state==="failed"?"Map provider unavailable. No map features are cached."+retryText:
         state==="cached"?(g.points?"Map features downloaded.":"Download complete; no mapped features found in this region.")+
@@ -657,13 +657,13 @@
         "Waiting for map download."+retryText;
     }
     by("local-ai-geography-status").textContent=message;
-    geographyToggle.textContent=g?.enabled?"Disable map import":"Enable regional map import";
+    geographyToggle.textContent=g?.enabled?"Pause map import":g?.cache_available?"Resume map import":"Enable regional map import";
     geographyToggle.disabled=busy||!ready;
     geographyRefresh.hidden=!g?.enabled;
     geographyRefresh.disabled=busy||!ready||state==="downloading"||state==="no_home"||Number(g?.retry_seconds)>0;
     geographyClear.hidden=!b?.approvals;
     geographyClear.disabled=busy||!ready||b?.status!=="ok";
-    by("local-ai-geography-toggle-hint").textContent=g?.enabled?"Remove downloaded map features; keep learned manoeuvres.":"Download public map features around Home Position.";
+    by("local-ai-geography-toggle-hint").textContent=g?.enabled?"Pause map context; keep downloaded features and learned manoeuvres.":g?.cache_available?"Use saved features immediately; download only if a refresh is due.":"Download public map features around Home Position.";
     by("local-ai-geography-refresh-wrap").hidden=geographyRefresh.hidden;
     by("local-ai-geography-clear-wrap").hidden=geographyClear.hidden;
     if(geographyClear.hidden&&!geographyClearPanel.hidden)showGeographyClear(false);
@@ -688,8 +688,8 @@
       if(action==="clear_manoeuvre_learning")showGeographyClear(false);
       geographyActionFeedback={state:"success",message:
         action==="clear_manoeuvre_learning"?"Learned vessel and location behaviour cleared. Map data and Station Memory retained.":
-        action==="enable_maritime_zones"?"Map import enabled. Check the download status above.":
-        action==="disable_maritime_zones"?"Map import disabled. Learned behaviour retained.":
+        action==="enable_maritime_zones"?(data.evidence?.maritime_geography?.cache_available?"Map import resumed. Saved regional features available.":"Map import enabled. Check the download status above."):
+        action==="disable_maritime_zones"?"Map import paused. Saved map and learned behaviour retained.":
         "Map refresh requested. Check the download status above."};
     }catch(error){geographyActionFeedback={state:"error",message:String(error.message||error)};}
     finally{epoch++;pending=false;lastOverviewRead=0;render();schedule();void readOverview();}

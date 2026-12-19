@@ -93,6 +93,13 @@ const fixture = (mock, bridge = false) => {
             {hidden:false},{getSource:()=>({setData(){}})},el,{checked:true});
         assert.equal(el("geography-status").textContent,expected);
     }
+    const pausedRows={};
+    const pausedEl=id=>pausedRows[id]||=({checked:true,textContent:""});
+    await testGeo(async()=>({ok:true,json:async()=>({type:"FeatureCollection",features:[],
+        geography:{status:"off",cache_available:true,saved_points:386}})}),
+        {hidden:false},{getSource:()=>({setData(){}})},pausedEl,{checked:true});
+    assert.equal(pausedEl("geography-status").textContent,"Import paused");
+    assert.match(pausedEl("geography-detail").textContent,/386 saved map features/);
     const template=fs.readFileSync(path.join(__dirname,"../dashboard/templates/traffic_map_lab.html"),"utf8");
     assert(template.includes('href="/#maritime-intelligence"'),"Direct settings link missing");
     console.log("PASS: clear regional maritime import statuses and direct Settings link");

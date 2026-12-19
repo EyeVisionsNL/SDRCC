@@ -224,9 +224,9 @@ window.fetch=async (url,options={})=>{
     else if(route==="inspect"&&body.kind==="anomaly_detection")response={evidence:current};
     else if(route==="anomaly-settings"){Object.assign(current,body);response={evidence:current};}
     else if(route==="anomaly-action"&&["enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones"].includes(body.action)){
-      if(body.action==="disable_maritime_zones")current.maritime_geography={enabled:false,status:"off",points:0,retry_seconds:0};
-      else if(body.action==="enable_maritime_zones")current.maritime_geography={enabled:true,status:"cached",points:386,retry_seconds:0};
-      else current.maritime_geography={enabled:true,status:"failed",points:0,retry_seconds:3600,error:"Provider unavailable"};
+      if(body.action==="disable_maritime_zones")current.maritime_geography={enabled:false,status:"off",points:0,saved_points:386,cache_available:true,retry_seconds:0};
+      else if(body.action==="enable_maritime_zones")current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:current.maritime_geography.cache_available?3000:0};
+      else current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:3600,error:"Provider unavailable"};
       response={evidence:current};
     }
     else if(route==="anomaly-action"&&body.action==="clear_manoeuvre_learning"){
@@ -282,11 +282,15 @@ CONTROLLER_TEST = """
     geoToggle.click();
     await until(()=>by("local-ai-geography-mapped").textContent==="386"&&!geoRefresh.disabled,"Map import status did not update");
     geoRefresh.click();
-    await until(()=>by("local-ai-geography-state").textContent==="Download failed"&&!geoToggle.disabled,"Map failure not clearly displayed");
-    assert(geoRefresh.disabled&&by("local-ai-geography-status").textContent.includes("Map provider unavailable"),"Retry status not shown");
+    await until(()=>by("local-ai-geography-status").textContent.includes("Refresh failed")&&!geoToggle.disabled,"Map refresh failure not clearly displayed");
+    assert(geoRefresh.disabled&&by("local-ai-geography-mapped").textContent==="386","Failed refresh must retain saved features and cooldown");
     geoToggle.click();
-    await until(()=>by("local-ai-geography-state").textContent==="Disabled"&&!geoToggle.disabled,"Map disable not reflected");
-    assert(by("local-ai-geography-learned").textContent==="1","Disabling map import must retain learned zones");
+    await until(()=>by("local-ai-geography-state").textContent==="Paused"&&!geoToggle.disabled,"Map pause not reflected");
+    assert(geoToggle.textContent==="Resume map import"&&by("local-ai-geography-mapped").textContent==="386 (saved)","Paused saved data must be visible");
+    assert(by("local-ai-geography-learned").textContent==="1","Pausing map import must retain learned zones");
+    geoToggle.click();
+    await until(()=>by("local-ai-geography-state").textContent==="Ready"&&!geoToggle.disabled,"Saved map features not restored immediately");
+    assert(by("local-ai-geography-mapped").textContent==="386"&&geoRefresh.disabled,"Resume must restore data without bypassing cooldown");
     const device=by("local-ai-device");
     for(const [mode,label] of [["cpu","CPU"],["vulkan","Vulkan GPU"],["auto","Auto · Vulkan GPU preferred"]]){
       device.value=mode;
