@@ -400,6 +400,22 @@
     .mobile-intelligence-embed #tab-intelligence .ai-atis-correlation-table th:nth-child(2) { width:25%; }
     .mobile-intelligence-embed #tab-intelligence .ai-atis-correlation-table th:nth-child(3) { width:32%; }
 }
+/* Keep all three hazard columns readable in the Android Intelligence embed. */
+@media(max-width:600px) {
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table table { table-layout:fixed; }
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table th,
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table td {
+        min-width:0;
+        white-space:normal;
+        overflow-wrap:anywhere;
+        padding-inline:4px;
+        vertical-align:top;
+        text-align:left;
+    }
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table th:nth-child(1) { width:32%; }
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table th:nth-child(2) { width:22%; }
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table th:nth-child(3) { width:46%; }
+}
 .mobile-intelligence-embed #tab-intelligence .ai-subnav {grid-template-columns:repeat(2,minmax(0,1fr));}
 .mobile-intelligence-embed #tab-intelligence .ai-subnav [data-ai-view="ask"] {grid-column:auto;}
 .mobile-intelligence-embed #tab-intelligence .ai-subnav [data-ai-view="overview"] {grid-column:1/-1;}

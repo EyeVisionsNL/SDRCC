@@ -41,6 +41,11 @@ _RULE_LABELS = {
     "ais_course": "A I S reported course",
     "ais_loop": "A I S movement pattern",
     "ais_consistency": "A I S report consistency",
+    "ais_vessel_contact": "AIS paired vessel movement",
+    "ais_structure_contact": "AIS fixed structure pattern",
+    "ais_land_track": "AIS mapped land movement",
+    "ais_erratic_course": "Repeated AIS course changes",
+    "ais_persistent_turn": "Persistent circular AIS movement",
     "adsb_fields": "A D S B report quality",
     "ais_rate": "A I S message rate",
     "ais_density": "A I S traffic density",
@@ -63,6 +68,11 @@ PHRASES = {
     "ais_course_opened": "An unusual reported vessel course change has been detected.",
     "ais_loop_opened": "A possible circular vessel movement has been detected.",
     "ais_consistency_opened": "Inconsistent vessel speed or position reports have been detected.",
+    "ais_vessel_contact_opened": "Two converging vessels reported abrupt stops. Contact is not confirmed.",
+    "ais_structure_contact_opened": "A vessel approach and abrupt stop close to mapped geometry has been observed. Contact is not confirmed.",
+    "ais_land_track_opened": "Repeated vessel positions over mapped land use have been observed.",
+    "ais_erratic_course_opened": "Repeated alternating vessel course changes have been observed.",
+    "ais_persistent_turn_opened": "A repeated circular vessel movement pattern has been observed.",
     "adsb_fields_opened": "Unusual A D S B report quality has been detected. Check the dashboard.",
     "ais_rate_opened": "The received A I S message rate is unusually low.",
     "ais_density_opened": "The received vessel traffic density is unusual.",
@@ -72,6 +82,9 @@ PHRASES = {
 }
 for _rule, _label in _RULE_LABELS.items():
     PHRASES[_rule+"_cleared"] = _label+" check has returned to normal."
+_HAZARD_RULES={"ais_persistent_turn","ais_erratic_course","ais_land_track","ais_structure_contact","ais_vessel_contact"}
+for _rule in _HAZARD_RULES:
+    PHRASES[_rule+"_cleared"]="The received maritime observation pattern has cleared. Cause not verified."
 for _prefix,_label in (("ais","A I S receiver"),("adsb","A D S B receiver"),("receiver","Receiver")):
     PHRASES[_prefix+"_attempt"] = _label+" automatic recovery started."
     PHRASES[_prefix+"_verified"] = _label+" automatic recovery completed. Decoder runtime verified."
@@ -107,7 +120,7 @@ def _event(identifier,code,stamp,now,caps):
         return None
     return {"id":identifier,"code":code,"epoch":stamp}
 
-_NAMED_RULES = {"ais_course", "ais_motion", "ais_loop", "ais_consistency"}
+_NAMED_RULES = {"ais_course", "ais_motion", "ais_loop", "ais_consistency"} | _HAZARD_RULES
 
 
 def named_phrase(row, language):
@@ -133,6 +146,25 @@ def named_phrase(row, language):
         return None
     name = names[0]
     # One named example per incident; avoid attributing other vessels' evidence.
+    if rule in _HAZARD_RULES:
+        # Names remain local, and the wording never confirms an incident.
+        if language=="nl":
+            return {
+                "ais_persistent_turn":f"Let op. Schip {name} vertoont herhaald cirkelgedrag volgens A I S.",
+                "ais_erratic_course":f"Let op. Schip {name} vertoont herhaalde sterke koerswisselingen volgens A I S.",
+                "ais_land_track":f"Let op. Schip {name} meldt meerdere bewegende posities op in de kaart aangeduid land.",
+                "ais_structure_contact":f"Let op. Bij schip {name} is een plotselinge stop nabij een kaartobject waargenomen. Contact is niet bevestigd.",
+                "ais_vessel_contact":f"Let op. Bij schip {name} is een patroon van twee naderende en plotseling stoppende schepen waargenomen. Contact is niet bevestigd.",
+            }[rule]
+        if language=="en":
+            return {
+                "ais_persistent_turn":f"Attention. Vessel {name} reported repeated circular movement.",
+                "ais_erratic_course":f"Attention. Vessel {name} reported repeated sharp course changes.",
+                "ais_land_track":f"Attention. Vessel {name} reported repeated moving positions over mapped land use.",
+                "ais_structure_contact":f"Attention. Vessel {name} reported an abrupt stop close to mapped geometry. Contact is not confirmed.",
+                "ais_vessel_contact":f"Attention. A paired approach and sudden stop pattern was observed involving vessel {name}. Contact is not confirmed.",
+            }[rule]
+        return None
     if language == "nl":
         return {
             "ais_course": f"Let op. Bij het schip {name} is een opvallende gemelde koerswijziging waargenomen.",
@@ -305,6 +337,11 @@ DUTCH = {
     "ais_course_opened": "Een opvallende gemelde koerswijziging van een schip is gedetecteerd.",
     "ais_loop_opened": "Een mogelijk cirkelende scheepsbeweging is gedetecteerd.",
     "ais_consistency_opened": "Inconsistente snelheids- of positiemeldingen van een schip zijn gedetecteerd.",
+    "ais_vessel_contact_opened": "Twee naderende schepen zijn volgens A I S plotseling gestopt. Een aanvaring is niet bevestigd.",
+    "ais_structure_contact_opened": "Een schip is volgens A I S vlak bij een kaartobject plotseling gestopt. Een aanvaring is niet bevestigd.",
+    "ais_land_track_opened": "Meerdere A I S posities op in de kaart aangeduid land zijn waargenomen.",
+    "ais_erratic_course_opened": "Herhaalde sterke koerswisselingen zijn waargenomen in de A I S meldingen.",
+    "ais_persistent_turn_opened": "Herhaald cirkelgedrag is waargenomen in de A I S meldingen.",
     "adsb_fields_opened": "Opvallende kwaliteit van A D S B meldingen is gedetecteerd. Controleer het dashboard.",
     "ais_rate_opened": "Het aantal ontvangen A I S berichten is ongebruikelijk laag.",
     "ais_density_opened": "De ontvangen scheepvaartdichtheid is afwijkend.",
@@ -334,6 +371,8 @@ for _rule, _label in {
     "load": "De processorbelasting",
 }.items():
     DUTCH[_rule+"_cleared"] = _label+" is weer normaal."
+for _rule in _HAZARD_RULES:
+    DUTCH[_rule+"_cleared"]="Het waargenomen maritieme patroon is niet langer bevestigd. De oorzaak is niet vastgesteld."
 for _prefix,_label in (("ais","De A I S ontvanger"),("adsb","De A D S B ontvanger"),("receiver","De ontvanger")):
     DUTCH[_prefix+"_attempt"] = _label+" wordt automatisch hersteld."
     DUTCH[_prefix+"_verified"] = _label+" is automatisch hersteld. De decoder is gecontroleerd."

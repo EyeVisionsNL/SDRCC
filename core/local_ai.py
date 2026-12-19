@@ -1553,12 +1553,13 @@ def api_anomaly_action():
         if body["action"] in ("enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones"):
             if not features.intelligence_features()["ais"]:
                 return jsonify(error="AIS is unavailable in this installation."),503
-            from core import local_ai_zones as zones
+            from core import local_ai_zones as zones, local_ai_hazard_map as hazard_map
             if body["action"] != "refresh_maritime_zones":
                 zones.configure(ROOT, body["action"] == "enable_maritime_zones")
             if body["action"] != "disable_maritime_zones":
                 # Resume a valid existing cache without a forced download.
                 zones.schedule(ROOT, force=body["action"] == "refresh_maritime_zones")
+                hazard_map.schedule(ROOT, force=body["action"] == "refresh_maritime_zones")
             return jsonify(evidence=monitor.snapshot())
         if body["action"]=="clear_manoeuvre_learning":
             if not features.intelligence_features()["ais"]:

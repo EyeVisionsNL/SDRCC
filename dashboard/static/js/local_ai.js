@@ -658,6 +658,11 @@
         "Waiting for map download."+retryText;
     }
     by("local-ai-geography-status").textContent=message;
+    const geometry=by("local-ai-hazard-map-status");
+    if(geometry){
+      const h=g?.hazards;
+      geometry.textContent=ready&&h? "Hazard geometry · Structures: "+(h.states?.structures||"Unavailable")+" ("+(h.counts?.structures||0)+") · Land/water areas: "+(h.states?.areas||"Unavailable")+" ("+(h.counts?.areas||0)+")"+(h.retry_seconds>0?" · Retry in "+Math.ceil(h.retry_seconds/60)+" min":""):"Hazard geometry status unavailable.";
+    }
     geographyToggle.textContent=g?.enabled?"Pause map import":g?.cache_available?"Resume map import":"Enable regional map import";
     geographyToggle.disabled=busy||!ready;
     geographyRefresh.hidden=!g?.enabled;
@@ -879,7 +884,7 @@
     return replayPoll;
   }
   function vesselReplayRule(rule){
-    return ["ais_motion","ais_course","ais_loop","ais_consistency"].includes(rule);
+    return ["ais_motion","ais_course","ais_loop","ais_consistency","ais_persistent_turn","ais_erratic_course","ais_land_track","ais_structure_contact","ais_vessel_contact"].includes(rule);
   }
   function appendReplayActions(container,event){
     if(!aisAvailable||!vesselReplayRule(event.rule))return;
@@ -1050,6 +1055,9 @@
     note("AIS raw input counters must be available and unchanged across three distinct intervals. Missing diagnostics or quiet traffic never trigger an automatic restart.");
     detailTable("Maritime observations · advisory alerts",["Check","Status","Observation"],
       ["ais_density","ais_motion","ais_course","ais_loop","ais_consistency"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,checkLabel(c),c.detail||"Not observed"];}));
+    detailTable("Maritime Hazard Awareness · retrospective AIS observations",["Observation","Status","Evidence"],
+      ["ais_persistent_turn","ais_erratic_course","ais_land_track","ais_structure_contact","ais_vessel_contact"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,checkLabel(c),c.detail||"Not observed"];})).classList.add("ai-hazard-table");
+    note("Repeated turns, mapped-land movement, structure/shoreline approach-and-stop patterns and paired vessel stops are observational warnings. Missing data or geometry is not proof of safe passage. No impact, grounding, steering defect, collision prediction or navigational decision is verified. View retained vessel evidence and replay in the alert.");
     const course=data.checks?.ais_course||{};
     const motion=data.checks?.ais_motion||{};
     const contexts=course.manoeuvre_counts;
@@ -2057,7 +2065,8 @@
     renderOverviewAlerts(data);
     const groups={
       station:["ais_service","adsb_service","ais_input","adsb_samples","usb_identity","ram","disk","log_storage","temperature","load"],
-      maritime:["ais_motion","ais_course","ais_loop","ais_consistency","ais_density"],
+      maritime:["ais_motion","ais_course","ais_loop","ais_consistency","ais_density",
+        ...["ais_persistent_turn","ais_erratic_course","ais_land_track","ais_structure_contact","ais_vessel_contact"].filter(k=>data?.checks?.[k]?.state!=="unknown"||(data?.active||[]).some(e=>e.rule===k))],
       aviation:["adsb_fields","adsb_density"],
       reception:["analytics","ais_rate","adsb_rate","adsb_drops"]
     };
