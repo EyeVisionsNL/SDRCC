@@ -2,6 +2,10 @@
 
 **Listen · Decode · Analyze · Share**
 
+**Current stable release: SDRCC v0.81.27 · Android v2.0.8.** Updated 19 December 2026.
+
+[Stable release highlights](updates-and-troubleshooting.html#release-highlights) · [Intelligence & Local AI](intelligence.html) · [2D / 3D Traffic Map](traffic-map.html) · [Remote Display](bridge-view.html)
+
 Ships, aircraft, radio and satellites, together in one station. Start with [[Installation]], then [[First steps]] — or jump straight to your favourite signals.
 
 **Before installing:** prepare your physical RTL-SDR receivers, suitable outdoor antennas and RF connections. See [hardware requirements](installation.html#hardware-requirements).

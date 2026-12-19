@@ -2,8 +2,10 @@
 
 Published from the dedicated `gh-pages` branch, root folder. Application branches are independent.
 
-The source Markdown is in `source/`; `build.py` renders all eight pages, shared navigation and search data. Artwork and screenshots use existing SDRCC assets pinned to the stable source commit. Change that asset ref deliberately when updating screenshots.
+Documentation baseline: stable SDRCC v0.81.27 and Android v2.0.8 (19 December 2026).
 
-To edit: update Markdown, CSS or JavaScript, install `requirements.txt`, then run `python build.py`. Commit both source and generated HTML/search.json to this branch. GitHub Pages publishes the root without Jekyll.
+The published HTML currently contains eleven individually maintained pages, shared navigation, local screenshots and a full-text search index (`search.json`). The original Markdown snapshots are in `source/`; the newer Intelligence, Traffic Map and Remote Display guides are included there as well. Screenshots may depict earlier versions. Keep the published pages, search data and matching source snapshots synchronized when editing.
 
-The original GitHub Wiki remains available. This website uses a snapshot of its guides, so wiki edits must be copied to `source/` and rebuilt; they are not automatically synchronized.
+**Build note:** `build.py` is the historical eight-page builder. It predates the newer custom guide layout, screenshots and navigation; do not run it over the current site without first updating the builder to preserve all eleven pages. Edit the existing HTML and search index directly to retain the current published layout. GitHub Pages publishes the root without Jekyll.
+
+The original GitHub Wiki remains separate. These guides are the documentation website linked from the main SDRCC README.

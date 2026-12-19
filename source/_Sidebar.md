@@ -9,6 +9,10 @@
 - [[Android companion]]
 - [[Updates and troubleshooting]]
 
+- [Intelligence & Local AI](intelligence.html)
+- [2D / 3D Traffic Map](traffic-map.html)
+- [Remote Display](bridge-view.html)
+
 ---
 
 [💬 Discussions](https://github.com/EyeVisionsNL/SDRCC/discussions)
