@@ -229,7 +229,7 @@ window.fetch=async (url,options={})=>{
       const adaptive=current.maritime_geography.adaptive;
       if(body.action==="disable_maritime_zones")current.maritime_geography={enabled:false,status:"off",points:0,saved_points:386,cache_available:true,retry_seconds:0};
       else if(body.action==="enable_maritime_zones")current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:current.maritime_geography.cache_available?3000:0};
-      else current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:3600,error:"Provider unavailable",hazards:{states:{structures:"ready",areas:"failed"},counts:{structures:89,areas:0},errors:{areas:"Map provider timed out"},retry_seconds:3600}};
+      else current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:3600,error:"Provider unavailable",hazards:{states:{structures:"ready",areas:"failed"},counts:{structures:89,areas:0},errors:{areas:"Map provider timed out"},area_download_pending:true,area_parts_saved:2,area_parts_total:4,retry_seconds:3600}};
       current.maritime_geography.adaptive={...adaptive,active:current.maritime_geography.enabled&&adaptive.enabled,state:adaptive.enabled?(current.maritime_geography.enabled?"learning":"paused"):"off"};
       response={evidence:current};
     }
@@ -297,6 +297,8 @@ CONTROLLER_TEST = """
     await until(()=>by("local-ai-geography-status").textContent.includes("Refresh failed")&&!geoToggle.disabled,"Map refresh failure not clearly displayed");
     assert(geoRefresh.disabled&&by("local-ai-geography-mapped").textContent==="386","Failed refresh must retain saved features and cooldown");
     assert(by("local-ai-hazard-map-status").textContent.includes("Map provider timed out"),"Geometry failure reason missing");
+    assert(by("local-ai-hazard-map-status").textContent.includes("Land/water parts saved: 2/4"),"Resumable area import progress missing");
+    assert(by("local-ai-geography-summary").textContent==="Map data incomplete","Incomplete geometry must not show regional point status as ready");
     geoToggle.click();
     await until(()=>by("local-ai-geography-state").textContent==="Paused"&&!geoToggle.disabled,"Map pause not reflected");
     assert(geoToggle.textContent==="Resume map import"&&by("local-ai-geography-mapped").textContent==="386 (saved)","Paused saved data must be visible");

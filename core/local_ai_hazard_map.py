@@ -14,6 +14,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 from core import local_ai_zones as zones
 
@@ -35,6 +36,8 @@ MAX_VERTICES = 80000
 MAX_VERTICES_PER = 2000
 MAX_BYTES = 5_000_000
 AREA_PARTS = 4
+PART_JOB_BYTES = 4096
+PART_JOB_AGE = 7 * 86400
 MAX_AGE = 30 * 86400
 REFRESH = 7 * 86400
 RETRY = 3600
@@ -199,24 +202,139 @@ def _download_part(query_bbox, validation_bbox, group, providers):
                 raise GeometryError(error_reason(exc)) from exc
 
 
-def download(bbox,group):
+def area_parts(bbox):
+    south,west,north,east=bbox
+    midlat,midlon=round((south+north)/2,6),round((west+east)/2,6)
+    return ([south,west,midlat,midlon],[south,midlon,midlat,east],
+            [midlat,west,north,midlon],[midlat,midlon,north,east])
+
+
+def area_job_path(target):
+    return target.with_name(target.stem+".pending.json")
+
+
+def area_part_path(target,index):
+    return target.with_name(target.stem+f".part-{index}.json")
+
+
+def _revision(target):
+    # A replaced complete cache invalidates any abandoned old refresh job.
+    try:
+        stat=target.stat()
+        return [stat.st_ino,stat.st_mtime_ns,stat.st_size]
+    except FileNotFoundError:
+        return None
+
+
+def _bounded_json(path,limit):
+    with path.open("rb") as handle:
+        raw=handle.read(limit+1)
+    if len(raw)>limit:
+        raise GeometryError("Map checkpoint exceeds local cache limit")
+    return json.loads(raw)
+
+
+def pending_area_job(target,bbox,now=None):
+    """Small checkpoint metadata only; never used as active map geometry."""
+    if bbox is None:
+        return None
+    now=time.time() if now is None else now
+    try:
+        job=_bounded_json(area_job_path(target),PART_JOB_BYTES)
+        if (not isinstance(job,dict) or job.get("schema")!=1 or job.get("region")!=list(bbox)
+                or job.get("base_revision")!=_revision(target)
+                or not isinstance(job.get("id"),str) or len(job["id"])!=32
+                or type(job.get("started_epoch")) not in (int,float)
+                or not 0<=now-job["started_epoch"]<=PART_JOB_AGE
+                or not isinstance(job.get("completed"),list)
+                or len(job["completed"])>AREA_PARTS
+                or any(type(i) is not int or not 0<=i<AREA_PARTS for i in job["completed"])):
+            return None
+        return job
+    except (OSError,ValueError,TypeError):
+        return None
+
+
+def _new_area_job(target,bbox):
+    job={"schema":1,"id":uuid4().hex,"region":list(bbox),
+         "base_revision":_revision(target),"started_epoch":time.time(),"completed":[]}
+    zones.atomic_json(area_job_path(target),job)
+    return job
+
+
+def _read_area_part(target,bbox,part,index,job):
+    try:
+        data=_bounded_json(area_part_path(target,index),MAX_BYTES+PART_JOB_BYTES)
+        if (not isinstance(data,dict) or data.get("job")!=job["id"]
+                or data.get("region")!=list(bbox) or data.get("part")!=list(part)
+                or not isinstance(data.get("features"),list) or len(data["features"])>MAX_FEATURES):
+            return None
+        rows=[valid_feature(r,bbox,"areas") for r in data["features"]]
+        if any(r is None for r in rows) or sum(len(r["points"]) for r in rows)>MAX_VERTICES:
+            return None
+        return rows
+    except (OSError,ValueError,TypeError):
+        return None
+
+
+def _save_area_part(target,bbox,part,index,job,rows):
+    data={"job":job["id"],"region":list(bbox),"part":list(part),"features":rows}
+    if len(json.dumps(data,allow_nan=False).encode())>MAX_BYTES+PART_JOB_BYTES:
+        raise GeometryError("Map checkpoint exceeds local cache limit")
+    zones.atomic_json(area_part_path(target,index),data)
+
+
+def _record_completed(target,job,completed):
+    completed=sorted(completed)
+    if completed!=job["completed"]:
+        job["completed"]=completed
+        zones.atomic_json(area_job_path(target),job)
+
+
+def clear_area_job(target):
+    # Call only after atomic publication of a complete area cache.
+    for path in [area_job_path(target),*(area_part_path(target,i) for i in range(AREA_PARTS))]:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            # The complete cache has a new revision, so stale checkpoints
+            # cannot be resumed even if removing one file fails.
+            pass
+
+
+def download(bbox,group,*,target=None,permitted=None):
     providers=(zones.EUROPE_PROVIDER,zones.PROVIDER) if 34<=bbox[0]<=bbox[2]<=72 and -25<=bbox[1]<=bbox[3]<=45 else (zones.PROVIDER,)
     if group!="areas":
         return _download_part(bbox,bbox,group,providers)
-    # Dense land/water ways: four bounded sequential requests instead of a
-    # single oversized query. Validate whole ways against the ORIGINAL rounded
-    # region and deduplicate boundary-crossing polygons. Publish only after
-    # all four parts succeed; incomplete water must never enable land context.
-    south,west,north,east=bbox
-    midlat,midlon=round((south+north)/2,6),round((west+east)/2,6)
-    parts=([south,west,midlat,midlon],[south,midlon,midlat,east],
-           [midlat,west,north,midlon],[midlat,midlon,north,east])
+    # Only the complete, deduplicated region can be published. Successful
+    # subrequests have independent durable staging files and may survive
+    # a failed request, service restart or a later retry of this same job.
+    parts=area_parts(bbox)
+    job=None
+    staged={}
+    if target is not None:
+        job=pending_area_job(target,bbox) or _new_area_job(target,bbox)
+        for index,part in enumerate(parts):
+            cached=_read_area_part(target,bbox,part,index,job)
+            if cached is not None:
+                staged[index]=cached
+        _record_completed(target,job,staged)
     rows=[]
     seen=set()
     vertices=0
     max_features,max_vertices,_=cache_limits(group)
-    for part in parts:
-        for row in _download_part(part,bbox,group,providers):
+    for index,part in enumerate(parts):
+        if permitted is not None and not permitted():
+            raise GeometryError("Map import paused or region changed")
+        if index in staged:
+            result=staged[index]
+        else:
+            result=_download_part(part,bbox,group,providers)
+            if job is not None:
+                _save_area_part(target,bbox,part,index,job,result)
+                staged[index]=result
+                _record_completed(target,job,staged)
+        for row in result:
             key=(row["kind"],tuple(map(tuple,row["points"])))
             if key in seen:
                 continue
@@ -362,7 +480,8 @@ def schedule(root, force=False):
         due=[]
         for group in GROUPS:
             item=saved(root,bbox,group)
-            if force or not item or not 0<=now-item[0]<REFRESH:
+            pending=group=="areas" and pending_area_job(path_for(root,group),bbox,now) is not None
+            if force or pending or not item or not 0<=now-item[0]<REFRESH:
                 due.append(group)
         if not due:
             return
@@ -374,12 +493,16 @@ def schedule(root, force=False):
                 if zones.settings(root).get("enabled") is not True or home_region()!=bbox:
                     break
                 try:
-                    rows=download(bbox,group)
+                    target=path_for(root,group)
+                    allowed=lambda: zones.settings(root).get("enabled") is True and home_region()==bbox
+                    rows=download(bbox,group,target=target,permitted=allowed) if group=="areas" else download(bbox,group)
                     data={"region":bbox,"updated_epoch":time.time(),"features":rows}
                     if len(json.dumps(data,allow_nan=False).encode())>cache_byte_limit(group):
                         raise GeometryError("Combined map geometry exceeds local cache limit")
-                    if home_region()==bbox:
-                        zones.atomic_json(path_for(root,group),data)
+                    if allowed():
+                        zones.atomic_json(target,data)
+                        if group=="areas":
+                            clear_area_job(target)
                     with _lock:
                         _errors.pop((root,group),None)
                 except (OSError,ValueError,TypeError,TimeoutError) as exc:
@@ -403,6 +526,7 @@ def status(root,now=None):
         running=root in _running
         retry=max(0,math.ceil(_attempts.get(root,0)+RETRY-now))
         errors={g:_errors.get((root,g),"") for g in GROUPS}
+    job=pending_area_job(path_for(root,"areas"),bbox,now) if enabled else None
     for group in GROUPS:
         item=saved(root,bbox,group)
         usable=bool(item and 0<=now-item[0]<=MAX_AGE)
@@ -410,8 +534,12 @@ def status(root,now=None):
         states[group]="off" if not enabled else "no_home" if bbox is None else "updating" if running else "ready" if usable else "failed" if errors[group] else "waiting"
         if usable and enabled and errors[group] and not running:
             states[group]="cached; refresh failed"
+        elif usable and group=="areas" and job and not running:
+            states[group]="cached; refresh pending"
     return {"enabled":enabled,"states":states,"counts":counts,"errors":errors if enabled else {},
-            "retry_seconds":retry if enabled and not running and any(errors.values()) else 0}
+            "area_parts_saved":len(set(job["completed"])) if job else 0,
+            "area_parts_total":AREA_PARTS,"area_download_pending":bool(job),
+            "retry_seconds":retry if enabled and not running and (job or any(errors.values())) else 0}
 
 
 def xy(point,lat,lon):

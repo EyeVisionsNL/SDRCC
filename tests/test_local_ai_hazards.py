@@ -121,6 +121,84 @@ class HazardGeometryTests(unittest.TestCase):
                 self.assertEqual(status["retry_seconds"],geom.RETRY)
                 self.assertEqual(status["counts"]["areas"],1)
 
+    def test_area_job_resumes_after_restart_and_keeps_complete_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); now=1800000000
+            zones.configure(root,True)
+            target=geom.path_for(root,"areas")
+            old=rectangle("Mapped water",-200,-200,200,200)
+            zones.atomic_json(target,{"region":BBOX,"updated_epoch":now-100,"features":[old]})
+            zones.atomic_json(geom.path_for(root,"structures"),{"region":BBOX,"updated_epoch":now,"features":[]})
+            old_bytes=target.read_bytes()
+            fresh=[rectangle("Mapped water",x,-10,x+5,10) for x in (0,20,40,60)]
+            with patch.object(geom,"home_region",return_value=BBOX),patch.object(geom.threading,"Thread") as thread, \
+                    patch.dict(geom._attempts,{},clear=True),patch.dict(geom._errors,{},clear=True):
+                with patch.object(geom.time,"time",return_value=now), \
+                        patch.object(geom,"_download_part",side_effect=[[],[fresh[0]],geom.GeometryError("Invalid map provider response")]):
+                    geom.schedule(root,force=True)
+                    thread.call_args.kwargs["target"]()
+                    status=geom.status(root,now)
+                    self.assertEqual(status["area_parts_saved"],1)
+                    self.assertTrue(status["area_download_pending"])
+                    self.assertEqual(status["states"]["areas"],"cached; refresh failed")
+                    self.assertEqual(target.read_bytes(),old_bytes)
+                    self.assertEqual(len(geom.active(root,now)["areas"].rows),1)
+                # Simulate restarting the service: discard all in-memory
+                # attempts, errors and indexes. Fresh old cache must NOT stop
+                # the pending explicit refresh from resuming automatically.
+                geom._attempts.clear()
+                geom._errors.clear()
+                geom._read.cache_clear()
+                later=now+geom.RETRY+1
+                with patch.object(geom.time,"time",return_value=later), \
+                        patch.object(geom,"_download_part",side_effect=[[r] for r in fresh[1:]]) as fetch:
+                    self.assertEqual(geom.status(root,later)["area_parts_saved"],1)
+                    geom.schedule(root)
+                    thread.call_args.kwargs["target"]()
+                    self.assertEqual([x.args[0] for x in fetch.call_args_list],list(geom.area_parts(BBOX)[1:]))
+                    self.assertEqual(len(geom.active(root,later)["areas"].rows),4)
+                    self.assertEqual(geom.status(root,later)["states"]["areas"],"ready")
+                    self.assertFalse(geom.status(root,later)["area_download_pending"])
+                    self.assertFalse(geom.area_job_path(target).exists())
+                    self.assertTrue(all(not geom.area_part_path(target,i).exists() for i in range(4)))
+
+    def test_first_import_never_uses_partial_data_and_bad_part_is_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); now=1800000000
+            zones.configure(root,True)
+            target=geom.path_for(root,"areas")
+            area=rectangle("Mapped water",-20,-20,20,20)
+            with patch.object(geom,"home_region",return_value=BBOX),patch.object(geom.time,"time",return_value=now):
+                with patch.object(geom,"_download_part",side_effect=[[area],[],geom.GeometryError("Provider failed")]):
+                    with self.assertRaises(geom.GeometryError):
+                        geom.download(BBOX,"areas",target=target)
+                self.assertEqual(geom.status(root,now)["area_parts_saved"],2)
+                self.assertNotIn("areas",geom.active(root,now))
+                self.assertFalse(target.exists())
+                # A damaged completed checkpoint is not accepted. The good
+                # empty part still counts as complete and must be skipped.
+                geom.area_part_path(target,0).write_text("broken JSON")
+                with patch.object(geom,"_download_part",side_effect=[[area],[],[]]) as fetch:
+                    self.assertEqual(geom.download(BBOX,"areas",target=target),[area])
+                    self.assertEqual([x.args[0] for x in fetch.call_args_list],
+                                     [geom.area_parts(BBOX)[i] for i in (0,2,3)])
+                self.assertFalse(target.exists())  # download alone is staging only
+                self.assertNotIn("areas",geom.active(root,now))
+
+    def test_area_jobs_do_not_cross_regions_cache_revisions_or_age(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)/"areas.json"; now=1800000000
+            with patch.object(geom.time,"time",return_value=now),patch.object(geom,"_download_part",side_effect=[[],geom.GeometryError("Provider failed")]):
+                with self.assertRaises(geom.GeometryError):
+                    geom.download(BBOX,"areas",target=target)
+            self.assertIsNotNone(geom.pending_area_job(target,BBOX,now))
+            self.assertIsNone(geom.pending_area_job(target,[52,4,53,5],now))
+            self.assertIsNone(geom.pending_area_job(target,BBOX,now+geom.PART_JOB_AGE+1))
+            # A complete cache written just before a crash makes old staging
+            # invalid even if the process never got to cleanup.
+            zones.atomic_json(target,{"region":BBOX,"updated_epoch":now,"features":[]})
+            self.assertIsNone(geom.pending_area_job(target,BBOX,now))
+
     def test_dense_area_accepts_four_complete_parts_and_reopens_cache(self):
         # Scale the limits down to exercise all three old aggregate limits
         # without requiring a multi-megabyte fixture. Every part is valid.
