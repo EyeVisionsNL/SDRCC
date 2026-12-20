@@ -157,7 +157,7 @@ const root = path.join(__dirname, "..");
   assert(ui.includes("v.service_type"));
   assert(ui.includes("Unexplained confirmed course changes"));
   assert(ui.includes('action==="normal_manoeuvre"'));
-  assert(ui.includes('alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at,index)'));
+  assert(ui.includes('alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at&&!closeReviewed,index)'));
   assert(ui.includes('Operator: normal manoeuvre'));
   {
   const replaySource=ui.slice(ui.indexOf("  function manoeuvreReplay("),ui.indexOf("  let replayObservation="));

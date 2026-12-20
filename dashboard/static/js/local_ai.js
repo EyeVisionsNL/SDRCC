@@ -722,10 +722,13 @@
     if(action==="recheck")return "Read fresh diagnostics without closing alerts or advancing scheduled checks.";
     if(action==="normal_manoeuvre"){
       const vessel=event?.local_vessels?.[index];
-      if(vessel?.normal_manoeuvre_at)return "Feedback saved for this vessel. The alert stays open.";
+      const remaining=(event?.local_vessels||[]).filter((v,i)=>i!==index&&!v.normal_manoeuvre_at).length;
+      const closes=!remaining&&!event?.local_vessels_omitted;
+      if(vessel?.normal_manoeuvre_at)return closes?"Close this reviewed alert without adding another learning example.":"Feedback saved for this vessel; other examples remain.";
+      const effect=closes?" Closes this alert; monitoring continues.":" Other unreviewed examples remain open.";
       if(event?.rule==="ais_motion"||!vessel?.name||!vessel?.manoeuvre_sample?.profile||vessel.manoeuvre_sample.profile==="unknown"||!Number.isInteger(vessel?.manoeuvre_approach_cog)||vessel.manoeuvre_approach_cog<0||vessel.manoeuvre_approach_cog>=360)
-        return "Record a normal manoeuvre note. The alert stays open; no eligible learning sample.";
-      return "Save a learning example if eligible. 3 independent similar approvals needed; alert stays open.";
+        return "Record a normal manoeuvre note; no eligible learning sample."+effect;
+      return "Save a learning example if eligible. 3 independent similar approvals needed."+effect;
     }
     return "";
   }
@@ -786,7 +789,8 @@
       anomalyActionMessage=action==="normal_manoeuvre"?
         (data.evidence?.manoeuvre_feedback==="saved"?"Normal manoeuvre saved. Learning example recorded."+(Number.isInteger(data.evidence.manoeuvre_feedback_count)?" Vessel approvals: "+Math.min(data.evidence.manoeuvre_feedback_count,3)+"/3.":"")+(Number.isInteger(data.evidence.manoeuvre_geo_feedback_count)?" Location approvals (distinct vessels / windows): "+Math.min(data.evidence.manoeuvre_geo_feedback_count,3)+"/3.":""):
           data.evidence?.manoeuvre_feedback==="duplicate_window"?"Normal manoeuvre saved. Same 20-minute observation window; no additional learning credit.":
-          "Normal manoeuvre saved in Station Memory. No new learning example (legacy, speed drop or missing context).")+(vesselName?" Vessel: "+vesselName+".":"")+" Alert remains open.":
+          data.evidence?.manoeuvre_feedback==="already_saved"?"Normal manoeuvre already recorded.":
+          "Normal manoeuvre saved in Station Memory. No new learning example (legacy, speed drop or missing context).")+(vesselName?" Vessel: "+vesselName+".":"")+(data.evidence?.manoeuvre_alert_closed?" Alert closed. History and learning retained; monitoring continues.":event?.local_vessels_omitted?" Alert remains open: additional vessels were not retained for individual review. Reset alert closes the episode.":" Alert remains open until the other vessels are reviewed.") :
         action==="reset"?"Alert closed: "+(event?.title||"Alert")+". History and learned behaviour retained. Monitoring continues; not a repair.":action==="acknowledge"?"Alert marked as seen. It remains open and monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
       reportAlertAction(event,anomalyActionMessage,"success");
       if(view==="overview"){
@@ -969,8 +973,9 @@
       if(aisAvailable&&["ais_motion","ais_course","ais_loop"].includes(event.rule)){
         const vessels=event.local_vessels||[];
         vessels.forEach((v,index)=>{
-          const label=(v.normal_manoeuvre_at?"Normal manoeuvre saved":"Normal manoeuvre")+(vessels.length>1?" · "+(v.name||v.mmsi):"");
-          actions.append(alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at,index));
+          const closeReviewed=!!v.normal_manoeuvre_at&&!event.local_vessels_omitted&&vessels.every(row=>row.normal_manoeuvre_at);
+          const label=(closeReviewed?"Close reviewed alert":v.normal_manoeuvre_at?"Normal manoeuvre saved":"Normal manoeuvre")+(vessels.length>1?" · "+(v.name||v.mmsi):"");
+          actions.append(alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at&&!closeReviewed,index));
         });
       }
       card.append(actions);
@@ -1064,10 +1069,10 @@
     const stops=motion.manoeuvre_counts;
     if((contexts || stops) && data.status==="monitoring"){
       const contextLabels={possible_departure:"Possible departure / turning",possible_reverse:"Possible reverse motion",
-        possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_stop:"Possible passenger stop"};
+        possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_slow_turn:"Possible passenger-service slow turn",possible_passenger_stop:"Possible passenger stop"};
       const rows=[];
       if(contexts)rows.push(["Possible departure / turning",contexts.possible_departure||0],
-        ["Possible reverse motion",contexts.possible_reverse||0],["Possible traffic avoidance",contexts.possible_traffic_avoidance||0],
+        ["Possible reverse motion",contexts.possible_reverse||0],["Possible traffic avoidance",contexts.possible_traffic_avoidance||0],["Possible passenger-service slow turn",contexts.possible_passenger_slow_turn||0],
         ["Known course manoeuvres",course.known_count||0],["Known circular manoeuvres",data.checks?.ais_loop?.known_count||0],
         ["Unexplained confirmed course changes",course.confirmed_count||0]);
       if(stops)rows.push(["Possible passenger stop",stops.possible_passenger_stop||0]);

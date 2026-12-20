@@ -613,7 +613,7 @@ class AnomalyTests(unittest.TestCase):
                 self.assertEqual(anomaly.Monitor(root).snapshot()["history"][0]["local_vessels"][0],evidence)
                 self.assertNotIn(ident,str(anomaly.load(root)["outbox"]))
 
-    def test_normal_manoeuvre_feedback_is_per_vessel_durable_and_not_a_reset(self):
+    def test_normal_manoeuvre_feedback_closes_after_all_retained_vessels(self):
         from contextlib import closing
         import sqlite3
         ident,other="123456781","123456782"
@@ -656,7 +656,58 @@ class AnomalyTests(unittest.TestCase):
             self.assertEqual(again.snapshot()["active"][0]["id"],event["id"])
             again.normal_manoeuvre("ais_course",event["id"],1,now=224)
             self.assertEqual(memory.snapshot(root)["total"],3)
-            self.assertEqual(len(again.snapshot()["active"]),1)
+            self.assertEqual(len(again.snapshot()["active"]),0)
+            self.assertEqual(again.snapshot()["history"][0]["transition"],"normal_manoeuvre")
+            self.assertFalse(anomaly.Monitor(root).snapshot()["active"])
+            with patch.object(anomaly,"instance",return_value=again):
+                row=next(e for e in anomaly.feed_snapshot(root,"maritime",now=225)["entries"] if e["id"]==event["id"])
+            self.assertEqual(row["state"],"normal_manoeuvre")
+
+    def test_reviewed_course_closes_without_erasing_other_tracks_or_hazards(self):
+        ident="244123456"
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            def tick(stamp,course,lon):
+                point=(stamp,8,course,51.9,lon,"TEST CARGO",None,"cargo")
+                with patch.object(anomaly,"collect",return_value={"_navigation_observations":{ident:point}}):
+                    monitor.tick(lambda:True,now=stamp)
+            for i,course in enumerate((0,100,105)):
+                tick(100+60*i,course,4.3+.001*i)
+            event=next(e for e in monitor.snapshot()["active"] if e["rule"]=="ais_course")
+            history=monitor.navigation_history.copy()
+            data=monitor.normal_manoeuvre("ais_course",event["id"],0,now=221)
+            self.assertTrue(data["manoeuvre_alert_closed"])
+            self.assertFalse(data["active"])
+            self.assertEqual(history,monitor.navigation_history)
+            tick(280,105,4.303)
+            self.assertFalse(monitor.snapshot()["active"])
+            self.assertEqual(monitor.snapshot()["checks"]["ais_course"]["state"],"ok")
+            tick(340,245,4.304)
+            tick(400,250,4.305)
+            self.assertEqual(monitor.snapshot()["active"][0]["rule"],"ais_course")
+            self.assertNotEqual(monitor.snapshot()["active"][0]["id"],event["id"])
+
+    def test_fast_passenger_slow_turn_requires_aligned_ground_legs(self):
+        import math
+        ident="244123456"
+        def pt(stamp,speed,cog,east,north,profile="watertaxi"):
+            return (stamp,speed,cog,51.9+north/111195,4.3+east/(111195*math.cos(math.radians(51.9))),"SERVICE",None,profile)
+        # 25.9 -> 6.4 -> 5.8, a sampled initial eastbound leg and a stable northbound turn.
+        rows=[pt(100,25.9,90,0,0),pt(160,6.4,0,260,0),pt(220,5.8,0,260,180)]
+        def check(sequence):
+            history={}
+            for point in sequence:
+                checks,history=anomaly.navigation_checks(history,{ident:point},point[0])
+            return checks["ais_course"]
+        for profile in ("watertaxi","passenger","ferry"):
+            result=check([p[:7]+(profile,) for p in rows])
+            self.assertEqual(result["state"],"ok")
+            self.assertEqual(result["manoeuvre_counts"]["possible_passenger_slow_turn"],1)
+        self.assertEqual(check([p[:7]+("cargo",) for p in rows])["state"],"bad")
+        self.assertEqual(check(rows[:2]+[pt(220,5.8,0,440,0)])["state"],"bad")
+        self.assertEqual(check(rows[:1]+[pt(160,14,0,260,0),pt(220,14,0,260,400)])["state"],"bad")
+        # A later sharp turn lacking corroborated slowing is still a warning.
+        self.assertEqual(check(rows+[pt(280,6,90,440,180),pt(340,6,90,620,180)])["state"],"bad")
 
     def test_adaptive_behaviour_independent_feedback_persists_and_preserves_alerts(self):
         ident="244123456"
@@ -681,7 +732,8 @@ class AnomalyTests(unittest.TestCase):
                 event=next(e for e in data["active"] if e["rule"]=="ais_course")
                 data=monitor.normal_manoeuvre("ais_course",event["id"],0,now=start+121)
                 self.assertEqual(data["manoeuvre_feedback"],expected)
-                monitor.alert_action("reset","ais_course",event["id"],now=start+122)
+                self.assertTrue(data["manoeuvre_alert_closed"])
+                self.assertFalse(data["active"])
             self.assertEqual(learning.load(root).summary()["approvals"],3)
             self.assertEqual((root/learning.SOURCE).stat().st_mode & 0o777,0o600)
             # Pinned notebook notes survive age cleanup; even Clear All does

@@ -243,6 +243,8 @@ window.fetch=async (url,options={})=>{
       if(body.action==="normal_manoeuvre"){
         event.local_vessels[body.index].normal_manoeuvre_at=new Date().toISOString();
         current.manoeuvre_feedback="saved";current.manoeuvre_feedback_count=1;current.manoeuvre_geo_feedback_count=1;
+        current.manoeuvre_alert_closed=!event.local_vessels_omitted&&event.local_vessels.every(v=>v.normal_manoeuvre_at);
+        if(current.manoeuvre_alert_closed)current.active=current.active.filter(e=>e!==event);
       }
       if(body.action==="reset")current.active=current.active.filter(e=>e!==event);
       response={evidence:current};
@@ -349,7 +351,7 @@ CONTROLLER_TEST = """
     current.checks.ais_course={title:openEpisode.title,state:"bad",presentation:"threshold",severity:"warning",detail:"Course change",consecutive:1};
     go("overview");
     await until(()=>by("local-ai-overview-alerts").querySelector('[data-alert-id="open-test"]'),"Open alert missing on Overview");
-    const card=()=>by("local-ai-overview-alerts").querySelector('[data-alert-id="open-test"]');
+    const card=()=>by("local-ai-overview-alerts").querySelector("[data-alert-id]");
     assert(card().textContent.includes("TEST CARGO"),"Opening vessel evidence missing");
     assert(!card().querySelector("details").open,"Overview diagnostics must be collapsed");
     document.querySelector('[data-ai-overview-status="maritime"]').closest("button").click();
@@ -373,10 +375,16 @@ CONTROLLER_TEST = """
       assert(hint?.textContent.includes(word),"Visible action explanation missing: "+action);
     }
     card().querySelector('[data-anomaly-action="normal_manoeuvre"]').click();
-    await until(()=>card()?.textContent.includes("Normal manoeuvre saved"),"Normal manoeuvre feedback missing");
-    assert(card().querySelector(".ai-alert-action-feedback").textContent.includes("Alert remains open"),"Normal manoeuvre result must explain effect");
-    assert(card().querySelector(".ai-alert-action-feedback").textContent.includes("1/3"),"Learning progress missing");
+    await until(()=>by("local-ai-overview-alerts").hidden,"Alert block remains after Normal manoeuvre");
+    const approvalStatus=by("local-ai-overview-action-status").textContent;
+    assert(approvalStatus.includes("Alert closed")&&approvalStatus.includes("1/3"),"Approval closure / learning progress missing");
     assert(requests.filter(([route,b])=>route==="anomaly-action"&&b.action==="normal_manoeuvre").length===1,"One click must record once");
+    // Open a separate fresh episode to check the other actions independently.
+    const extraEpisode={...oldEpisode,id:"extra-test",local_vessels:oldEpisode.local_vessels.map(v=>({...v,normal_manoeuvre_at:null}))};
+    current.active=[extraEpisode];
+    await until(()=>!document.querySelector('.ai-subnav [data-ai-view="ask"]').disabled,"Navigation locked after approval");
+    go("ask");await until(()=>!by("local-ai-ask-view").hidden,"Ask navigation failed");
+    go("overview");await until(()=>card()?.dataset.alertId==="extra-test","Fresh alert missing");
     await until(()=>!card()?.querySelector('[data-anomaly-action="acknowledge"]').disabled,"Action still locked");
     card().querySelector('[data-anomaly-action="acknowledge"]').click();
     await until(()=>card()?.textContent.includes("Acknowledged"),"Acknowledge missing");
