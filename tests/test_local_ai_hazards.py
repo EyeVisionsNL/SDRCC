@@ -491,6 +491,16 @@ class HazardDetectionTests(unittest.TestCase):
         self.assertEqual(motion["manoeuvre_counts"]["water_taxi_stop"],1)
         self.assertEqual(evaluate(taxi,{"structures":geom.Index([shape("Bridge pier",[(5,0)])])})[0]["ais_structure_contact"]["state"],"bad")
         self.assertEqual(evaluate(taxi,other=stop("PEER",east=False,offset=15))[0]["ais_vessel_contact"]["state"],"bad")
+        # A change in the static AIS profile also prevents the stable
+        # water-taxi stop label, without turning off the hazard observer.
+        mixed=taxi[:-1]+[(*taxi[-1][:7],"passenger",taxi[-1][8])]
+        previous,pending={},{}
+        for report in mixed:
+            motion,previous,pending=anomaly.motion_check(previous,pending,{ID:report},report[0])
+        self.assertEqual(motion["state"],"ok")
+        self.assertEqual(motion["manoeuvre_counts"]["water_taxi_speed_drop"],1)
+        self.assertEqual(evaluate(mixed,{"structures":geom.Index([shape("Bridge pier",[(5,0)])])})[0]["ais_structure_contact"]["state"],"bad")
+        self.assertEqual(evaluate(mixed,other=stop("PEER",east=False,offset=15))[0]["ais_vessel_contact"]["state"],"bad")
 
     def test_land_observed_positions_not_interpolated_crossing(self):
         land=rectangle("Mapped land use",-500,-500,500,500)
