@@ -40,7 +40,7 @@ Open **ADS-B** for the aircraft map and receiver status. Start or stop ADS-B rec
 
 When optional Local AI is enabled on the station, use the **Intelligence** tab to view the Overview, Ask AI, Activity, Station Memory and Settings. The model runs locally on the SDRCC station, using CPU or a tested Vulkan GPU in accordance with its settings, not on the Android phone. Cloud inference is not required.
 
-Maritime Intelligence, vessel behaviour learning and regional map import are station features; the phone uses the station’s Intelligence view. The monitoring overview distinguishes open alerts from checks that are still collecting data or waiting for a baseline. See [Intelligence & Local AI](intelligence.html) for the available analyses and settings.
+Maritime Intelligence, vessel behaviour learning, adaptive map coverage and hazard awareness are station features; the phone uses the station’s Intelligence view. In v0.82.0, Normal manoeuvre closes a fully reviewed alert automatically; separate map geometry and retry progress are available in the reorganised Intelligence settings. The monitoring overview distinguishes open alerts from checks that are still collecting data or waiting for a baseline. See [Intelligence & Local AI](intelligence.html) for the available analyses and settings.
 
 With station version 0.81.28 or newer, the last-24-hour ATIS / AIS correlation table in Maritime Intelligence fits all three columns (Stage, Recorded events and Ratio) at narrow mobile widths, wrapping long text. Update the station and refresh the app; no new APK is needed for this layout change.
 

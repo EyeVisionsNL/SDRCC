@@ -18,7 +18,7 @@ Copy the Remote Display URL or use Open Remote Display. Open the viewer on the a
 
 <h2 id="sync">Share the operator map</h2>
 
-On the operator computer, use **Share to Remote Display** in the 2D/3D map to choose the shared map position, zoom and layers. The viewer follows the shared view without receiver or station controls. Available presentation elements depend on the shared map and enabled features. In SDRCC v0.81.29, the [Maritime intelligence zones](traffic-map.html#intelligence-zones) layer can also follow the operator’s shared view.
+On the operator computer, use **Share to Remote Display** in the 2D/3D map to choose the shared map position, zoom and layers. The viewer follows the shared view without receiver or station controls. Available presentation elements depend on the shared map and enabled features. In SDRCC v0.82.0, the [Maritime intelligence zones](traffic-map.html#intelligence-zones) layer can also follow the operator’s shared view.
 
 <img src="screenshots/remote-display-share.webp" alt="Operator 2D traffic map with the Share to Remote Display button." loading="lazy">
 

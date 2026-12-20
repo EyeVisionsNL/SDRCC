@@ -75,7 +75,7 @@ Choose **Install SDRCC**. The installer displays the current installation stage,
 
 <h3 id="existing-ais">Already running AIS-catcher?</h3>
 
-SDRCC v0.81.29 can adopt a supported existing managed AIS-catcher station when AIS is selected. The graphical installer shows a notice if an existing installation is detected. Before taking over, SDRCC checks compatibility and creates a private backup of the current configuration and service state.
+SDRCC v0.82.0 can adopt a supported existing managed AIS-catcher station when AIS is selected. The graphical installer shows a notice if an existing installation is detected. Before taking over, SDRCC checks compatibility and creates a private backup of the current configuration and service state.
 
 - Supported setup: a completed AIS-catcher managed configuration using `/etc/AIS-catcher/aiscatcher.json`, managed port 8118 and one active RTL-SDR receiver in the configuration.
 - The existing receiver configuration, passwords, outputs and viewer settings are retained; the completed AIS wizard is not repeated. The installer hands AIS reception over to SDRCC near the end, so plan for a brief reception interruption.

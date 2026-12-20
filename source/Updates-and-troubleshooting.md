@@ -4,7 +4,7 @@
 
 In **System → Advanced Maintenance**, check the offered version and notes. Finish active reception before starting a managed update.
 
-**Stable = main; Beta = develop.** Current documented stable version: **SDRCC v0.81.29** (19 December 2026). Local station settings and receiver bindings are kept. Android has a separate [v2.0.8 update channel](android-companion.html#4-audio-and-updates).
+**Stable = main; Beta = develop.** Current documented stable version: **SDRCC v0.82.0** (20 December 2026). Local station settings and receiver bindings are kept. Android has a separate [v2.0.8 update channel](android-companion.html#4-audio-and-updates).
 
 <img src="screenshots/maintenance.webp" alt="Advanced Maintenance: SDRCC Update, AIS update protection and UI sound settings (operator password field obscured)." loading="lazy">
 
@@ -12,14 +12,17 @@ In **System → Advanced Maintenance**, check the offered version and notes. Fin
 
 <h2 id="release-highlights">Stable release highlights</h2>
 
-- [Passenger-service behaviour context](intelligence.html#passenger-context): possible traffic avoidance and terminal stops when supported by received AIS evidence; unknown manoeuvres still warn.
-- [Mobile Intelligence](android-companion.html#intelligence): the ATIS / AIS correlation table now fits narrow screens, including all three columns. This is a station dashboard update, not an APK release.
-- [Maritime behaviour learning](intelligence.html#maritime-learning): similar vessel and location patterns from operator approvals, with clear alert actions and a separate learning reset.
-- [Regional map import](intelligence.html#regional-map): optional OpenStreetMap context, learned zones, cached data retained when pausing, and controlled retries.
+- [Resumable map downloads](intelligence.html#map-status): land/water imports save verified parts independently and resume missing parts after failures or restarts, retaining previous usable complete geometry.
+- [Adaptive maritime coverage](intelligence.html#adaptive-coverage): optional additional map tiles based on repeated AIS reception, with bridge pier, quay, lock and land/water geometry.
+- [Maritime Hazard Awareness](intelligence.html#hazard-awareness): independent indications of persistent circles, repeated extreme turns, mapped-land movement and possible fixed-structure or vessel contact. Advisory only.
+- [Maritime behaviour learning](intelligence.html#maritime-learning): Normal manoeuvre automatically closes a fully reviewed alert while preserving feedback and history.
+- [Passenger-service behaviour context](intelligence.html#passenger-context): recognised water taxi isolated turns are informational; corroborated traffic avoidance and passenger stops provide extra context. Independent hazard checks remain active.
+- [Intelligence settings](intelligence.html#settings): full-width collapsible sections, grouped local AI management and model settings, and a dedicated Maritime Intelligence section.
+- [Mobile Intelligence](android-companion.html#intelligence): responsive ATIS / AIS correlation table. Station dashboard improvements do not require a new APK.
 - [Emergency Monitor Voice Alerts](intelligence.html#monitoring): optional local Basic/Piper speech for confirmed emergency detections in addition to MQTT.
 - [Local AI CPU and Vulkan GPU](intelligence.html#processing) and [Marine Speech Recognition](intelligence.html#marine-speech): choose a supported backend, optional Whisper model and review resource peaks.
 - [Existing AIS-catcher installation](installation.html#existing-ais): detect and back up a supported configuration before handover, preserving settings and skipping the completed wizard.
-- [Remote Display](bridge-view.html): the former Bridge View name, synchronized operator-selected layers and read-only viewer.
+- [Remote Display](bridge-view.html): synchronized operator-selected layers and read-only viewer.
 
 This guide covers stable main; beta-only features are not included. Screenshots from earlier stable releases illustrate the workflow and may show older labels or layouts.
 
@@ -32,7 +35,7 @@ This guide covers stable main; beta-only features are not included. Screenshots 
 - **Android maps blank:** Correct map URLs and enabled VTS sector / SDRCC ATIS plugins.
 - **Satellite reception missing:** Mission status and logs, antenna, receiver and activity.
 - **Remote access fails:** Tailscale connected on both computer and phone.
-- **Regional map import paused or unavailable:** check Home Position, cached feature count and retry status in Intelligence → Settings. Resume or refresh when available; clearing learned behaviour is not needed to fix a download.
+- **Regional map data incomplete or refresh failed:** open Intelligence → Settings → Maritime Intelligence and check the independent Structures, Land/water areas and retry countdown. Regional map import: Ready only describes the map points. If parts are saved (for example 3/4), leave map import enabled and wait for the missing part to resume automatically. Previously complete matching geometry remains available if present. See [map status and retries](intelligence.html#map-status). Do not clear learned behaviour or delete the cache to retry a provider failure.
 - **AI GPU unavailable:** check the GPU engine test status and use Auto or CPU if necessary.
 
 <h2 id="update-failed">Update failed?</h2>
