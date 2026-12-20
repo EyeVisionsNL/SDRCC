@@ -98,38 +98,40 @@ try {
     assert(ai.querySelector('[data-ai-view="anomaly_detection"]'), "Missing anomaly view");
     by("local-ai-memory-tools").hidden = true;
     observer.hidden=true;settingsView.hidden=false;
-    assert(rect(by("local-ai-anomaly-settings")).height>0 && rect(by("local-ai-voice-settings")).height>0,"Monitoring and voice settings unreachable");
     const management=ai.querySelector(".ai-management-card"),monitor=ai.querySelector(".ai-monitor-card"),voice=ai.querySelector(".ai-voice-card");
-    const geography=by("local-ai-maritime-geography");
-    assert(rect(geography).height>0&&management.contains(geography),"Maritime Intelligence must be visible directly in Settings");
-    assert(rect(by("local-ai-geography-toggle")).top<innerHeight,"Maritime map import must be visible without searching");
-    const resources=by("local-ai-resource-usage");
-    const marine=by("marine-asr-settings");
-    const left=[management,monitor,resources],right=[settings,voice,marine].filter(Boolean);
-    assert([...left,...right].every(card=>card.parentElement===settingsView),"Each card must occupy its own grid cell");
+    const geography=by("local-ai-maritime-geography"),resources=by("local-ai-resource-usage"),marine=by("marine-asr-settings");
+    const cards=[management,monitor,geography,voice,marine,resources].filter(Boolean);
+    assert(cards.every(card=>card.tagName==="DETAILS"&&card.parentElement===settingsView&&card.querySelector(":scope > summary")),"Each settings group must be an independent disclosure");
+    assert(cards.every(card=>card.open===(card===resources)),"Initial settings view must be compact, with Resource Usage visible");
+    assert(geography.parentElement===settingsView&&!management.contains(geography),"Maritime Intelligence must have its own section");
+    for(let i=1;i<cards.length;i++)assert(rect(cards[i]).top>=rect(cards[i-1]).bottom,"Settings sections out of order or overlapping");
+    for(const card of cards)assert(Math.abs(rect(card).width-rect(settingsView).width)<2,"Settings sections must span the page");
+    assert(rect(by("local-ai-geography-toggle")).height===0,"Collapsed map controls leak");
+    assert(rect(by("local-ai-anomaly-settings")).height===0,"Collapsed monitoring controls leak");
+    const closedHeight=rect(geography).height;
+    geography.querySelector("summary").click();
+    assert(geography.open&&rect(geography).height>closedHeight&&rect(by("local-ai-geography-toggle")).height>0,"Map section must open in place");
+    geography.querySelector("summary").click();
+    assert(!geography.open&&rect(geography).height===closedHeight,"Map section must collapse without reserving space");
+    for(const card of cards)card.open=true;
+    for(let i=1;i<cards.length;i++)assert(rect(cards[i]).top>=rect(cards[i-1]).bottom,"Expanded settings sections overlap");
+    assert(rect(by("local-ai-anomaly-settings")).height>0&&rect(by("local-ai-voice-settings")).height>0,"Monitoring and voice controls unreachable");
+    assert(rect(by("local-ai-threads")).height>0&&management.contains(by("local-ai-threads")),"AI model settings must be grouped with management");
     const engines=[...resources.querySelectorAll(".ai-resource-engine")];
     assert(engines.length===3,"All three resource groups must remain visible");
     assert(by("local-ai-resource-asr-peak-gpu") && rect(by("local-ai-resource-asr-peak-gpu")).width>0,"Marine Speech GPU metric missing");
     assert(by("local-ai-resource-asr-peak-gpu-bar").hidden,"Unavailable GPU must not show a zero bar");
-    assert(rect(engines[1]).top>=rect(engines[0]).bottom && rect(engines[2]).top>=rect(engines[1]).bottom,"Resource groups must stack inside the left card");
-    for(let i=1;i<left.length;i++)assert(rect(left[i]).top>=rect(left[i-1]).bottom,"Left cards out of order or overlapping");
-    for(let i=1;i<right.length;i++)assert(rect(right[i]).top>=rect(right[i-1]).bottom,"Right cards out of order or overlapping");
     if(innerWidth>850){
-        for(let i=0;i<right.length;i++){
-            const l=rect(left[i]),r=rect(right[i]);
-            assert(r.left>=l.right && Math.abs(r.width-l.width)<2,"Paired cards must have equal widths");
-            assert(Math.abs(l.top-r.top)<2 && Math.abs(l.bottom-r.bottom)<2,"Paired cards must share top and bottom edges");
-        }
-        if(marine){
-            by("marine-asr-regional-details").open=true;
-            assert(Math.abs(rect(resources).bottom-rect(marine).bottom)<2,"Expanded vocabulary must retain row alignment");
-            by("marine-asr-regional-details").open=false;
-        }
+      assert(rect(engines[1]).left>=rect(engines[0]).right&&rect(engines[2]).left>=rect(engines[1]).right,"Desktop resource groups must be side by side");
     }else{
-        assert(rect(settings).top>=rect(resources).bottom,"Mobile left column must precede right column");
-        for(const card of [...left,...right])assert(Math.abs(rect(card).width-rect(settingsView).width)<2,"Mobile cards must occupy full width");
+      assert(rect(engines[1]).top>=rect(engines[0]).bottom&&rect(engines[2]).top>=rect(engines[1]).bottom,"Mobile resource groups must stack");
     }
-    for(const panel of [management,monitor,voice,settings,resources,by("local-ai-panel"),overview,observer]){
+    if(marine){
+      by("marine-asr-regional-details").open=true;
+      assert(rect(resources).top>=rect(marine).bottom,"Expanded vocabulary must push resource section down");
+      by("marine-asr-regional-details").open=false;
+    }
+    for(const panel of [management,monitor,voice,geography,resources,by("local-ai-panel"),overview,observer]){
         const corner=getComputedStyle(panel,"::after");
         assert(corner.content==='""' && corner.width==="53px" && corner.height==="31px" && corner.top==="0px" && corner.right==="0px" && corner.backgroundImage.includes("radial-gradient"),"Missing shared SDRCC corner accent");
         assert(corner.pointerEvents==="none" && corner.borderTopRightRadius==="8px","Corner must not intercept controls or overflow");
@@ -197,7 +199,7 @@ const current={kind:"anomaly_detection",status:"monitoring",observed_utc:new Dat
       ais_density:{title:"AIS received traffic density",state:"unknown",presentation:"unavailable",detail:"Missing valid data",consecutive:0},
       ais_course:{title:"AIS abrupt reported course change",state:"ok",presentation:"normal",detail:"Known course manoeuvre",consecutive:1,known_count:1}
     },
-    maritime_geography:{enabled:false,status:"off",points:0,retry_seconds:0},
+    maritime_geography:{enabled:false,status:"off",points:0,retry_seconds:0,adaptive:{enabled:false,active:false,state:"off",observed:0,selected:0,limit:16,ready:0,points:0,failed:0,retry_seconds:0}},
     manoeuvre_learning:{status:"ok",approvals:3,capacity:5000,required:3,geographic_zones:3,learned_zones:1,recent:[{
       name:"TEST TOUR",mmsi:"244123456",rule:"ais_course",profile:"passenger",turn_deg:100,max_sog_knots:8,
       support:3,confirm_utc:new Date().toISOString()}]}};
@@ -224,9 +226,16 @@ window.fetch=async (url,options={})=>{
     else if(route==="inspect"&&body.kind==="anomaly_detection")response={evidence:current};
     else if(route==="anomaly-settings"){Object.assign(current,body);response={evidence:current};}
     else if(route==="anomaly-action"&&["enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones"].includes(body.action)){
+      const adaptive=current.maritime_geography.adaptive;
       if(body.action==="disable_maritime_zones")current.maritime_geography={enabled:false,status:"off",points:0,saved_points:386,cache_available:true,retry_seconds:0};
       else if(body.action==="enable_maritime_zones")current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:current.maritime_geography.cache_available?3000:0};
-      else current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:3600,error:"Provider unavailable"};
+      else current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:3600,error:"Provider unavailable",hazards:{states:{structures:"ready",areas:"failed"},counts:{structures:89,areas:0},errors:{areas:"Map provider timed out"},retry_seconds:3600}};
+      current.maritime_geography.adaptive={...adaptive,active:current.maritime_geography.enabled&&adaptive.enabled,state:adaptive.enabled?(current.maritime_geography.enabled?"learning":"paused"):"off"};
+      response={evidence:current};
+    }
+    else if(route==="anomaly-action"&&["enable_adaptive_coverage","disable_adaptive_coverage"].includes(body.action)){
+      const enabled=body.action==="enable_adaptive_coverage";
+      current.maritime_geography.adaptive={...current.maritime_geography.adaptive,enabled,active:enabled,state:enabled?"learning":"off",observed:enabled?4:0,selected:enabled?2:0,ready:enabled?1:0};
       response={evidence:current};
     }
     else if(route==="anomaly-action"&&body.action==="clear_manoeuvre_learning"){
@@ -243,6 +252,8 @@ window.fetch=async (url,options={})=>{
       if(body.action==="normal_manoeuvre"){
         event.local_vessels[body.index].normal_manoeuvre_at=new Date().toISOString();
         current.manoeuvre_feedback="saved";current.manoeuvre_feedback_count=1;current.manoeuvre_geo_feedback_count=1;
+        current.manoeuvre_alert_closed=!event.local_vessels_omitted&&event.local_vessels.every(v=>v.normal_manoeuvre_at);
+        if(current.manoeuvre_alert_closed)current.active=current.active.filter(e=>e!==event);
       }
       if(body.action==="reset")current.active=current.active.filter(e=>e!==event);
       response={evidence:current};
@@ -270,6 +281,7 @@ CONTROLLER_TEST = """
     assert(requests.filter(([route,body])=>route==="inspect"&&body.question).length===0,"Overview invoked inference");
     assert(by("local-ai-settings-view").hidden,"Settings initially visible");
     go("settings");
+    for(const details of document.querySelectorAll("#local-ai-settings-view > details"))details.open=true;
     assert(by("local-ai-backend-summary").textContent.includes("Auto · Vulkan GPU preferred"),"Header must report tested GPU preference");
     assert(by("local-ai-backend-engine").textContent==="llama.cpp · Auto · Vulkan GPU preferred","Engine must reflect Auto preference");
     assert(by("local-ai-status").textContent.includes("Last analysis: 5 s · Vulkan GPU"),"Actual last analysis backend missing");
@@ -284,6 +296,7 @@ CONTROLLER_TEST = """
     geoRefresh.click();
     await until(()=>by("local-ai-geography-status").textContent.includes("Refresh failed")&&!geoToggle.disabled,"Map refresh failure not clearly displayed");
     assert(geoRefresh.disabled&&by("local-ai-geography-mapped").textContent==="386","Failed refresh must retain saved features and cooldown");
+    assert(by("local-ai-hazard-map-status").textContent.includes("Map provider timed out"),"Geometry failure reason missing");
     geoToggle.click();
     await until(()=>by("local-ai-geography-state").textContent==="Paused"&&!geoToggle.disabled,"Map pause not reflected");
     assert(geoToggle.textContent==="Resume map import"&&by("local-ai-geography-mapped").textContent==="386 (saved)","Paused saved data must be visible");
@@ -291,6 +304,15 @@ CONTROLLER_TEST = """
     geoToggle.click();
     await until(()=>by("local-ai-geography-state").textContent==="Ready"&&!geoToggle.disabled,"Saved map features not restored immediately");
     assert(by("local-ai-geography-mapped").textContent==="386"&&geoRefresh.disabled,"Resume must restore data without bypassing cooldown");
+    const adaptive=by("local-ai-adaptive-toggle");
+    assert(!adaptive.disabled&&adaptive.textContent==="Enable adaptive coverage","Adaptive opt-in missing");
+    adaptive.click();
+    await until(()=>adaptive.textContent==="Disable adaptive coverage"&&!adaptive.disabled,"Adaptive enable failed");
+    assert(by("local-ai-adaptive-status").textContent.includes("2/16 selected")&&by("local-ai-adaptive-status").textContent.includes("1 with structures and land/water data"),"Adaptive coverage progress missing");
+    adaptive.click();
+    await until(()=>adaptive.textContent==="Enable adaptive coverage"&&!adaptive.disabled,"Adaptive disable failed");
+    assert(by("local-ai-geography-state").textContent==="Ready","Adaptive disable must retain base map");
+
     const device=by("local-ai-device");
     for(const [mode,label] of [["cpu","CPU"],["vulkan","Vulkan GPU"],["auto","Auto · Vulkan GPU preferred"]]){
       device.value=mode;
@@ -329,6 +351,7 @@ CONTROLLER_TEST = """
     await until(()=>by("local-ai-inspect-data").textContent.includes("Scheduled confirmation counts unchanged"),"Recheck inline result missing");
     await until(()=>!document.querySelector('.ai-subnav [data-ai-view="settings"]').disabled,"Recheck locked navigation");
     go("settings");
+    for(const details of document.querySelectorAll("#local-ai-settings-view > details"))details.open=true;
     const clear=by("local-ai-geography-clear");
     await until(()=>!clear.disabled&&!clear.hidden,"Behaviour reset not visible in Settings");
     clear.click();
@@ -349,7 +372,7 @@ CONTROLLER_TEST = """
     current.checks.ais_course={title:openEpisode.title,state:"bad",presentation:"threshold",severity:"warning",detail:"Course change",consecutive:1};
     go("overview");
     await until(()=>by("local-ai-overview-alerts").querySelector('[data-alert-id="open-test"]'),"Open alert missing on Overview");
-    const card=()=>by("local-ai-overview-alerts").querySelector('[data-alert-id="open-test"]');
+    const card=()=>by("local-ai-overview-alerts").querySelector("[data-alert-id]");
     assert(card().textContent.includes("TEST CARGO"),"Opening vessel evidence missing");
     assert(!card().querySelector("details").open,"Overview diagnostics must be collapsed");
     document.querySelector('[data-ai-overview-status="maritime"]').closest("button").click();
@@ -373,10 +396,16 @@ CONTROLLER_TEST = """
       assert(hint?.textContent.includes(word),"Visible action explanation missing: "+action);
     }
     card().querySelector('[data-anomaly-action="normal_manoeuvre"]').click();
-    await until(()=>card()?.textContent.includes("Normal manoeuvre saved"),"Normal manoeuvre feedback missing");
-    assert(card().querySelector(".ai-alert-action-feedback").textContent.includes("Alert remains open"),"Normal manoeuvre result must explain effect");
-    assert(card().querySelector(".ai-alert-action-feedback").textContent.includes("1/3"),"Learning progress missing");
+    await until(()=>by("local-ai-overview-alerts").hidden,"Alert block remains after Normal manoeuvre");
+    const approvalStatus=by("local-ai-overview-action-status").textContent;
+    assert(approvalStatus.includes("Alert closed")&&approvalStatus.includes("1/3"),"Approval closure / learning progress missing");
     assert(requests.filter(([route,b])=>route==="anomaly-action"&&b.action==="normal_manoeuvre").length===1,"One click must record once");
+    // Open a separate fresh episode to check the other actions independently.
+    const extraEpisode={...oldEpisode,id:"extra-test",local_vessels:oldEpisode.local_vessels.map(v=>({...v,normal_manoeuvre_at:null}))};
+    current.active=[extraEpisode];
+    await until(()=>!document.querySelector('.ai-subnav [data-ai-view="ask"]').disabled,"Navigation locked after approval");
+    go("ask");await until(()=>!by("local-ai-ask-view").hidden,"Ask navigation failed");
+    go("overview");await until(()=>card()?.dataset.alertId==="extra-test","Fresh alert missing");
     await until(()=>!card()?.querySelector('[data-anomaly-action="acknowledge"]').disabled,"Action still locked");
     card().querySelector('[data-anomaly-action="acknowledge"]').click();
     await until(()=>card()?.textContent.includes("Acknowledged"),"Acknowledge missing");

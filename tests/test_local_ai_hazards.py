@@ -1,0 +1,376 @@
+"""Offline geometry, distinct-report maritime hazard and rollback regressions."""
+import io
+import json
+import math
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from core import local_ai_anomaly as anomaly
+from core import local_ai_hazards as hazards
+from core import local_ai_hazard_map as geom
+from core import local_ai_zones as zones
+from core import local_ai_voice as voice
+
+LAT,LON=51.9,4.3
+ID="244000001"
+OTHER="244000002"
+BBOX=[51.8,4.1,52.0,4.5]
+
+def coord(x,y):
+    return [LAT+y/geom.METRES,LON+x/(geom.METRES*math.cos(math.radians(LAT)))]
+
+def point(t,x,y,speed=8,cog=90,name="EXAMPLE",profile="cargo",heading=None,dims=None):
+    lat,lon=coord(x,y)
+    return (t,speed,cog,lat,lon,name,heading,profile,dims)
+
+def shape(kind,xy):
+    points=[coord(x,y) for x,y in xy]
+    return {"kind":kind,"points":points,"ring":len(points)>=4 and points[0]==points[-1]}
+
+def rectangle(kind,x1,y1,x2,y2):
+    return shape(kind,[(x1,y1),(x2,y1),(x2,y2),(x1,y2),(x1,y1)])
+
+def stop(name="EXAMPLE",east=True,offset=0,t=100,profile="cargo",speed=8,dims=None):
+    sign=1 if east else -1
+    cog=90 if east else 270
+    return [point(t,offset-sign*400,0,speed,cog,name,profile,cog,dims),
+            point(t+60,offset-sign*200,0,speed,cog,name,profile,cog,dims),
+            point(t+120,offset,0,.2,cog,name,profile,cog,dims),
+            point(t+180,offset,0,.2,cog,name,profile,cog,dims),
+            point(t+240,offset,0,.2,cog,name,profile,cog,dims)]
+
+def evaluate(rows,maps=None,other=None,geography=None):
+    history={}
+    for i,p in enumerate(rows):
+        obs={ID:p}
+        if other:
+            obs[OTHER]=other[i]
+        old=history
+        _,history=anomaly.navigation_checks(old,obs,p[0])
+        checks=hazards.checks(old,history,obs,p[0],maps,geography)
+    return checks,history
+
+class HazardGeometryTests(unittest.TestCase):
+    def test_explicit_geometry_only_and_region_privacy(self):
+        def way(tags,xy):
+            return {"type":"way","tags":tags,"geometry":[dict(zip(("lat","lon"),coord(x,y))) for x,y in xy]}
+        fixture={"elements":[
+            dict(type="node",tags={"bridge:support":"pier"},lat=LAT,lon=LON),
+            way({"bridge":"yes"},[(0,0),(0,100)]), # bridge deck not a pier
+            way({"man_made":"quay"},[(0,0),(0,100)]),
+            way({"natural":"water","water":"lock"},[(0,0),(50,0),(50,100),(0,100),(0,0)]),
+            way({"waterway":"lock_gate"},[(0,0),(50,0)]),
+            dict(type="node",tags={"waterway":"lock_gate"},lat=LAT,lon=LON), # not a mapped gate width
+            {"type":"way","tags":{"man_made":"quay"},"center":{"lat":LAT,"lon":LON}},
+            way({"natural":"water","water":"lock"},[(0,0),(50,0),(50,100)]), # unclosed
+        ]}
+        payload=json.dumps(fixture).encode()
+        with patch.object(geom,"urlopen",return_value=io.BytesIO(payload)) as fetch:
+            rows=geom.download(BBOX,"structures")
+            self.assertEqual([r["kind"] for r in rows],["Bridge pier","Quay","Lock boundary","Lock gate"])
+            query=fetch.call_args.args[0].data.decode()
+            self.assertNotIn(ID,query)
+            self.assertNotIn("center",query)
+        area={"elements":[way({"landuse":"residential"},[(0,0),(100,0),(100,100),(0,100),(0,0)]),
+                          way({"natural":"water"},[(0,0),(50,0),(50,50),(0,50),(0,0)]),
+                          way({"landuse":"industrial"},[(0,0),(50000,0),(50000,100),(0,0)])]}
+        self.assertEqual([r["kind"] for r in geom.parse(json.dumps(area),BBOX,"areas")],["Mapped land use","Mapped water"])
+        with self.assertRaises(ValueError):
+            geom.parse('{"remark":"timeout","elements":[]}',BBOX,"areas")
+        self.assertEqual(geom.region({"configured":True,"latitude":51.91234,"longitude":4.34123}),
+                         geom.region({"configured":True,"latitude":51.91235,"longitude":4.34124}))
+        self.assertIsNone(geom.region({"configured":False}))
+
+    def test_area_download_splits_and_deduplicates_whole_polygons(self):
+        from urllib.parse import parse_qs
+        # The ring crosses the central boundary, but is wholly inside the original region.
+        row=rectangle("Mapped water",-200,-200,200,200)
+        item={"type":"way","tags":{"natural":"water"},
+              "geometry":[dict(zip(("lat","lon"),p)) for p in row["points"]]}
+        payload=json.dumps({"elements":[item]}).encode()
+        with patch.object(geom,"urlopen",side_effect=lambda *a,**kw:io.BytesIO(payload)) as fetch:
+            self.assertEqual(geom.download(BBOX,"areas"),[row])
+            self.assertEqual(fetch.call_count,4)
+            queries=[parse_qs(call.args[0].data.decode())["data"][0] for call in fetch.call_args_list]
+            self.assertEqual(len(set(queries)),4)
+            self.assertTrue(all('out geom' in query and 'natural' in query and 'landuse' in query for query in queries))
+
+    def test_partial_area_failure_preserves_cache_and_reports_reason(self):
+        from urllib.error import HTTPError
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); now=1800000000
+            area=rectangle("Mapped water",-200,-200,200,200)
+            zones.configure(root,True)
+            zones.atomic_json(geom.path_for(root,"areas"),{"region":BBOX,"updated_epoch":now-100,"features":[area]})
+            zones.atomic_json(geom.path_for(root,"structures"),{"region":BBOX,"updated_epoch":now,"features":[]})
+            old=geom.path_for(root,"areas").read_bytes()
+            empty=json.dumps({"elements":[]}).encode()
+            responses=[io.BytesIO(empty),io.BytesIO(empty),HTTPError("private",504,"",{},None),TimeoutError()]
+            with patch.object(geom,"home_region",return_value=BBOX),patch.object(geom.time,"time",return_value=now), \
+                    patch.object(geom.threading,"Thread") as thread,patch.dict(geom._attempts,{},clear=True), \
+                    patch.dict(geom._errors,{},clear=True),patch.object(geom,"urlopen",side_effect=responses):
+                geom.schedule(root,force=True)
+                thread.call_args.kwargs["target"]()
+                # Structures consumed first response, first area part second.
+                self.assertEqual(geom.path_for(root,"areas").read_bytes(),old)
+                status=geom.status(root,now)
+                self.assertEqual(status["states"]["areas"],"cached; refresh failed")
+                self.assertEqual(status["errors"]["areas"],"Map provider timed out")
+                self.assertEqual(status["retry_seconds"],geom.RETRY)
+                self.assertEqual(status["counts"]["areas"],1)
+
+    def test_dense_area_accepts_four_complete_parts_and_reopens_cache(self):
+        # Scale the limits down to exercise all three old aggregate limits
+        # without requiring a multi-megabyte fixture. Every part is valid.
+        rows=[rectangle("Mapped water",x,-10,x+5,10) for x in range(0,160,20)]
+        parts=[rows[i:i+2] for i in range(0,len(rows),2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); now=1800000000
+            zones.configure(root,True)
+            zones.atomic_json(geom.path_for(root,"structures"),{"region":BBOX,"updated_epoch":now,"features":[]})
+            with patch.object(geom,"MAX_FEATURES",3),patch.object(geom,"MAX_VERTICES",20), \
+                    patch.object(geom,"MAX_BYTES",1000),patch.object(geom,"home_region",return_value=BBOX), \
+                    patch.object(geom.time,"time",return_value=now),patch.object(geom,"_download_part",side_effect=parts), \
+                    patch.object(geom.threading,"Thread") as thread,patch.dict(geom._attempts,{},clear=True):
+                geom.schedule(root)
+                thread.call_args.kwargs["target"]()
+                self.assertGreater(len(rows),geom.MAX_FEATURES)
+                self.assertGreater(sum(len(r["points"]) for r in rows),geom.MAX_VERTICES)
+                self.assertGreater(geom.path_for(root,"areas").stat().st_size,geom.MAX_BYTES)
+                self.assertLessEqual(geom.path_for(root,"areas").stat().st_size,geom.cache_byte_limit("areas"))
+                # Same complete region, all polygon vertices, persisted and
+                # available to analyses after a new cache read.
+                geom._read.cache_clear()
+                index=geom.active(root,now)["areas"]
+                self.assertEqual(len(index.rows),8)
+                for actual,expected in zip(index.rows,rows):
+                    self.assertIsInstance(actual["points"],geom.PackedPoints)
+                    self.assertEqual(list(actual["points"]),[tuple(p) for p in expected["points"]])
+                    self.assertEqual(actual["points"][1:3],[tuple(p) for p in expected["points"][1:3]])
+                self.assertEqual(hazards.area_class(index,point(now,2,0)),"water")
+                self.assertEqual(geom.status(root,now)["counts"]["areas"],8)
+                self.assertEqual(geom.status(root,now)["states"]["areas"],"ready")
+
+    def test_full_size_dense_provider_responses_exceed_old_total_limits(self):
+        # Four legitimate responses, each below provider limits, together
+        # exceed both of the original aggregate limits.
+        responses=[]
+        for part in range(4):
+            items=[]
+            for i in range(1000):
+                x=(i%40)*30+(3000 if part%2 else -3000)
+                y=(i//40)*30+(3000 if part//2 else -3000)
+                ring=[coord(x+4*math.cos(j*math.tau/24),y+4*math.sin(j*math.tau/24)) for j in range(24)]
+                ring.append(ring[0])
+                items.append({"type":"way","tags":{"natural":"water"},
+                              "geometry":[{"lat":lat,"lon":lon} for lat,lon in ring]})
+            payload=json.dumps({"elements":items}).encode()
+            self.assertLess(len(payload),geom.MAX_BYTES)
+            responses.append(io.BytesIO(payload))
+        with patch.object(geom,"urlopen",side_effect=responses) as fetch:
+            rows=geom.download(BBOX,"areas")
+            self.assertEqual(fetch.call_count,4)
+        self.assertEqual(len(rows),4000)
+        self.assertEqual(sum(len(r["points"]) for r in rows),100000)
+        self.assertGreater(len(rows),geom.MAX_FEATURES)
+        self.assertGreater(sum(len(r["points"]) for r in rows),geom.MAX_VERTICES)
+
+    def test_combined_area_limit_rejects_all_parts(self):
+        # Four-way aggregate guard remains a backstop, even if a future
+        # source accidentally returns more than the per-part contract.
+        rows=[rectangle("Mapped water",x,-10,x+5,10) for x in range(0,260,20)]
+        with patch.object(geom,"_download_part",side_effect=[rows[:3],rows[3:6],rows[6:9],rows[9:]]),patch.object(geom,"MAX_FEATURES",3):
+            with self.assertRaisesRegex(geom.GeometryError,"Combined map geometry"):
+                geom.download(BBOX,"areas")
+        with patch.object(geom,"MAX_FEATURES",3),patch.object(geom,"MAX_VERTICES",20),patch.object(geom,"MAX_BYTES",1000):
+            self.assertEqual(geom.cache_limits("structures"),(3,20,1000))
+            self.assertEqual(geom.cache_limits("areas"),(12,80,4000))
+            # The provider response limits still apply individually.
+            with self.assertRaisesRegex(geom.GeometryError,"response exceeds feature limit"):
+                geom.parse(json.dumps({"elements":[{}]*4}),BBOX,"areas")
+
+    def test_map_cache_separate_pause_expiry_and_retries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); now=1800000000
+            points=[shape("Bridge pier",[(0,0)])]
+            areas=[rectangle("Mapped land use",-500,-500,500,500)]
+            with patch.object(geom,"home_region",return_value=BBOX),patch.object(geom.time,"time",return_value=now), \
+                    patch.object(geom,"download",side_effect=[points,areas]) as download, \
+                    patch.object(geom.threading,"Thread") as thread,patch.dict(geom._attempts,{},clear=True):
+                zones.configure(root,True)
+                geom.schedule(root)
+                self.assertEqual(thread.call_count,1)
+                thread.call_args.kwargs["target"]()
+                self.assertEqual(download.call_count,2)
+                self.assertEqual(set(geom.active(root,now)),{"structures","areas"})
+                self.assertEqual(geom.status(root,now)["counts"],{"structures":1,"areas":1})
+                geom.schedule(root,force=True)
+                self.assertEqual(thread.call_count,1)
+                zones.configure(root,False)
+                self.assertFalse(geom.active(root,now))
+                self.assertTrue(geom.path_for(root,"structures").exists())
+                zones.configure(root,True)
+                self.assertFalse(geom.active(root,now+geom.MAX_AGE+1))
+                with patch.object(geom,"home_region",return_value=[52,4,53,5]):
+                    self.assertFalse(geom.active(root,now))
+
+    def test_real_offsets_only_not_illustrative(self):
+        raw={"mmsi":ID,"shipname":"TEST","lat":LAT,"lon":LON,"shiptype":70,"speed":8,"cog":90,
+             "heading":90,"validated":1,"last_signal":10,"to_bow":30,"to_stern":10,"to_port":4,"to_starboard":4}
+        obs=anomaly.motion_observations([raw],100,navigation=True)
+        self.assertEqual(obs[ID][8],(30,10,4,4))
+        for changed in (dict(raw,heading=511),dict(raw,to_bow=-1),dict(raw,to_port=0,to_starboard=0)):
+            self.assertIsNone(anomaly.motion_observations([changed],100,navigation=True)[ID][8])
+        p=point(100,0,0,heading=90,dims=(30,10,4,4))
+        pier=shape("Bridge pier",[(32,0)])
+        self.assertAlmostEqual(geom.object_gap(pier,p),2,delta=.1)
+        self.assertAlmostEqual(geom.object_gap(pier,p[:8]),32,delta=.1)
+
+class HazardDetectionTests(unittest.TestCase):
+    def test_persistent_circles_and_erratic_not_single_turn(self):
+        circles=[]
+        for i in range(13):
+            angle=math.radians(i*60)
+            circles.append(point(100+i*60,100*math.sin(angle),100*math.cos(angle),3.3,(90+i*60)%360))
+        checks,_=evaluate(circles)
+        self.assertEqual(checks["ais_persistent_turn"]["state"],"bad")
+        self.assertIn("Two coherent near-return",checks["ais_persistent_turn"]["local_vessels"][0]["measurement"])
+        self.assertNotEqual(evaluate(circles[:7])[0]["ais_persistent_turn"]["state"],"bad")
+        # A bad reception jump or missing COG cannot confirm a second loop.
+        bad=list(circles);bad[6]=point(460,20000,20000,3.3,90)
+        self.assertNotEqual(evaluate(bad)[0]["ais_persistent_turn"]["state"],"bad")
+        zigzag=[];x=y=0
+        for i,course in enumerate((0,90,0,90,0,90)):
+            zigzag.append(point(100+60*i,x,y,8,course))
+            x+=200*math.sin(math.radians(course));y+=200*math.cos(math.radians(course))
+        self.assertEqual(evaluate(zigzag)[0]["ais_erratic_course"]["state"],"bad")
+        self.assertNotEqual(evaluate(zigzag[:4])[0]["ais_erratic_course"]["state"],"bad")
+        straight=[point(100+i*60,i*200,0,8,90) for i in range(13)]
+        self.assertEqual(evaluate(straight)[0]["ais_persistent_turn"]["state"],"ok")
+        self.assertEqual(evaluate(straight)[0]["ais_erratic_course"]["state"],"ok")
+
+    def test_water_taxi_course_information_does_not_disable_hazards(self):
+        circles=[]
+        for i in range(13):
+            angle=math.radians(i*60)
+            circles.append(point(100+i*60,100*math.sin(angle),100*math.cos(angle),3.3,(90+i*60)%360,profile="watertaxi"))
+        self.assertEqual(evaluate(circles)[0]["ais_persistent_turn"]["state"],"bad")
+        zigzag=[];x=y=0
+        for i,course in enumerate((0,90,0,90,0,90)):
+            zigzag.append(point(100+60*i,x,y,8,course,profile="watertaxi"))
+            x+=200*math.sin(math.radians(course));y+=200*math.cos(math.radians(course))
+        self.assertEqual(evaluate(zigzag)[0]["ais_erratic_course"]["state"],"bad")
+        land=rectangle("Mapped land use",-500,-500,500,500)
+        rows=[point(100+i*60,-200+i*200,0,profile="watertaxi") for i in range(3)]
+        self.assertEqual(evaluate(rows,{"areas":geom.Index([land])})[0]["ais_land_track"]["state"],"bad")
+        taxi=stop(profile="watertaxi")
+        self.assertEqual(evaluate(taxi,{"structures":geom.Index([shape("Bridge pier",[(5,0)])])})[0]["ais_structure_contact"]["state"],"bad")
+        self.assertEqual(evaluate(taxi,other=stop("PEER",east=False,offset=15))[0]["ais_vessel_contact"]["state"],"bad")
+
+    def test_land_observed_positions_not_interpolated_crossing(self):
+        land=rectangle("Mapped land use",-500,-500,500,500)
+        rows=[point(100+i*60,-200+i*200,0) for i in range(3)]
+        maps={"areas":geom.Index([land])}
+        checks,_=evaluate(rows,maps)
+        self.assertEqual(checks["ais_land_track"]["state"],"bad")
+        self.assertEqual(evaluate(rows,{})[0]["ais_land_track"]["state"],"unknown")
+        conflict={"areas":geom.Index([land,rectangle("Mapped water",-50,-50,50,50)])}
+        self.assertNotEqual(evaluate(rows,conflict)[0]["ais_land_track"]["state"],"bad")
+        crossed=[point(100+i*60,-600+i*600,0,20) for i in range(3)]
+        self.assertNotEqual(evaluate(crossed,maps)[0]["ais_land_track"]["state"],"bad")
+        # Cached points and teleport-like coordinates are not corroboration.
+        self.assertNotEqual(evaluate([rows[0],rows[0],rows[0]],maps)[0]["ais_land_track"]["state"],"bad")
+        jumped=[rows[0],point(160,0,490,3,90),rows[2]]
+        self.assertNotEqual(evaluate(jumped,maps)[0]["ais_land_track"]["state"],"bad")
+
+    def test_budget_and_disabled_map_are_not_normal_observations(self):
+        rows=[point(100+i*60,-200+i*200,0) for i in range(3)]
+        maps={"areas":geom.Index([rectangle("Mapped land use",-500,-500,500,500)])}
+        with patch.object(hazards,"MAP_AREA_WORK",0):
+            check=evaluate(rows,maps)[0]["ais_land_track"]
+        self.assertEqual(check["state"],"hold")
+        self.assertEqual(anomaly.check_presentation("ais_land_track",
+            {"state":"unknown","detail":"Optional hazard geometry is disabled or paused"},{}, "monitoring"),"standby")
+
+    def test_structures_perpendicular_approach_and_confirmed_stop(self):
+        rows=stop()
+        for row in (shape("Bridge pier",[(5,0)]),
+                    shape("Quay",[(5,-100),(5,100)]),
+                    rectangle("Lock boundary",-1000,-100,5,100),
+                    shape("Lock gate",[(5,-100),(5,100)])):
+            maps={"structures":geom.Index([row])}
+            with self.subTest(kind=row["kind"]):
+                checks,_=evaluate(rows,maps)
+                self.assertEqual(checks["ais_structure_contact"]["state"],"bad")
+                self.assertIn(row["kind"].lower(),checks["ais_structure_contact"]["local_vessels"][0]["measurement"])
+                self.assertNotEqual(evaluate(rows[:-1],maps)[0]["ais_structure_contact"]["state"],"bad")
+        parallel={"structures":geom.Index([shape("Quay",[(-500,5),(100,5)])])}
+        self.assertNotEqual(evaluate(rows,parallel)[0]["ais_structure_contact"]["state"],"bad")
+        far={"structures":geom.Index([shape("Bridge pier",[(150,0)])])}
+        self.assertNotEqual(evaluate(rows,far)[0]["ais_structure_contact"]["state"],"bad")
+        self.assertEqual(evaluate(rows,{})[0]["ais_structure_contact"]["state"],"unknown")
+        self.assertNotEqual(evaluate(stop(speed=4),{"structures":geom.Index([shape("Bridge pier",[(5,0)])])})[0]["ais_structure_contact"]["state"],"bad")
+        # Reliable true-heading antenna offsets expand evidence to the bow;
+        # neither a guessed centre nor a model size is substituted.
+        maps={"structures":geom.Index([shape("Bridge pier",[(32,0)])])}
+        self.assertNotEqual(evaluate(rows,maps)[0]["ais_structure_contact"]["state"],"bad")
+        self.assertEqual(evaluate(stop(dims=(30,10,4,4)),maps)[0]["ais_structure_contact"]["state"],"bad")
+
+    def test_shoreline_stop_not_grounding_and_terminal_context(self):
+        rows=stop(speed=9)
+        maps={"areas":geom.Index([rectangle("Mapped water",-1000,-200,5,200)])}
+        check=evaluate(rows,maps)[0]["ais_structure_contact"]
+        self.assertEqual(check["state"],"bad")
+        self.assertIn("shoreline stop",check["local_vessels"][0]["measurement"])
+        terminal=zones.Context([{"kind":"Ferry terminal","name":"TERMINAL","lat":LAT,"lon":LON}])
+        self.assertNotEqual(evaluate(rows,maps,geography=terminal)[0]["ais_structure_contact"]["state"],"bad")
+
+    def test_pair_requires_two_converging_tracks_and_simultaneous_stops(self):
+        left=stop("LEFT",east=True,offset=-5)
+        right=stop("RIGHT",east=False,offset=5)
+        check=evaluate(left,other=right)[0]["ais_vessel_contact"]
+        self.assertEqual(check["state"],"bad")
+        self.assertEqual({v["mmsi"] for v in check["local_vessels"]},{ID,OTHER})
+        self.assertNotEqual(evaluate(left)[0]["ais_vessel_contact"]["state"],"bad")
+        self.assertNotEqual(evaluate(left,other=stop("PARALLEL",east=True,offset=5))[0]["ais_vessel_contact"]["state"],"bad")
+        self.assertNotEqual(evaluate(left,other=stop("LATE",east=False,offset=5,t=131))[0]["ais_vessel_contact"]["state"],"bad")
+        self.assertNotEqual(evaluate(left,other=stop("FAR",east=False,offset=200))[0]["ais_vessel_contact"]["state"],"bad")
+        self.assertNotEqual(evaluate(left[:-1],other=right[:-1])[0]["ais_vessel_contact"]["state"],"bad")
+
+    def test_monitor_alert_replay_voice_private_and_rollback_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); monitor=anomaly.Monitor(root)
+            zones.configure(root,True)
+            items=stop()
+            maps={"structures":geom.Index([shape("Bridge pier",[(5,0)])])}
+            with patch.object(geom,"active",return_value=maps),patch.object(anomaly,"collect",side_effect=[
+                    {"_navigation_observations":{ID:p},"_motion_observations":{ID:p}} for p in items]):
+                for p in items:
+                    monitor.tick(lambda:True,now=p[0])
+            data=monitor.snapshot()
+            event=next(e for e in data["active"] if e["rule"]=="ais_structure_contact")
+            self.assertEqual(event["local_vessels"][0]["mmsi"],ID)
+            self.assertEqual(anomaly.load(root)["active"]["ais_structure_contact"],event)
+            self.assertNotIn(ID,str(anomaly.model_evidence(data)))
+            self.assertNotIn(ID,str(anomaly.memory.snapshot(root)))
+            published=json.loads((root/anomaly.SOURCE).read_text())
+            self.assertNotIn("ais_structure_contact",published["active"])
+            self.assertIn("ais_structure_contact",published[anomaly.HAZARD_EXTENSION]["active"])
+            self.assertTrue(all(e["rule"] not in hazards.RULES for e in published["history"]))
+            # Simulate previous release rewriting its normal top-level state.
+            published["mqtt"]=True
+            (root/anomaly.SOURCE).write_text(json.dumps(published))
+            restored=anomaly.load(root)
+            self.assertTrue(restored["mqtt"])
+            self.assertIn("ais_structure_contact",restored["active"])
+            with patch.object(anomaly,"instance",return_value=monitor):
+                feed=anomaly.feed_snapshot(root,"maritime",now=340)
+            self.assertTrue(any(r["rule"]=="ais_structure_contact" and r["local_vessels"] for r in feed["entries"]))
+            self.assertTrue(voice.named_phrase(event,"nl"))
+            events=voice.snapshot(root,data,{"ais":True},now=340)["events"]
+            self.assertTrue(any(e["code"]=="ais_structure_contact_opened" for e in events))
+            self.assertIn("ais_structure_contact_cleared",voice.phrases("nl"))
+            with self.assertRaises(ValueError):
+                monitor.normal_manoeuvre("ais_structure_contact",event["id"],0,now=341)

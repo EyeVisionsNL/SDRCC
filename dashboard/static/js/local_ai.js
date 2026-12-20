@@ -658,6 +658,37 @@
         "Waiting for map download."+retryText;
     }
     by("local-ai-geography-status").textContent=message;
+    const mapSummary=by("local-ai-geography-summary");
+    if(mapSummary){
+      const h=g?.hazards;
+      const failure=ready&&g.enabled&&(g.status==="failed"||Object.values(h?.states||{}).some(v=>v.includes("failed")));
+      const geometryReady=ready&&g.enabled&&h?.states?.areas==="ready"&&h?.states?.structures==="ready";
+      mapSummary.textContent=failure?"Map data incomplete":geometryReady?"Map geometry ready":labels[state]||"Unavailable";
+      mapSummary.dataset.state=failure?"attention":geometryReady?"ready":"";
+    }
+    const geometry=by("local-ai-hazard-map-status");
+    if(geometry){
+      const h=g?.hazards;
+      geometry.textContent=ready&&h? "Hazard geometry · Structures: "+(h.states?.structures||"Unavailable")+" ("+(h.counts?.structures||0)+") · Land/water areas: "+(h.states?.areas||"Unavailable")+" ("+(h.counts?.areas||0)+")"+(h.retry_seconds>0?" · Retry in "+Math.ceil(h.retry_seconds/60)+" min":""):"Hazard geometry status unavailable.";
+      if(ready&&h?.errors){
+        const errors=[["Structures",h.errors.structures],["Land/water",h.errors.areas]].filter(([,reason])=>reason);
+        if(errors.length)geometry.textContent+=" · "+errors.map(([name,reason])=>name+": "+reason).join(" · ");
+      }
+    }
+    const adaptiveToggle=by("local-ai-adaptive-toggle");
+    const adaptiveStatus=by("local-ai-adaptive-status");
+    const adaptive=g?.adaptive;
+    if(adaptiveToggle&&adaptiveStatus){
+      adaptiveToggle.textContent=adaptive?.enabled?"Disable adaptive coverage":"Enable adaptive coverage";
+      adaptiveToggle.disabled=busy||!ready||!adaptive||(!g?.enabled&&!adaptive.enabled);
+      const stateLabels={off:"Disabled",paused:"Paused with regional map import",no_home:"Home Position required",
+        learning:"Learning reception coverage",downloading:"Downloading selected tile",waiting:"Waiting for tile downloads",ready:"Selected geometry cached"};
+      adaptiveStatus.textContent=ready&&adaptive?
+        (stateLabels[adaptive.state]||"Unavailable")+" · "+adaptive.observed+" observed tiles · "+adaptive.selected+"/"+adaptive.limit+" selected · "+adaptive.ready+" with structures and land/water data · "+adaptive.points+" with extra map points"+
+        (adaptive.failed?" · "+adaptive.failed+" tile download(s) failed; retry later":"")+
+        (adaptive.retry_seconds?" · Next download slot in "+Math.ceil(adaptive.retry_seconds/60)+" min":""):
+        "Adaptive map coverage unavailable.";
+    }
     geographyToggle.textContent=g?.enabled?"Pause map import":g?.cache_available?"Resume map import":"Enable regional map import";
     geographyToggle.disabled=busy||!ready;
     geographyRefresh.hidden=!g?.enabled;
@@ -691,12 +722,15 @@
         action==="clear_manoeuvre_learning"?"Learned vessel and location behaviour cleared. Map data and Station Memory retained.":
         action==="enable_maritime_zones"?(data.evidence?.maritime_geography?.cache_available?"Map import resumed. Saved regional features available.":"Map import enabled. Check the download status above."):
         action==="disable_maritime_zones"?"Map import paused. Saved map and learned behaviour retained.":
+        action==="enable_adaptive_coverage"?"Adaptive coverage enabled. Repeated AIS observations select additional map tiles.":
+        action==="disable_adaptive_coverage"?"Adaptive coverage disabled. The original regional map remains available.":
         "Map refresh requested. Check the download status above."};
     }catch(error){geographyActionFeedback={state:"error",message:String(error.message||error)};}
     finally{epoch++;pending=false;lastOverviewRead=0;render();schedule();void readOverview();}
   }
   geographyToggle?.addEventListener("click",()=>geographyAction(overviewData?.maritime_geography?.enabled?"disable_maritime_zones":"enable_maritime_zones"));
   geographyRefresh?.addEventListener("click",()=>geographyAction("refresh_maritime_zones"));
+  by("local-ai-adaptive-toggle")?.addEventListener("click",()=>geographyAction(overviewData?.maritime_geography?.adaptive?.enabled?"disable_adaptive_coverage":"enable_adaptive_coverage"));
   geographyClear?.addEventListener("click",()=>showGeographyClear(geographyClearPanel.hidden));
   geographyClearCancel?.addEventListener("click",()=>{showGeographyClear(false);geographyClear.focus();});
   geographyClearText?.addEventListener("input",()=>paintGeography(snapshot,pending||!snapshot||snapshot.busy));
@@ -717,10 +751,13 @@
     if(action==="recheck")return "Read fresh diagnostics without closing alerts or advancing scheduled checks.";
     if(action==="normal_manoeuvre"){
       const vessel=event?.local_vessels?.[index];
-      if(vessel?.normal_manoeuvre_at)return "Feedback saved for this vessel. The alert stays open.";
+      const remaining=(event?.local_vessels||[]).filter((v,i)=>i!==index&&!v.normal_manoeuvre_at).length;
+      const closes=!remaining&&!event?.local_vessels_omitted;
+      if(vessel?.normal_manoeuvre_at)return closes?"Close this reviewed alert without adding another learning example.":"Feedback saved for this vessel; other examples remain.";
+      const effect=closes?" Closes this alert; monitoring continues.":" Other unreviewed examples remain open.";
       if(event?.rule==="ais_motion"||!vessel?.name||!vessel?.manoeuvre_sample?.profile||vessel.manoeuvre_sample.profile==="unknown"||!Number.isInteger(vessel?.manoeuvre_approach_cog)||vessel.manoeuvre_approach_cog<0||vessel.manoeuvre_approach_cog>=360)
-        return "Record a normal manoeuvre note. The alert stays open; no eligible learning sample.";
-      return "Save a learning example if eligible. 3 independent similar approvals needed; alert stays open.";
+        return "Record a normal manoeuvre note; no eligible learning sample."+effect;
+      return "Save a learning example if eligible. 3 independent similar approvals needed."+effect;
     }
     return "";
   }
@@ -781,7 +818,8 @@
       anomalyActionMessage=action==="normal_manoeuvre"?
         (data.evidence?.manoeuvre_feedback==="saved"?"Normal manoeuvre saved. Learning example recorded."+(Number.isInteger(data.evidence.manoeuvre_feedback_count)?" Vessel approvals: "+Math.min(data.evidence.manoeuvre_feedback_count,3)+"/3.":"")+(Number.isInteger(data.evidence.manoeuvre_geo_feedback_count)?" Location approvals (distinct vessels / windows): "+Math.min(data.evidence.manoeuvre_geo_feedback_count,3)+"/3.":""):
           data.evidence?.manoeuvre_feedback==="duplicate_window"?"Normal manoeuvre saved. Same 20-minute observation window; no additional learning credit.":
-          "Normal manoeuvre saved in Station Memory. No new learning example (legacy, speed drop or missing context).")+(vesselName?" Vessel: "+vesselName+".":"")+" Alert remains open.":
+          data.evidence?.manoeuvre_feedback==="already_saved"?"Normal manoeuvre already recorded.":
+          "Normal manoeuvre saved in Station Memory. No new learning example (legacy, speed drop or missing context).")+(vesselName?" Vessel: "+vesselName+".":"")+(data.evidence?.manoeuvre_alert_closed?" Alert closed. History and learning retained; monitoring continues.":event?.local_vessels_omitted?" Alert remains open: additional vessels were not retained for individual review. Reset alert closes the episode.":" Alert remains open until the other vessels are reviewed.") :
         action==="reset"?"Alert closed: "+(event?.title||"Alert")+". History and learned behaviour retained. Monitoring continues; not a repair.":action==="acknowledge"?"Alert marked as seen. It remains open and monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
       reportAlertAction(event,anomalyActionMessage,"success");
       if(view==="overview"){
@@ -879,7 +917,7 @@
     return replayPoll;
   }
   function vesselReplayRule(rule){
-    return ["ais_motion","ais_course","ais_loop","ais_consistency"].includes(rule);
+    return ["ais_motion","ais_course","ais_loop","ais_consistency","ais_persistent_turn","ais_erratic_course","ais_land_track","ais_structure_contact","ais_vessel_contact"].includes(rule);
   }
   function appendReplayActions(container,event){
     if(!aisAvailable||!vesselReplayRule(event.rule))return;
@@ -964,8 +1002,9 @@
       if(aisAvailable&&["ais_motion","ais_course","ais_loop"].includes(event.rule)){
         const vessels=event.local_vessels||[];
         vessels.forEach((v,index)=>{
-          const label=(v.normal_manoeuvre_at?"Normal manoeuvre saved":"Normal manoeuvre")+(vessels.length>1?" · "+(v.name||v.mmsi):"");
-          actions.append(alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at,index));
+          const closeReviewed=!!v.normal_manoeuvre_at&&!event.local_vessels_omitted&&vessels.every(row=>row.normal_manoeuvre_at);
+          const label=(closeReviewed?"Close reviewed alert":v.normal_manoeuvre_at?"Normal manoeuvre saved":"Normal manoeuvre")+(vessels.length>1?" · "+(v.name||v.mmsi):"");
+          actions.append(alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at&&!closeReviewed,index));
         });
       }
       card.append(actions);
@@ -1050,18 +1089,21 @@
     note("AIS raw input counters must be available and unchanged across three distinct intervals. Missing diagnostics or quiet traffic never trigger an automatic restart.");
     detailTable("Maritime observations · advisory alerts",["Check","Status","Observation"],
       ["ais_density","ais_motion","ais_course","ais_loop","ais_consistency"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,checkLabel(c),c.detail||"Not observed"];}));
+    detailTable("Maritime Hazard Awareness · retrospective AIS observations",["Observation","Status","Evidence"],
+      ["ais_persistent_turn","ais_erratic_course","ais_land_track","ais_structure_contact","ais_vessel_contact"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,checkLabel(c),c.detail||"Not observed"];})).classList.add("ai-hazard-table");
+    note("Repeated turns, mapped-land movement, structure/shoreline approach-and-stop patterns and paired vessel stops are observational warnings. Missing data or geometry is not proof of safe passage. No impact, grounding, steering defect, collision prediction or navigational decision is verified. View retained vessel evidence and replay in the alert.");
     const course=data.checks?.ais_course||{};
     const motion=data.checks?.ais_motion||{};
     const contexts=course.manoeuvre_counts;
     const stops=motion.manoeuvre_counts;
     if((contexts || stops) && data.status==="monitoring"){
       const contextLabels={possible_departure:"Possible departure / turning",possible_reverse:"Possible reverse motion",
-        possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_stop:"Possible passenger stop"};
+        possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_slow_turn:"Possible passenger-service slow turn",water_taxi_course_change:"Water taxi sharp turn (information only)",possible_passenger_stop:"Possible passenger stop"};
       const rows=[];
       if(contexts)rows.push(["Possible departure / turning",contexts.possible_departure||0],
-        ["Possible reverse motion",contexts.possible_reverse||0],["Possible traffic avoidance",contexts.possible_traffic_avoidance||0],
+        ["Possible reverse motion",contexts.possible_reverse||0],["Possible traffic avoidance",contexts.possible_traffic_avoidance||0],["Possible passenger-service slow turn",contexts.possible_passenger_slow_turn||0],["Water taxi sharp turn (information only)",contexts.water_taxi_course_change||0],
         ["Known course manoeuvres",course.known_count||0],["Known circular manoeuvres",data.checks?.ais_loop?.known_count||0],
-        ["Unexplained confirmed course changes",course.confirmed_count||0]);
+        ["Course changes producing warnings",course.confirmed_count||0]);
       if(stops)rows.push(["Possible passenger stop",stops.possible_passenger_stop||0]);
       detailTable("Maritime Behaviour Awareness · current observation window",["Classification","Vessels"],rows);
       const examples=[...(course.manoeuvre_examples||[]),...(motion.manoeuvre_examples||[])];
@@ -2057,7 +2099,8 @@
     renderOverviewAlerts(data);
     const groups={
       station:["ais_service","adsb_service","ais_input","adsb_samples","usb_identity","ram","disk","log_storage","temperature","load"],
-      maritime:["ais_motion","ais_course","ais_loop","ais_consistency","ais_density"],
+      maritime:["ais_motion","ais_course","ais_loop","ais_consistency","ais_density",
+        ...["ais_persistent_turn","ais_erratic_course","ais_land_track","ais_structure_contact","ais_vessel_contact"].filter(k=>data?.checks?.[k]?.state!=="unknown"||(data?.active||[]).some(e=>e.rule===k))],
       aviation:["adsb_fields","adsb_density"],
       reception:["analytics","ais_rate","adsb_rate","adsb_drops"]
     };
@@ -2130,7 +2173,7 @@
     } catch (err) {
       if (requestEpoch === epoch) { status.textContent = err.message; }
     } finally { refreshing = false; schedule(); }
-    if(isOverviewView()&&Date.now()-lastOverviewRead>=(view==="settings"&&overviewData?.maritime_geography?.status==="downloading"?5000:60000))void readOverview();
+    if(isOverviewView()&&Date.now()-lastOverviewRead>=(view==="settings"&&(overviewData?.maritime_geography?.status==="downloading"||overviewData?.maritime_geography?.adaptive?.state==="downloading")?5000:60000))void readOverview();
     if (visible() && (view === "station_health" || view === "anomaly_detection" || view === "intelligence_feed") && !pending && !snapshot?.busy &&
         snapshot?.enabled && snapshot?.installed && Date.now() - (view==="station_health"?lastHealthRead:view==="intelligence_feed"?lastFeedRead:lastAnomalyRead) >= 60000) {
       void inspect(false, true);

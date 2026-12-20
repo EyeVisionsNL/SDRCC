@@ -332,7 +332,7 @@
 #tab-intelligence .ai-feed-state { font-size:.72rem; color:#94a3b8; font-weight:600; }
 #tab-intelligence .ai-feed-state[data-state="open"] { color:#fbbf24; }
 #tab-intelligence .ai-feed-state[data-state="failed"],#tab-intelligence .ai-feed-state[data-state="manual_failed"] { color:#fca5a5; }
-#tab-intelligence .ai-feed-state[data-state="cleared"],#tab-intelligence .ai-feed-state[data-state="verified"] { color:#86efac; }
+#tab-intelligence .ai-feed-state[data-state="cleared"],#tab-intelligence .ai-feed-state[data-state="verified"],#tab-intelligence .ai-feed-state[data-state="normal_manoeuvre"] { color:#86efac; }
 #tab-intelligence .ai-feed-analysis { margin-top:6px; border-top:1px solid #26364b; padding-top:5px; }
 #tab-intelligence .ai-feed-analysis summary { color:#c4b5fd; cursor:pointer; }
 
@@ -377,7 +377,7 @@
 #tab-intelligence .ai-more-analyses,#tab-intelligence .ai-technical-details {margin-top:10px;border:1px solid #334b63;border-radius:7px;padding:8px 10px;}
 #tab-intelligence .ai-more-analyses summary,#tab-intelligence .ai-technical-details summary,#tab-intelligence .ai-assessment-panel summary {cursor:pointer;color:#7dd3fc;font-weight:600;font-size:.82rem;}
 #tab-intelligence .ai-overview-links {display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}
-#tab-intelligence .ai-settings-page {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start;}
+#tab-intelligence .ai-settings-page {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:start;}
 #tab-intelligence .ai-settings-page .ai-actions {margin:0;}
 #tab-intelligence .ai-settings-page .ai-anomaly-settings {gap:10px;align-items:start;}
 #tab-intelligence .ai-observer-workspace {grid-template-columns:minmax(0,1fr);}
@@ -399,6 +399,22 @@
     .mobile-intelligence-embed #tab-intelligence .ai-atis-correlation-table th:nth-child(1) { width:43%; }
     .mobile-intelligence-embed #tab-intelligence .ai-atis-correlation-table th:nth-child(2) { width:25%; }
     .mobile-intelligence-embed #tab-intelligence .ai-atis-correlation-table th:nth-child(3) { width:32%; }
+}
+/* Keep all three hazard columns readable in the Android Intelligence embed. */
+@media(max-width:600px) {
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table table { table-layout:fixed; }
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table th,
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table td {
+        min-width:0;
+        white-space:normal;
+        overflow-wrap:anywhere;
+        padding-inline:4px;
+        vertical-align:top;
+        text-align:left;
+    }
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table th:nth-child(1) { width:32%; }
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table th:nth-child(2) { width:22%; }
+    .mobile-intelligence-embed #tab-intelligence .ai-hazard-table th:nth-child(3) { width:46%; }
 }
 .mobile-intelligence-embed #tab-intelligence .ai-subnav {grid-template-columns:repeat(2,minmax(0,1fr));}
 .mobile-intelligence-embed #tab-intelligence .ai-subnav [data-ai-view="ask"] {grid-column:auto;}
@@ -495,19 +511,35 @@
 #tab-intelligence .ai-maritime-columns .ai-technical-details {margin:0;min-width:0;}
 @media(max-width:850px){#tab-intelligence .ai-maritime-columns {grid-template-columns:minmax(0,1fr);}#tab-intelligence .ai-vessel-profile-chart {grid-row:auto;}}
 
-/* Three paired rows: each card stretches to match its opposite card.
-   Rows grow with their content; no fixed heights or clipped controls. */
-#tab-intelligence .ai-settings-page {
-    grid-template-areas:"management model" "monitor voice" "resources marine";
-    align-items:stretch;
+/* Maintenance-style independent disclosures; no stretched empty paired cards. */
+#tab-intelligence .ai-settings-page > .ai-resource-card {--ai-accent:#fbbf24;min-width:0;}
+#tab-intelligence .ai-settings-page > .ai-settings-disclosure {min-width:0;}
+#tab-intelligence .ai-settings-disclosure > summary.ai-heading {
+    cursor:pointer;list-style:none;justify-content:flex-start;flex-wrap:nowrap;gap:10px;
+    min-height:24px;
 }
-#tab-intelligence .ai-settings-page > .ai-management-card {grid-area:management;}
-#tab-intelligence .ai-settings-page > [aria-labelledby="local-ai-settings-title"] {grid-area:model;}
-#tab-intelligence .ai-settings-page > .ai-monitor-card {grid-area:monitor;}
-#tab-intelligence .ai-settings-page > .ai-voice-card {grid-area:voice;}
-#tab-intelligence .ai-settings-page > #marine-asr-settings {grid-area:marine;}
-#tab-intelligence .ai-settings-page > .ai-resource-card {grid-area:resources;--ai-accent:#fbbf24;min-width:0;}
-#tab-intelligence .ai-resource-grid {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:start;}
+#tab-intelligence .ai-settings-disclosure > summary::-webkit-details-marker {display:none;}
+#tab-intelligence .ai-settings-disclosure > summary::before {
+    content:"›";font-size:1.35rem;line-height:1;color:var(--ai-accent);
+    display:inline-block;flex-shrink:0;
+}
+#tab-intelligence .ai-settings-disclosure[open] > summary::before {transform:rotate(90deg);}
+#tab-intelligence .ai-settings-disclosure:not([open]) > summary {border-bottom:0;margin-bottom:0;padding-bottom:0;}
+#tab-intelligence .ai-settings-disclosure:not([open]) > :not(summary) {display:none!important;}
+#tab-intelligence .ai-settings-disclosure > summary h3 {min-width:0;overflow-wrap:anywhere;}
+#tab-intelligence .ai-disclosure-status {margin-left:auto;font-size:.76rem;color:var(--ai-muted);text-align:right;overflow-wrap:anywhere;min-width:0;padding-right:24px;}
+#tab-intelligence .ai-disclosure-status[data-state="attention"] {color:#fbbf24;}
+#tab-intelligence .ai-disclosure-status[data-state="ready"] {color:#86efac;}
+@media(max-width:520px){#tab-intelligence .ai-settings-disclosure > summary {flex-wrap:wrap;}#tab-intelligence .ai-disclosure-status {margin-left:20px;flex-basis:100%;text-align:left;padding-right:0;}}
+#tab-intelligence .ai-setting-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start;}
+#tab-intelligence .ai-setting-group {min-width:0;}
+#tab-intelligence .ai-setting-group h4 {font-size:.85rem;color:color-mix(in srgb,var(--ai-accent) 65%,#e2e8f0);margin:0 0 8px;}
+#tab-intelligence .ai-setting-group .ai-setting-divider {border-top:1px solid var(--ai-border);padding-top:12px;margin-top:12px;}
+#tab-intelligence .ai-setting-group > .ai-actions + .ai-actions {margin-top:7px;}
+#tab-intelligence .ai-resource-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start;}
+@media(max-width:850px){
+    #tab-intelligence .ai-setting-pair,#tab-intelligence .ai-resource-grid {grid-template-columns:minmax(0,1fr);}
+}
 #tab-intelligence .ai-resource-engine {min-width:0;}
 #tab-intelligence .ai-resource-engine .ai-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}
 #tab-intelligence .ai-resource-engine .ai-resource-asr-metrics {grid-template-columns:repeat(3,minmax(0,1fr));}
@@ -561,12 +593,6 @@
 #tab-intelligence .ai-resource-group {font-weight:600;margin:10px 0 6px;}
 #tab-intelligence .ai-resource-model {color:#c4b5fd;}
 #tab-intelligence .ai-resource-voice {color:#93c5fd;}
-@media(max-width:850px){
-    #tab-intelligence .ai-settings-page {
-        grid-template-areas:"management" "monitor" "resources" "model" "voice" "marine";
-        align-items:start;
-    }
-}
 
 #tab-intelligence .ai-resource-card {padding-bottom:14px;}
 #tab-intelligence .ai-resource-card progress {
@@ -578,16 +604,12 @@
 #tab-intelligence .ai-resource-card progress::-moz-progress-bar {background:var(--metric-accent);border-radius:6px;}
 
 
-/* Visible in the spare space of Local AI management; all three paired rows
-   remain aligned, including installations without AIS. */
-#tab-intelligence .ai-geography-panel {
-    --ai-accent:#2dd4bf;
-    margin-top:12px;padding:12px;border:1px solid #287f79;border-radius:8px;
-    background:linear-gradient(145deg,#102c36,#0c1928);min-width:0;
-}
+/* Maritime map and learning settings have their own disclosure. */
+#tab-intelligence .ai-geography-panel {--ai-accent:#2dd4bf;}
 #tab-intelligence .ai-geography-panel .ai-heading h3 {color:#5eead4;}
 #tab-intelligence .ai-geography-metrics {grid-template-columns:repeat(2,minmax(0,1fr));}
-#tab-intelligence .ai-geography-actions {display:flex;flex-wrap:wrap;gap:7px;}
+#tab-intelligence .ai-geography-actions {display:flex;flex-wrap:wrap;gap:10px 16px;}
+#tab-intelligence .ai-geography-panel .ai-action-with-hint:has(#local-ai-adaptive-toggle) {flex:1 1 100%;}
 #tab-intelligence #local-ai-geography-toggle:not(:disabled) {font-weight:600;}
 #tab-intelligence #local-ai-geography-state[data-state="cached"] {color:#34d399;}
 #tab-intelligence #local-ai-geography-state[data-state="downloading"] {color:#60a5fa;}

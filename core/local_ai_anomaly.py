@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from core import local_ai_health as health, local_ai_reception as reception, local_ai_memory as memory
 from core import local_ai_manoeuvres as learning, local_ai_zones as zones
+from core import local_ai_hazards as hazards, local_ai_hazard_map as hazard_map, local_ai_map_coverage as adaptive_map
 
 INTERVAL=60
 CONFIRM=3
@@ -47,6 +48,7 @@ RULES={
     "ais_course":"AIS abrupt reported course change",
     "ais_loop":"AIS possible circular movement",
     "ais_consistency":"AIS inconsistent speed / position reports",
+    **hazards.RULE_TITLES,
     "ram":"Available RAM",
     "disk":"Free disk space",
     "log_storage":"Log storage",
@@ -90,6 +92,8 @@ def check_presentation(rule, row, checks, monitor_status="monitoring"):
             return "unavailable"
         if row.get("current") is not None and row.get("baseline_mode")=="insufficient":
             return "learning"
+    if rule in ("ais_land_track","ais_structure_contact") and detail.startswith("optional hazard geometry is disabled"):
+        return "standby"
     if detail=="not observed" or detail.startswith((
         "waiting for a second native ais input counter",
         "waiting for distinct native ais counters",
@@ -101,6 +105,7 @@ def check_presentation(rule, row, checks, monitor_status="monitoring"):
         "insufficient comparable reports",
         "no eligible fresh commercial ais speed observations",
         "no eligible fresh commercial ais navigation reports",
+        "waiting for sufficient distinct fresh reports and applicable map/traffic context",
     )):
         return "collecting"
     return "unavailable"
@@ -108,7 +113,7 @@ def check_presentation(rule, row, checks, monitor_status="monitoring"):
 
 def confirmation_count(key):
     # Navigation checks already require distinct same-vessel reports.
-    return 1 if key in ("ais_motion","ais_course","ais_loop","ais_consistency") else RATE_CONFIRM if key in ("ais_rate","adsb_rate","ais_density","adsb_density") else CONFIRM
+    return 1 if key in ("ais_motion","ais_course","ais_loop","ais_consistency",*hazards.RULES) else RATE_CONFIRM if key in ("ais_rate","adsb_rate","ais_density","adsb_density") else CONFIRM
 
 
 def severity(key):
@@ -128,6 +133,7 @@ ADVICE = {
     "ais_course":"Review unexpected course reports and local vessel evidence. Slow turns with corroborated departure or reverse-motion context are informational, not verified normal harbour operations.",
     "ais_loop":"Review the quality and coverage of received tracks. Circular manoeuvres may be normal; no intent is inferred.",
     "ais_consistency":"Check AIS report freshness, decoder data quality and RF reception. Inconsistent fields are not proof of spoofing or interference.",
+    **hazards.ADVICE,
     "ais_service":"Check AIS service logs and receiver recovery history. Use existing recovery controls only when safe.",
     "adsb_service":"Check ADS-B service logs and receiver recovery history. Use existing recovery controls only when safe.",
     "usb_identity":"Check receiver presence, USB connection and binding; do not change bindings during a mission.",
@@ -488,7 +494,13 @@ def motion_observations(payload, now, *, navigation=False, traffic_context=False
             heading=finite(raw.get("heading"))
             if heading is not None and not 0<=heading<360:
                 heading=None
-            observations[ident]=(stamp,speed,course,vessel["lat"],vessel["lon"],name if name!=ident else "",heading,profile)
+            # Never reuse illustrative 3D hull dimensions. Only all four
+            # directly reported AIS antenna offsets and true heading qualify.
+            dims=tuple(finite(raw.get(k)) for k in ("to_bow","to_stern","to_port","to_starboard"))
+            if (heading is None or any(v is None or v<0 for v in dims)
+                    or not 5<=dims[0]+dims[1]<=450 or not 2<=dims[2]+dims[3]<=90):
+                dims=None
+            observations[ident]=(stamp,speed,course,vessel["lat"],vessel["lon"],name if name!=ident else "",heading,profile,dims)
         else:
             observations[ident]=(stamp,speed)
     return observations
@@ -522,7 +534,7 @@ def terminal_stop(first_low, point, geography):
             and distance_km(first_low[3],first_low[4],point[3],point[4])<=.04)
 
 
-def motion_check(previous, pending, observations, now, geography=None):
+def motion_check(previous, pending, observations, now, geography=None, reviewed=None):
     """Pure bounded state: compare fresh reports; require same-vessel confirmation."""
     if not observations:
         return result("unknown","No eligible fresh commercial AIS speed observations"),{},{}
@@ -551,6 +563,9 @@ def motion_check(previous, pending, observations, now, geography=None):
             first,count,underway,first_low=stamp,1,old,point
             terminal_candidate=terminal_approach(old,point,geography)
         else:
+            continue
+        # Approving this particular speed drop does not disable later drops.
+        if reviewed and ("ais_motion",ident,int(underway[0])) in reviewed:
             continue
         next_pending[ident]=(first,count,underway,first_low,terminal_candidate)
         if count>=3 and stamp-first>=90:
@@ -595,7 +610,7 @@ def motion_check(previous, pending, observations, now, geography=None):
 
 
 NAV_RULES=("ais_course","ais_loop","ais_consistency")
-VESSEL_EVIDENCE_RULES=("ais_motion",*NAV_RULES)
+VESSEL_EVIDENCE_RULES=("ais_motion",*NAV_RULES,*hazards.RULES)
 NAV_WINDOW_SECONDS=1200
 NAV_MAX_POINTS=24
 NAV_MAX_TRACKS=2000
@@ -664,6 +679,19 @@ def course_context(points,index):
         if all(distance_km(last[3],last[4],p[3],p[4])<=.5 for p in (a,b,c)):
             return "possible_departure"
     return None
+
+
+def passenger_slow_turn(a,b,c):
+    """A fast passenger-service approach followed by a corroborated slow turn.
+    No berth, intent, or safe operation is inferred; repeated hazards stay independent.
+    """
+    if not all(passenger_service(p) and p[7]==a[7] for p in (a,b,c)):
+        return False
+    if not (a[1]>=12 and 3<=min(b[1],c[1])<=max(b[1],c[1])<=8
+            and max(b[1],c[1])<=.5*a[1] and abs(b[1]-c[1])<=3):
+        return False
+    # Position changes must agree with the reported approach and departure.
+    return TrafficContext.aligned_leg(a,b,a[2]) and TrafficContext.aligned_leg(b,c,c[2])
 
 
 # Spatial/time index of bounded, already-received AIS histories. Only used
@@ -778,6 +806,23 @@ def store_manoeuvre_feedback(root,event,index,stamp):
                       now=stamp,pinned=True)
 
 
+def reviewed_observations(state,now):
+    reviewed=set()
+    for event in state.get("history",[]):
+        if event.get("transition")!="normal_manoeuvre":
+            continue
+        for vessel in event.get("local_vessels",[]):
+            if not vessel.get("normal_manoeuvre_at"):
+                continue
+            first=int(datetime.fromisoformat(vessel["first_report_utc"]).timestamp())
+            last=int(datetime.fromisoformat(vessel["confirm_report_utc"]).timestamp())
+            if not 0<=now-last<=NAV_WINDOW_SECONDS:
+                continue
+            rule=event["rule"]
+            reviewed.add((rule,vessel["mmsi"],first) if rule=="ais_motion" else (rule,vessel["mmsi"],first,last))
+    return reviewed
+
+
 def local_vessel_evidence(ident,first,last,detail):
     """Bounded local evidence, separate from model and MQTT summaries."""
     name=last[5] if len(last)>5 else ""
@@ -787,7 +832,7 @@ def local_vessel_evidence(ident,first,last,detail):
             "measurement":detail}
 
 
-def navigation_checks(previous, observations, now, approved=None, geography=None):
+def navigation_checks(previous, observations, now, approved=None, geography=None, reviewed=None):
     """Bounded in-memory history and limited local evidence for verification."""
     titles={
         "ais_course":"abrupt course change confirmed by a following report",
@@ -800,7 +845,7 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
     eligible={key:0 for key in NAV_RULES}
     hits={key:0 for key in NAV_RULES}
     examples={key:[] for key in NAV_RULES}
-    manoeuvres={"possible_departure":0,"possible_reverse":0,"possible_traffic_avoidance":0}
+    manoeuvres={"possible_departure":0,"possible_reverse":0,"possible_traffic_avoidance":0,"possible_passenger_slow_turn":0,"water_taxi_course_change":0}
     manoeuvre_examples=[]
     known={"ais_course":0,"ais_loop":0}
     known_examples={"ais_course":[],"ais_loop":[]}
@@ -870,6 +915,8 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
                 course_possible=True
                 if abs(course_delta(a[2],b[2]))>=90 and abs(course_delta(b[2],c[2]))<=30:
                     measurement=f"COG {a[2]:.1f} -> {b[2]:.1f} -> {c[2]:.1f} deg; change {abs(course_delta(a[2],b[2])):.1f} deg; SOG {a[1]:.1f}/{b[1]:.1f}/{c[1]:.1f} kn"
+                    if reviewed and ("ais_course",ident,int(a[0]),int(c[0])) in reviewed:
+                        continue
                     context=course_context(points,i)
                     traffic_evidence=None
                     if context is None and passenger_service(a):
@@ -878,6 +925,8 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
                         traffic_evidence=traffic.avoidance(ident,a,b,c)
                         if traffic_evidence:
                             context="possible_traffic_avoidance"
+                    if context is None and passenger_slow_turn(a,b,c):
+                        context="possible_passenger_slow_turn"
                     if context is None:
                         example=local_vessel_evidence(ident,a,c,measurement+"; no corroborated manoeuvre context")
                         example["manoeuvre_sample"]=manoeuvre_sample(b,course_delta(a[2],b[2]),max(a[1],b[1],c[1]))
@@ -886,6 +935,17 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
                         count,source=support("ais_course",example,b)
                         if count>=learning.REQUIRED:
                             known_course=dict(example,approval_count=count,learning_source=source)
+                        elif all(len(p)>7 and p[7]=="watertaxi" for p in (a,b,c)):
+                            # A single reported sharp turn, at any speed, is
+                            # not a useful warning by itself for a recognized
+                            # water taxi. This is profile-specific information,
+                            # not evidence of intent or a normal/safe passage.
+                            contextual_kind="water_taxi_course_change"
+                            contextual_example=dict(example,measurement=(measurement+"; course change alone: water taxi information only")[:200],
+                                                    service_type=PASSENGER_LABELS["watertaxi"])
+                            traffic_example=example
+                            # Independent inconsistency can still promote the
+                            # original course warning; all hazard checks run.
                         else:
                             course_hit=True
                             course_example=example
@@ -898,6 +958,10 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
                             contextual_example["measurement"]+="; "+traffic_evidence
                             contextual_example["service_type"]=PASSENGER_LABELS[a[7]]
                             traffic_example=contextual_example
+                        elif context=="possible_passenger_slow_turn":
+                            contextual_example["measurement"]+="; measured approach, slowdown and aligned departure"
+                            contextual_example["service_type"]=PASSENGER_LABELS[a[7]]
+                            traffic_example=contextual_example  # independent AIS inconsistency still wins
                         else:
                             contextual_example["measurement"]+="; two recent nearby stationary reports"
         # An unexplained candidate on the same vessel takes precedence.
@@ -947,6 +1011,8 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
             displacement=distance_km(segment[0][3],segment[0][4],segment[-1][3],segment[-1][4])
             if (abs(total)>=300 and absolute and abs(total)/absolute>=.8 and
                     all(abs(v)<=120 for v in turns) and path>=.5 and displacement<=.35*path):
+                if reviewed and ("ais_loop",ident,int(segment[0][0]),int(segment[-1][0])) in reviewed:
+                    continue
                 example=local_vessel_evidence(ident,segment[0],segment[-1],
                     f"{len(segment)} reports; signed COG turn {total:.1f} deg; sampled path {path:.2f} km; displacement {displacement:.2f} km")
                 example["manoeuvre_sample"]=manoeuvre_sample(segment[-1],total,max(p[1] for p in segment))
@@ -983,8 +1049,8 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
         course["manoeuvre_examples"]=manoeuvre_examples
         if total:
             if not hits["ais_course"]:
-                course["detail"]="No unexplained confirmed course change in the retained window."
-            course["detail"]+=f" Informational context: {manoeuvres['possible_departure']} possible departure / turning, {manoeuvres['possible_reverse']} possible reverse motion, {manoeuvres['possible_traffic_avoidance']} possible traffic avoidance; not verified normal or safe."
+                course["detail"]="No course-change warning under the current vessel-type and manoeuvre policy."
+            course["detail"]+=f" Informational context: {manoeuvres['possible_departure']} possible departure / turning, {manoeuvres['possible_reverse']} possible reverse motion, {manoeuvres['possible_traffic_avoidance']} possible traffic avoidance, {manoeuvres['possible_passenger_slow_turn']} possible passenger-service slow turn(s), {manoeuvres['water_taxi_course_change']} water taxi sharp-turn observation(s) (information only); not verified normal or safe."
     for key in learning.RULES:
         checks[key]["known_count"]=known[key]
         checks[key]["known_examples"]=known_examples[key]
@@ -1141,6 +1207,58 @@ def defaults():
             "auto_ais_recovery":False,"ais_recovery_last_id":"","ais_recovery_last_epoch":0}
 
 
+HAZARD_EXTENSION="maritime_hazard_events_v1"
+
+
+def pack_hazard_events(state):
+    packed=dict(state)
+    hazard={}
+    for key in ("active","history","outbox","incident_jobs"):
+        values=state.get(key,{} if key=="active" else [])
+        if key=="active":
+            hazard[key]={k:v for k,v in values.items() if k in hazards.RULES}
+            packed[key]={k:v for k,v in values.items() if k not in hazards.RULES}
+        else:
+            hazard[key]=[v for v in values if v["rule"] in hazards.RULES]
+            packed[key]=[v for v in values if v["rule"] not in hazards.RULES]
+    if any(hazard.values()):
+        packed[HAZARD_EXTENSION]=hazard
+    else:
+        packed.pop(HAZARD_EXTENSION,None)
+    return packed
+
+
+def unpack_hazard_events(state):
+    if not isinstance(state,dict) or HAZARD_EXTENSION not in state:
+        return state
+    extension=state.pop(HAZARD_EXTENSION)
+    keys=("active","history","outbox","incident_jobs")
+    if not isinstance(extension,dict) or set(extension)!=set(keys):
+        raise ValueError("Invalid maritime hazard event extension")
+    active=extension["active"]
+    if (not isinstance(active,dict) or not set(active)<=set(hazards.RULES)
+            or not isinstance(state.get("active"),dict)
+            or set(active)&set(state["active"])):
+        raise ValueError("Invalid maritime hazard active events")
+    state["active"].update(active)
+    for key,limit,stamp in (("history",HISTORY,"timestamp"),("outbox",MAX_PENDING,"timestamp"),
+                            ("incident_jobs",INCIDENT_LIMIT,"opened_utc")):
+        ext=extension[key]
+        old=state.get(key,[])
+        if (not isinstance(ext,list) or len(ext)>limit or not isinstance(old,list) or len(old)>limit
+                or any(not isinstance(row,dict) or row.get("rule") not in hazards.RULES for row in ext)
+                or any(not isinstance(row,dict) or not isinstance(row.get(stamp),str) for row in old+ext)):
+            raise ValueError("Invalid maritime hazard event list")
+        # A downgraded release can add ordinary records while preserving the
+        # extension. Retain the newest normal bounded history, and preserve
+        # any accumulated outbox/jobs until drained or completed.
+        combined=sorted(old+ext,key=lambda row:row[stamp],reverse=key!="outbox")
+        if key=="history":
+            combined=combined[:HISTORY]
+        state[key]=combined
+    return state
+
+
 def load(root):
     path=root/SOURCE
     if not path.exists():
@@ -1149,11 +1267,13 @@ def load(root):
         raw=handle.read(256*1024+1)
     if len(raw)>256*1024:
         raise ValueError("Anomaly state exceeds limit")
-    state=json.loads(raw)
+    decoded=json.loads(raw)
+    extension=isinstance(decoded,dict) and HAZARD_EXTENSION in decoded
+    state=unpack_hazard_events(decoded)
     if (not isinstance(state,dict) or type(state.get("enabled")) is not bool or type(state.get("mqtt")) is not bool
             or not isinstance(state.get("active"),dict) or not set(state["active"])<=RULES.keys()
             or not isinstance(state.get("history"),list) or len(state["history"])>HISTORY
-            or not isinstance(state.get("outbox"),list) or len(state["outbox"])>MAX_PENDING):
+            or not isinstance(state.get("outbox"),list) or len(state["outbox"])>(2 if extension else 1)*MAX_PENDING):
         raise ValueError("Invalid anomaly state")
     for event in [*state["active"].values(),*state["history"],*state["outbox"]]:
         if (not isinstance(event,dict) or event.get("rule") not in RULES
@@ -1216,7 +1336,7 @@ def load(root):
             or not math.isfinite(state["recovery_last_epoch"]) or state["recovery_last_epoch"]<0):
         raise ValueError("Invalid automatic receiver recovery state")
     if (type(state["auto_analysis"]) is not bool or not isinstance(state["incident_jobs"],list)
-            or len(state["incident_jobs"])>INCIDENT_LIMIT
+            or len(state["incident_jobs"])>(2 if extension else 1)*INCIDENT_LIMIT
             or type(state["incident_last_attempt"]) not in (int,float)
             or not math.isfinite(state["incident_last_attempt"]) or state["incident_last_attempt"]<0):
         raise ValueError("Invalid automatic analysis settings")
@@ -1239,7 +1359,7 @@ def save(root,state):
     with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=path.parent,prefix=".anomaly-",delete=False) as f:
         temp=type(path)(f.name)
         try:
-            json.dump(state,f,allow_nan=False,separators=(",",":"))
+            json.dump(pack_hazard_events(state),f,allow_nan=False,separators=(",",":"))
             f.flush()
             os.fsync(f.fileno())
             os.replace(temp,path)
@@ -1280,7 +1400,7 @@ def queue_incident(state,event):
     jobs=state.setdefault("incident_jobs",[])
     if any(job["id"]==event["id"] for job in jobs):
         return
-    if len(jobs)>=INCIDENT_LIMIT:
+    while len(jobs)>=INCIDENT_LIMIT:
         old=next((i for i in range(len(jobs)-1,-1,-1) if jobs[i]["status"] not in ("queued","interrupted")),None)
         if old is None:
             # All slots reserved: retain alert normally, skip extra AI work.
@@ -1446,7 +1566,7 @@ class Monitor:
             self.lock.release()
 
     def normal_manoeuvre(self,rule,event_id,index,*,now=None):
-        """Review one retained opening sample, without suppressing new alerts."""
+        """Save feedback and close the episode when all examples are reviewed."""
         if rule not in MANOEUVRE_FEEDBACK_RULES or not isinstance(event_id,str) or type(index) is not int or index<0:
             raise ValueError("Invalid manoeuvre feedback.")
         now=time.time() if now is None else now
@@ -1458,23 +1578,36 @@ class Monitor:
             vessels=previous.get("local_vessels",[])
             if index>=len(vessels):
                 raise ValueError("No retained vessel evidence for this selection.")
-            if vessels[index].get("normal_manoeuvre_at"):
-                return self.snapshot()
             stamp=reception.utc(int(now))
-            # Persist first. A full/busy notebook fails visibly, and a retry
-            # after an anomaly state write failure cannot duplicate the note.
-            store_manoeuvre_feedback(self.root,previous,index,now)
-            feedback=learning.record(self.root,previous,index) if valid_manoeuvre_sample(vessels[index].get("manoeuvre_sample")) else "note_only"
-            vessels[index]["normal_manoeuvre_at"]=stamp
+            already=bool(vessels[index].get("normal_manoeuvre_at"))
+            feedback="already_saved"
+            if not already:
+                # Persist first. Failed writes are visible and retries cannot
+                # duplicate the notebook note or the learning approval.
+                store_manoeuvre_feedback(self.root,previous,index,now)
+                feedback=learning.record(self.root,previous,index) if valid_manoeuvre_sample(vessels[index].get("manoeuvre_sample")) else "note_only"
+                vessels[index]["normal_manoeuvre_at"]=stamp
+            closed=not previous.get("local_vessels_omitted",0) and all(v.get("normal_manoeuvre_at") for v in vessels)
+            if already and not closed:
+                return self.snapshot()
+            if closed:
+                candidate["active"].pop(rule)
             event=dict(previous,transition="normal_manoeuvre",timestamp=stamp,
-                       detail="Operator marked a retained opening vessel example as a normal manoeuvre. Monitoring continues; only sufficiently similar independently approved examples may be informational.")
+                       detail=("Operator marked all retained examples as normal manoeuvres; alert closed. Monitoring continues." if closed else
+                               "Operator marked a retained opening vessel example as a normal manoeuvre; unreviewed examples remain. Monitoring continues."))
             candidate["history"]=([event]+candidate["history"])[:HISTORY]
             save(self.root,candidate)
             self.state=candidate
+            if closed:
+                self.streak.pop(rule,None)
+                # Do not erase the other vessels' or hazard rules' tracks.
+                self.generation+=1
+                self.checks.pop(rule,None)
             data=self.snapshot()
             data["manoeuvre_feedback"]=feedback
+            data["manoeuvre_alert_closed"]=closed
             vessel=vessels[index]
-            if feedback!="note_only":
+            if feedback=="saved" or feedback=="duplicate_window" or feedback=="already_saved":
                 try:
                     learned=learning.load(self.root)
                     sample=learning.sample_for(vessel)
@@ -1520,7 +1653,7 @@ class Monitor:
             self.state=candidate
             if action=="reset":
                 self.streak.pop(rule,None)
-                if rule=="ais_motion" or rule in NAV_RULES:
+                if rule=="ais_motion" or rule in (*NAV_RULES,*hazards.RULES):
                     self.reset_motion()
                 self.generation+=1
             return self.snapshot()
@@ -1537,7 +1670,7 @@ class Monitor:
         checks.pop("_navigation_observations",None)
         checks.pop("_ais_input_sample",None)
         checks["ais_input"]=result("unknown","Raw input confirmation only advances during scheduled observations")
-        for key in ("ais_motion",*NAV_RULES):
+        for key in ("ais_motion",*NAV_RULES,*hazards.RULES):
             checks[key]=result("unknown","Movement confirmation only advances during scheduled observations")
         with self.lock:
             if generation!=self.generation or not permitted():
@@ -1566,7 +1699,7 @@ class Monitor:
                 behaviour={"status":"unavailable","required":learning.REQUIRED,"recent":[]}
             return {"kind":"anomaly_detection","status":monitor_status,
                     "manoeuvre_learning":behaviour,
-                    "maritime_geography":zones.status(self.root),
+                    "maritime_geography":dict(zones.status(self.root),hazards=hazard_map.status(self.root),adaptive=adaptive_map.status(self.root)),
                     "enabled":state["enabled"],"mqtt":state["mqtt"],"observed_utc":self.last,
                     "auto_analysis":state.get("auto_analysis",False),
                     "auto_recovery":state.get("auto_recovery",False),
@@ -1581,7 +1714,7 @@ class Monitor:
                     "checks":checks,
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. At <=6 kn, corroborated recent nearby stationary reports or opposing stable reported heading plus aligned ground displacement are informational, not proof of normal harbour manoeuvres. Matching operator-approved course and circular movement examples are informational after three independent approvals for the same vessel, or three distinct vessels in separated windows in the same fine geographic cell, with matching type, approach, signed turn and similar speed. Water taxi feedback remains vessel-specific. Passenger services include ferries, passenger vessels / Waterbus and recognized water taxis. A closely time-matched moving nearby vessel ahead before a turn, with closing then increasing separation and aligned ground movement, may provide possible traffic-avoidance context. A measured approach and three stable stopped reports within 75 m of the same mapped ferry terminal may indicate a passenger stop. These are informational, not verified intent or safety; no route, timetable or collision prediction. Other changes still warn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. No distress, spoofing or wrongdoing inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. AIS raw input checks require distinct native byte and message counters from the same runtime; three unchanged intervals after previous input confirm an observation, missing diagnostics never trigger restart. Optional confirmed AIS and ADS-B flow restarts use existing Receiver Manager authority, one attempt per episode and independent 15-minute cooldowns; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair; optional guarded decoder restarts only."}
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. At <=6 kn, corroborated recent nearby stationary reports or opposing stable reported heading plus aligned ground displacement are informational, not proof of normal harbour manoeuvres. Matching operator-approved course and circular movement examples are informational after three independent approvals for the same vessel, or three distinct vessels in separated windows in the same fine geographic cell, with matching type, approach, signed turn and similar speed. Water taxi feedback remains vessel-specific. Passenger services include ferries, passenger vessels / Waterbus and recognized water taxis. A closely time-matched moving nearby vessel ahead before a turn, with closing then increasing separation and aligned ground movement, may provide possible traffic-avoidance context. A measured approach and three stable stopped reports within 75 m of the same mapped ferry terminal may indicate a passenger stop. A fast passenger-service approach followed by two low-speed reports with plausible aligned ground legs may indicate a slow turn. A single course-change rule observation for a recognized water taxi is informational at any speed unless an independent AIS inconsistency also occurs; circular, erratic, mapped-land and possible-contact checks remain independent. These are informational, not verified intent or safety; no route, timetable or collision prediction. Other changes still warn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. Additional hazard observations require two separately corroborated near-return turns, repeated alternating sharp course changes, repeated actual moving positions within explicit mapped land use, an abrupt stable stop after a measured approach to an explicitly mapped bridge pier, quay, lock boundary or shoreline, or synchronized converging and stopping AIS tracks. Optional regional geometry is incomplete and is never a navigational chart; opt-in adaptive coverage selects bounded additional coarse tiles from seven days of corroborated observation time buckets. No actual impact, grounding, defect, future collision, distress, spoofing or wrongdoing is inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. AIS raw input checks require distinct native byte and message counters from the same runtime; three unchanged intervals after previous input confirm an observation, missing diagnostics never trigger restart. Optional confirmed AIS and ADS-B flow restarts use existing Receiver Manager authority, one attempt per episode and independent 15-minute cooldowns; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair; optional guarded decoder restarts only."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now
@@ -1613,16 +1746,41 @@ class Monitor:
             checks["ais_input"]=ais_input_check(self.ais_input_previous,ais_sample)
             self.ais_input_previous=ais_sample if isinstance(ais_sample,dict) and ais_sample.get("status")=="ok" else None
             geography=zones.Context(zones.cache(self.root).get("points",[])) if navigation else None
+            if navigation:
+                try:
+                    adaptive_map.observe(self.root,self.navigation_history,navigation,now)
+                    geography=adaptive_map.extend_points(self.root,now,geography)
+                except (OSError,ValueError,TypeError,KeyError,OverflowError) as exc:
+                    LOG.warning("Adaptive map observation unavailable: %s",type(exc).__name__)
+            reviewed=reviewed_observations(candidate,now)
             checks["ais_motion"], self.motion_previous, self.motion_pending=motion_check(
-                self.motion_previous,self.motion_pending,observations,now,geography)
+                self.motion_previous,self.motion_pending,observations,now,geography,reviewed)
             approved=None
             if navigation:
                 try:
                     approved=learning.load(self.root)
                 except (OSError,ValueError,sqlite3.Error) as exc:
                     LOG.warning("Vessel behaviour memory unavailable; ordinary alerts retained: %s",exc)
-            nav_checks,self.navigation_history=navigation_checks(self.navigation_history,navigation,now,approved,geography)
+            previous_navigation=self.navigation_history
+            nav_checks,self.navigation_history=navigation_checks(previous_navigation,navigation,now,approved,geography,reviewed)
             checks.update(nav_checks)
+            # Map checks use independently cached explicit geometry and
+            # actual received reports; no network or language model here.
+            try:
+                maps=hazard_map.active(self.root,now) if navigation else {}
+                if navigation:
+                    try:
+                        maps=adaptive_map.extend_geometry(self.root,now,maps)
+                    except (OSError,ValueError,TypeError,KeyError,OverflowError) as exc:
+                        LOG.warning("Adaptive map context unavailable: %s",type(exc).__name__)
+                checks.update(hazards.checks(previous_navigation,self.navigation_history,navigation,now,maps,geography))
+                if zones.settings(self.root).get("enabled") is not True:
+                    for key in ("ais_land_track","ais_structure_contact"):
+                        checks[key]=result("unknown","Optional hazard geometry is disabled or paused")
+
+            except (OSError,ValueError,TypeError,KeyError,OverflowError) as exc:
+                LOG.warning("Maritime hazard observation unavailable: %s",type(exc).__name__)
+                checks.update({r:result("unknown","Hazard observation unavailable; existing AIS checks remain active") for r in hazards.RULES})
             # Do not let a cached or overlapping statistics interval count
             # as a new independent scheduled observation.
             row=checks.get("adsb_samples",{})
@@ -1721,7 +1879,7 @@ class Monitor:
                 self.incident_running=job["id"]
                 evidence={"kind":"incident_analysis","title":RULES[job["rule"]],
                           "opened_utc":job["opened_utc"],"observation":job["observation"],
-                          "scope":"Historical alert at opening, not current station status. Aggregate evidence only."}
+                          "scope":"Historical alert at opening, not current station status. Aggregate evidence only. AIS movement and map context cannot verify an impact, grounding, steering defect or safety."}
             try:
                 answer=local_ai.infer("Explain this alert in English: observation, plausible explanations, and one safe manual check.",evidence=evidence)
                 status="completed"
@@ -1757,6 +1915,8 @@ class Monitor:
                     from core.features import intelligence_features
                     if intelligence_features()["ais"]:
                         zones.schedule(self.root)
+                        hazard_map.schedule(self.root)
+                        adaptive_map.schedule(self.root)
             except Exception as exc:
                 LOG.warning("Automatic incident observer failed: %s",type(exc).__name__)
             time.sleep(15)
@@ -1814,7 +1974,7 @@ def feed_snapshot(root, category="all", *, now=None):
         rule=(latest or job)["rule"]
         transition=latest["transition"] if latest else "not_retained"
         state=("open" if current else "cleared" if transition=="cleared" else
-               "reset" if transition=="reset" else "not_open" if available and latest else "unknown")
+               "reset" if transition=="reset" else "normal_manoeuvre" if transition=="normal_manoeuvre" else "not_open" if available and latest else "unknown")
         source=opening or latest or {}
         row={"id":ident,"category":feed_category(rule),"source":"Anomaly Detection","rule":rule,
              "title":RULES[rule],"time_utc":latest["timestamp"] if latest else job["opened_utc"],
