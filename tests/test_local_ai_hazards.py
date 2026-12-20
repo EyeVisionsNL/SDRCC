@@ -121,11 +121,75 @@ class HazardGeometryTests(unittest.TestCase):
                 self.assertEqual(status["retry_seconds"],geom.RETRY)
                 self.assertEqual(status["counts"]["areas"],1)
 
+    def test_dense_area_accepts_four_complete_parts_and_reopens_cache(self):
+        # Scale the limits down to exercise all three old aggregate limits
+        # without requiring a multi-megabyte fixture. Every part is valid.
+        rows=[rectangle("Mapped water",x,-10,x+5,10) for x in range(0,160,20)]
+        parts=[rows[i:i+2] for i in range(0,len(rows),2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); now=1800000000
+            zones.configure(root,True)
+            zones.atomic_json(geom.path_for(root,"structures"),{"region":BBOX,"updated_epoch":now,"features":[]})
+            with patch.object(geom,"MAX_FEATURES",3),patch.object(geom,"MAX_VERTICES",20), \
+                    patch.object(geom,"MAX_BYTES",1000),patch.object(geom,"home_region",return_value=BBOX), \
+                    patch.object(geom.time,"time",return_value=now),patch.object(geom,"_download_part",side_effect=parts), \
+                    patch.object(geom.threading,"Thread") as thread,patch.dict(geom._attempts,{},clear=True):
+                geom.schedule(root)
+                thread.call_args.kwargs["target"]()
+                self.assertGreater(len(rows),geom.MAX_FEATURES)
+                self.assertGreater(sum(len(r["points"]) for r in rows),geom.MAX_VERTICES)
+                self.assertGreater(geom.path_for(root,"areas").stat().st_size,geom.MAX_BYTES)
+                self.assertLessEqual(geom.path_for(root,"areas").stat().st_size,geom.cache_byte_limit("areas"))
+                # Same complete region, all polygon vertices, persisted and
+                # available to analyses after a new cache read.
+                geom._read.cache_clear()
+                index=geom.active(root,now)["areas"]
+                self.assertEqual(len(index.rows),8)
+                for actual,expected in zip(index.rows,rows):
+                    self.assertIsInstance(actual["points"],geom.PackedPoints)
+                    self.assertEqual(list(actual["points"]),[tuple(p) for p in expected["points"]])
+                    self.assertEqual(actual["points"][1:3],[tuple(p) for p in expected["points"][1:3]])
+                self.assertEqual(hazards.area_class(index,point(now,2,0)),"water")
+                self.assertEqual(geom.status(root,now)["counts"]["areas"],8)
+                self.assertEqual(geom.status(root,now)["states"]["areas"],"ready")
+
+    def test_full_size_dense_provider_responses_exceed_old_total_limits(self):
+        # Four legitimate responses, each below provider limits, together
+        # exceed both of the original aggregate limits.
+        responses=[]
+        for part in range(4):
+            items=[]
+            for i in range(1000):
+                x=(i%40)*30+(3000 if part%2 else -3000)
+                y=(i//40)*30+(3000 if part//2 else -3000)
+                ring=[coord(x+4*math.cos(j*math.tau/24),y+4*math.sin(j*math.tau/24)) for j in range(24)]
+                ring.append(ring[0])
+                items.append({"type":"way","tags":{"natural":"water"},
+                              "geometry":[{"lat":lat,"lon":lon} for lat,lon in ring]})
+            payload=json.dumps({"elements":items}).encode()
+            self.assertLess(len(payload),geom.MAX_BYTES)
+            responses.append(io.BytesIO(payload))
+        with patch.object(geom,"urlopen",side_effect=responses) as fetch:
+            rows=geom.download(BBOX,"areas")
+            self.assertEqual(fetch.call_count,4)
+        self.assertEqual(len(rows),4000)
+        self.assertEqual(sum(len(r["points"]) for r in rows),100000)
+        self.assertGreater(len(rows),geom.MAX_FEATURES)
+        self.assertGreater(sum(len(r["points"]) for r in rows),geom.MAX_VERTICES)
+
     def test_combined_area_limit_rejects_all_parts(self):
-        rows=[rectangle("Mapped water",x,-10,x+5,10) for x in (0,10,20,30)]
-        with patch.object(geom,"_download_part",side_effect=[[r] for r in rows]),patch.object(geom,"MAX_FEATURES",3):
+        # Four-way aggregate guard remains a backstop, even if a future
+        # source accidentally returns more than the per-part contract.
+        rows=[rectangle("Mapped water",x,-10,x+5,10) for x in range(0,260,20)]
+        with patch.object(geom,"_download_part",side_effect=[rows[:3],rows[3:6],rows[6:9],rows[9:]]),patch.object(geom,"MAX_FEATURES",3):
             with self.assertRaisesRegex(geom.GeometryError,"Combined map geometry"):
                 geom.download(BBOX,"areas")
+        with patch.object(geom,"MAX_FEATURES",3),patch.object(geom,"MAX_VERTICES",20),patch.object(geom,"MAX_BYTES",1000):
+            self.assertEqual(geom.cache_limits("structures"),(3,20,1000))
+            self.assertEqual(geom.cache_limits("areas"),(12,80,4000))
+            # The provider response limits still apply individually.
+            with self.assertRaisesRegex(geom.GeometryError,"response exceeds feature limit"):
+                geom.parse(json.dumps({"elements":[{}]*4}),BBOX,"areas")
 
     def test_map_cache_separate_pause_expiry_and_retries(self):
         with tempfile.TemporaryDirectory() as tmp:

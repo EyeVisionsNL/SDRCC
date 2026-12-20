@@ -173,7 +173,7 @@ def file_stamp(root,key,group,now):
     try:
         path=file_for(root,key,group)
         stat=path.stat()
-        limit=zones.MAX_BYTES if group=="points" else geometry.MAX_BYTES
+        limit=zones.MAX_BYTES if group=="points" else geometry.cache_byte_limit(group)
         return stat.st_mtime if path.is_file() and not path.is_symlink() and 0<stat.st_size<=limit and 0<=now-stat.st_mtime<=geometry.MAX_AGE else None
     except OSError:
         return None
@@ -353,7 +353,7 @@ def schedule(root, force=False):
                     box=bounds(key)
                     rows=zones.download(box) if group=="points" else geometry.download(box,group)
                     data={"region":box,"updated_epoch":time.time(),"points" if group=="points" else "features":rows}
-                    limit=zones.MAX_BYTES if group=="points" else geometry.MAX_BYTES
+                    limit=zones.MAX_BYTES if group=="points" else geometry.cache_byte_limit(group)
                     if len(json.dumps(data,allow_nan=False).encode())>limit:
                         raise geometry.GeometryError("Adaptive map tile exceeds cache limit")
                     with _lock:

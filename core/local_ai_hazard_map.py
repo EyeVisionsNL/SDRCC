@@ -3,7 +3,9 @@
 No water/land complement, no bridge deck as a pier, no inferred lock state,
 no navigation chart or depth data. Only rounded region sent to providers.
 """
+from array import array
 from functools import lru_cache
+from itertools import chain
 import json
 import logging
 import math
@@ -32,6 +34,7 @@ MAX_FEATURES = 3000
 MAX_VERTICES = 80000
 MAX_VERTICES_PER = 2000
 MAX_BYTES = 5_000_000
+AREA_PARTS = 4
 MAX_AGE = 30 * 86400
 REFRESH = 7 * 86400
 RETRY = 3600
@@ -42,6 +45,16 @@ LOG = logging.getLogger(__name__)
 
 class GeometryError(ValueError):
     """Fixed, safe diagnostic text (never a raw response or coordinates)."""
+
+
+def cache_limits(group):
+    """Limits for a complete cache, not a single provider response."""
+    parts=AREA_PARTS if group=="areas" else 1
+    return MAX_FEATURES*parts,MAX_VERTICES*parts,MAX_BYTES*parts
+
+
+def cache_byte_limit(group):
+    return cache_limits(group)[2]
 
 
 def error_reason(exc):
@@ -201,6 +214,7 @@ def download(bbox,group):
     rows=[]
     seen=set()
     vertices=0
+    max_features,max_vertices,_=cache_limits(group)
     for part in parts:
         for row in _download_part(part,bbox,group,providers):
             key=(row["kind"],tuple(map(tuple,row["points"])))
@@ -209,8 +223,8 @@ def download(bbox,group):
             seen.add(key)
             rows.append(row)
             vertices+=len(row["points"])
-            if len(rows)>MAX_FEATURES or vertices>MAX_VERTICES:
-                raise GeometryError("Combined map geometry exceeds local feature or vertex limit")
+            if len(rows)>max_features or vertices>max_vertices:
+                raise GeometryError(f"Combined map geometry exceeds local limit ({len(rows)}/{max_features} features, {vertices}/{max_vertices} vertices)")
     return rows
 
 
@@ -218,15 +232,47 @@ def bounds(points):
     return min(p[0] for p in points),min(p[1] for p in points),max(p[0] for p in points),max(p[1] for p in points)
 
 
+class PackedPoints:
+    """Lossless double-precision coordinates in compact numeric storage.
+
+    Only used in validated in-memory area indexes. On-disk JSON and provider
+    limits remain independently bounded; iteration and slicing preserve the
+    original vertex sequence for the existing geometry checks.
+    """
+    __slots__=("_coordinates",)
+
+    def __init__(self,points):
+        self._coordinates=array("d",chain.from_iterable(points))
+
+    def __len__(self):
+        return len(self._coordinates)//2
+
+    def __iter__(self):
+        values=iter(self._coordinates)
+        return zip(values,values)
+
+    def __getitem__(self,index):
+        size=len(self)
+        if isinstance(index,slice):
+            return [self[i] for i in range(*index.indices(size))]
+        if index<0:
+            index+=size
+        if not 0<=index<size:
+            raise IndexError(index)
+        return self._coordinates[2*index],self._coordinates[2*index+1]
+
+
 class Index:
     """Small geographic grid; only explicit data inside the imported region."""
-    def __init__(self, rows):
+    def __init__(self, rows, compact=False):
         self.rows=rows
         self.grid={}
         self.large=[]
         for i,row in enumerate(rows):
             south,west,north,east=bounds(row["points"])
             row["bounds"]=(south,west,north,east)
+            if compact:
+                row["points"]=PackedPoints(row["points"])
             ys=range(math.floor(south*GRID),math.floor(north*GRID)+1)
             xs=range(math.floor(west*GRID),math.floor(east*GRID)+1)
             if len(ys)*len(xs)>256:
@@ -234,7 +280,11 @@ class Index:
                 continue
             for y in ys:
                 for x in xs:
-                    self.grid.setdefault((y,x),[]).append(i)
+                    cell=(y,x)
+                    members=self.grid.get(cell)
+                    if members is None:
+                        members=self.grid[cell]=array("I") if compact else []
+                    members.append(i)
 
     def near(self, point, metres):
         lat,lon=point[3:5]
@@ -254,22 +304,23 @@ class Index:
 @lru_cache(maxsize=12)
 def _read(path,mtime,size,bbox,group):
     try:
-        if size>MAX_BYTES:
+        max_features,max_vertices,max_bytes=cache_limits(group)
+        if size>max_bytes:
             return None
         with path.open("rb") as f:
-            raw=f.read(MAX_BYTES+1)
-        if len(raw)>MAX_BYTES:
+            raw=f.read(max_bytes+1)
+        if len(raw)>max_bytes:
             return None
         data=json.loads(raw)
         if (not isinstance(data,dict) or data.get("region")!=list(bbox)
                 or type(data.get("updated_epoch")) not in (int,float)
                 or not 0<data["updated_epoch"]<4102444800
-                or not isinstance(data.get("features"),list) or len(data["features"])>MAX_FEATURES):
+                or not isinstance(data.get("features"),list) or len(data["features"])>max_features):
             return None
         rows=[valid_feature(r,bbox,group) for r in data["features"]]
-        if any(r is None for r in rows) or sum(len(r["points"]) for r in rows)>MAX_VERTICES:
+        if any(r is None for r in rows) or sum(len(r["points"]) for r in rows)>max_vertices:
             return None
-        return data["updated_epoch"],Index(rows)
+        return data["updated_epoch"],Index(rows,compact=group=="areas")
     except (OSError,ValueError,TypeError,KeyError):
         return None
 
@@ -325,7 +376,7 @@ def schedule(root, force=False):
                 try:
                     rows=download(bbox,group)
                     data={"region":bbox,"updated_epoch":time.time(),"features":rows}
-                    if len(json.dumps(data,allow_nan=False).encode())>MAX_BYTES:
+                    if len(json.dumps(data,allow_nan=False).encode())>cache_byte_limit(group):
                         raise GeometryError("Combined map geometry exceeds local cache limit")
                     if home_region()==bbox:
                         zones.atomic_json(path_for(root,group),data)

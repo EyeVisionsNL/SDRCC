@@ -140,6 +140,31 @@ class AdaptiveCoverageTests(unittest.TestCase):
             zones.configure(self.root,True)
             self.assertEqual(coverage.status(self.root,now)["ready"],1)
 
+    def test_dense_adaptive_area_cache_uses_aggregate_limits(self):
+        self.enable()
+        self.qualify()
+        now=self.now
+        rows=[geom_row("Mapped water",[(x,-10),(x+5,-10),(x+5,10),(x,10),(x,-10)])
+              for x in range(0,160,20)]
+        with patch.object(geometry,"MAX_FEATURES",3),patch.object(geometry,"MAX_VERTICES",20), \
+                patch.object(geometry,"MAX_BYTES",1000),patch.object(coverage.time,"time",return_value=now), \
+                patch.object(coverage.threading,"Thread") as thread, \
+                patch.object(geometry,"download",side_effect=lambda box,group:rows if group=="areas" else []), \
+                patch.object(zones,"download",return_value=[]):
+            coverage.schedule(self.root)
+            thread.call_args.kwargs["target"]()
+            path=coverage.file_for(self.root,KEY,"areas")
+            for group in coverage.GROUPS:
+                os.utime(coverage.file_for(self.root,KEY,group),(now,now))
+            self.assertGreater(path.stat().st_size,geometry.MAX_BYTES)
+            self.assertIsNotNone(coverage.file_stamp(self.root,KEY,"areas",now))
+            geometry._read.cache_clear()
+            index=coverage.tile_data(self.root,KEY,"areas",now)
+            self.assertEqual(len(index.rows),len(rows))
+            self.assertEqual(hazards.area_class(index,point(now,2,0)),"water")
+            self.assertEqual(coverage.status(self.root,now)["ready"],1)
+            self.assertEqual(coverage.status(self.root,now)["failed"],0)
+
     def test_remote_geometry_detects_land_and_bridge_and_water_veto(self):
         self.enable()
         self.qualify()
