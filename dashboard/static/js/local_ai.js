@@ -661,15 +661,24 @@
     const mapSummary=by("local-ai-geography-summary");
     if(mapSummary){
       const h=g?.hazards;
-      const failure=ready&&g.enabled&&(g.status==="failed"||Object.values(h?.states||{}).some(v=>v.includes("failed")));
-      const geometryReady=ready&&g.enabled&&h?.states?.areas==="ready"&&h?.states?.structures==="ready";
-      mapSummary.textContent=failure?"Map data incomplete":geometryReady?"Map geometry ready":labels[state]||"Unavailable";
-      mapSummary.dataset.state=failure?"attention":geometryReady?"ready":"";
+      const hs=h?.states||{};
+      const failure=ready&&g.enabled&&(g.status==="failed"||Object.values(hs).some(v=>v.includes("failed")));
+      const geometryReady=ready&&g.enabled&&hs.areas==="ready"&&hs.structures==="ready";
+      const cachedGeometry=ready&&g.enabled&&["areas","structures"].every(k=>hs[k]==="ready"||hs[k]?.startsWith("cached;"));
+      const pending=ready&&g.enabled&&h?.area_download_pending;
+      const downloading=ready&&g.enabled&&Object.values(hs).includes("updating");
+      mapSummary.textContent=failure?(cachedGeometry?"Map refresh failed (cached)":"Map data incomplete"):
+        downloading?"Map geometry downloading":pending?(cachedGeometry?"Map refresh pending (cached)":"Map import pending"):
+        geometryReady?"Map geometry ready":ready&&g.enabled&&h?"Map geometry waiting":labels[state]||"Unavailable";
+      mapSummary.dataset.state=failure||pending?"attention":geometryReady?"ready":"";
     }
     const geometry=by("local-ai-hazard-map-status");
     if(geometry){
       const h=g?.hazards;
       geometry.textContent=ready&&h? "Hazard geometry · Structures: "+(h.states?.structures||"Unavailable")+" ("+(h.counts?.structures||0)+") · Land/water areas: "+(h.states?.areas||"Unavailable")+" ("+(h.counts?.areas||0)+")"+(h.retry_seconds>0?" · Retry in "+Math.ceil(h.retry_seconds/60)+" min":""):"Hazard geometry status unavailable.";
+      if(ready&&h?.area_download_pending){
+        geometry.textContent+=" · Land/water parts saved: "+h.area_parts_saved+"/"+h.area_parts_total+" · resumes automatically; partial data not active";
+      }
       if(ready&&h?.errors){
         const errors=[["Structures",h.errors.structures],["Land/water",h.errors.areas]].filter(([,reason])=>reason);
         if(errors.length)geometry.textContent+=" · "+errors.map(([name,reason])=>name+": "+reason).join(" · ");
@@ -686,6 +695,7 @@
       adaptiveStatus.textContent=ready&&adaptive?
         (stateLabels[adaptive.state]||"Unavailable")+" · "+adaptive.observed+" observed tiles · "+adaptive.selected+"/"+adaptive.limit+" selected · "+adaptive.ready+" with structures and land/water data · "+adaptive.points+" with extra map points"+
         (adaptive.failed?" · "+adaptive.failed+" tile download(s) failed; retry later":"")+
+        (adaptive.areas_pending?" · "+adaptive.areas_pending+" tile area download(s) pending":"")+
         (adaptive.retry_seconds?" · Next download slot in "+Math.ceil(adaptive.retry_seconds/60)+" min":""):
         "Adaptive map coverage unavailable.";
     }

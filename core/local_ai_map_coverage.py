@@ -303,7 +303,7 @@ def prune(root,selected):
         return
     files={}
     for path in directory.iterdir():
-        match=re.fullmatch(r"(-?\d{1,4}_-?\d{1,4})_(structures|areas|points)\.json",path.name)
+        match=re.fullmatch(r"(-?\d{1,4}_-?\d{1,4})_(?:(?:structures|areas|points)|areas\.(?:pending|part-[0-3]))\.json",path.name)
         if match and core_bounds(match[1]) and path.is_file() and not path.is_symlink():
             files.setdefault(match[1],[]).append(path)
     others=sorted((k for k in files if k not in selected),
@@ -329,11 +329,12 @@ def schedule(root, force=False):
         if last and now-last<RETRY:
             return
         keys,_,_=selection(root,now)
-        for key in sorted(keys,key=lambda k:attempts.get(k,0)):
+        pending={key for key in keys if geometry.pending_area_job(file_for(root,key,"areas"),bounds(key),now)}
+        for key in sorted(keys,key=lambda k:(k not in pending,attempts.get(k,0))):
             if key in attempts and now-attempts[key]<TILE_RETRY:
                 continue
             stamps={g:file_stamp(root,key,g,now) for g in groups_for(key,anchor)}
-            due=[g for g,stamp in stamps.items() if stamp is None or now-stamp>=geometry.REFRESH]
+            due=[g for g,stamp in stamps.items() if stamp is None or now-stamp>=geometry.REFRESH or (g=="areas" and key in pending)]
             if not due:
                 continue
             break
@@ -351,15 +352,19 @@ def schedule(root, force=False):
                     break
                 try:
                     box=bounds(key)
-                    rows=zones.download(box) if group=="points" else geometry.download(box,group)
+                    path=file_for(root,key,group)
+                    allowed=lambda: enabled(root) and anchor==_anchor()
+                    rows=(zones.download(box) if group=="points" else
+                          geometry.download(box,group,target=path,permitted=allowed) if group=="areas" else geometry.download(box,group))
                     data={"region":box,"updated_epoch":time.time(),"points" if group=="points" else "features":rows}
                     limit=zones.MAX_BYTES if group=="points" else geometry.cache_byte_limit(group)
                     if len(json.dumps(data,allow_nan=False).encode())>limit:
                         raise geometry.GeometryError("Adaptive map tile exceeds cache limit")
                     with _lock:
-                        if anchor==_anchor():
-                            path=file_for(root,key,group)
+                        if allowed():
                             zones.atomic_json(path,data)
+                            if group=="areas":
+                                geometry.clear_area_job(path)
                             _errors.pop((root,key,group),None)
                 except (OSError,ValueError,TypeError,TimeoutError) as exc:
                     reason=geometry.error_reason(exc)
@@ -387,6 +392,7 @@ def status(root,now=None):
     structures=sum(file_stamp(root,k,"structures",now) is not None for k in keys)
     areas=sum(file_stamp(root,k,"areas",now) is not None for k in keys)
     points=sum(file_stamp(root,k,"points",now) is not None for k in keys)
+    pending=sum(geometry.pending_area_job(file_for(root,k,"areas"),bounds(k),now) is not None for k in keys)
     last,_=_attempt_state(root,now)
     anchor=_anchor()
     with _lock:
@@ -395,4 +401,4 @@ def status(root,now=None):
     state="off" if not configured else "paused" if not active else "no_home" if anchor is None else "downloading" if running else "learning" if not keys else "ready" if full==len(keys) else "waiting"
     return {"enabled":configured,"active":active,"state":state,"selected":len(keys),"observed":observed,
             "qualified":qualified,"ready":full,"structures":structures,"areas":areas,"points":points,
-            "failed":failed,"limit":MAX_SELECTED,"days":7,"retry_seconds":max(0,math.ceil(last+RETRY-now)) if active and last else 0}
+            "failed":failed,"areas_pending":pending,"limit":MAX_SELECTED,"days":7,"retry_seconds":max(0,math.ceil(last+RETRY-now)) if active and last else 0}

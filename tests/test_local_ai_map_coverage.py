@@ -140,6 +140,49 @@ class AdaptiveCoverageTests(unittest.TestCase):
             zones.configure(self.root,True)
             self.assertEqual(coverage.status(self.root,now)["ready"],1)
 
+    def test_adaptive_partial_area_resume_and_prune(self):
+        self.enable()
+        self.qualify()
+        now=self.now
+        target=coverage.file_for(self.root,KEY,"areas")
+        water=geom_row("Mapped water",[(-20,-20),(20,-20),(20,20),(-20,20),(-20,-20)])
+        with patch.object(coverage.time,"time",return_value=now),patch.object(coverage.threading,"Thread") as thread, \
+                patch.object(geometry,"_download_part",side_effect=[[],[water],geometry.GeometryError("Provider failed")]), \
+                patch.object(zones,"download",return_value=[]):
+            coverage.schedule(self.root)
+            thread.call_args.kwargs["target"]()
+            for group in ("structures","points"):
+                os.utime(coverage.file_for(self.root,KEY,group),(now,now))
+            status=coverage.status(self.root,now)
+            self.assertEqual(status["areas_pending"],1)
+            self.assertEqual(status["ready"],0)
+            self.assertFalse(target.exists())
+            self.assertNotIn("areas",coverage.extend_geometry(self.root,now,{}))
+        later=now+coverage.TILE_RETRY+1
+        with patch.object(coverage.time,"time",return_value=later),patch.object(coverage.threading,"Thread") as thread, \
+                patch.object(geometry,"_download_part",side_effect=[[],[],[]]) as fetch:
+            coverage.schedule(self.root)
+            thread.call_args.kwargs["target"]()
+            self.assertEqual([x.args[0] for x in fetch.call_args_list],list(geometry.area_parts(coverage.bounds(KEY))[1:]))
+            os.utime(target,(later,later))
+            self.assertEqual(coverage.status(self.root,later)["ready"],1)
+            self.assertEqual(coverage.status(self.root,later)["areas_pending"],0)
+            self.assertEqual(hazards.area_class(coverage.tile_data(self.root,KEY,"areas",later),point(later)),"water")
+        # Staged-only tiles count towards the same bound as complete tiles;
+        # unrelated files are never removed.
+        for i in range(coverage.MAX_CACHED+3):
+            key=coverage.tile_key(54+i*.125,5.1)
+            part=geometry.area_part_path(coverage.file_for(self.root,key,"areas"),0)
+            part.write_text("{}")
+            os.utime(part,(now-i,now-i))
+        directory=self.root/coverage.CACHE
+        unrelated=directory/"unrelated.pending.json"
+        unrelated.write_text("keep")
+        coverage.prune(self.root,[KEY])
+        self.assertTrue(unrelated.exists())
+        self.assertTrue(target.exists())
+        self.assertLessEqual(len(list(directory.glob("*_areas.part-0.json"))),coverage.MAX_CACHED-1)
+
     def test_dense_adaptive_area_cache_uses_aggregate_limits(self):
         self.enable()
         self.qualify()
@@ -149,7 +192,7 @@ class AdaptiveCoverageTests(unittest.TestCase):
         with patch.object(geometry,"MAX_FEATURES",3),patch.object(geometry,"MAX_VERTICES",20), \
                 patch.object(geometry,"MAX_BYTES",1000),patch.object(coverage.time,"time",return_value=now), \
                 patch.object(coverage.threading,"Thread") as thread, \
-                patch.object(geometry,"download",side_effect=lambda box,group:rows if group=="areas" else []), \
+                patch.object(geometry,"download",side_effect=lambda box,group,**kw:rows if group=="areas" else []), \
                 patch.object(zones,"download",return_value=[]):
             coverage.schedule(self.root)
             thread.call_args.kwargs["target"]()
