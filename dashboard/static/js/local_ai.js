@@ -1114,13 +1114,13 @@
     const stops=motion.manoeuvre_counts;
     if((contexts || stops) && data.status==="monitoring"){
       const contextLabels={possible_departure:"Possible departure / turning",possible_reverse:"Possible reverse motion",
-        possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_slow_turn:"Possible passenger-service slow turn",water_taxi_course_change:"Water taxi sharp turn (information only)",possible_passenger_stop:"Possible passenger stop at mapped berth",water_taxi_stop:"Water taxi stop (information only)",speed_drop_long_interval:"Speed drop · longer report interval",mapped_passenger_turn:"Passenger turn near mapped berth"};
+        possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_slow_turn:"Possible passenger-service slow turn",water_taxi_course_change:"Water taxi sharp turn (information only)",possible_passenger_stop:"Possible passenger stop at mapped berth",water_taxi_stop:"Possible water taxi stop (information only)",speed_drop_long_interval:"Speed drop · longer report interval",mapped_passenger_turn:"Passenger turn near mapped berth"};
       const rows=[];
       if(contexts)rows.push(["Possible departure / turning",contexts.possible_departure||0],
         ["Possible reverse motion",contexts.possible_reverse||0],["Possible traffic avoidance",contexts.possible_traffic_avoidance||0],["Possible passenger-service slow turn",contexts.possible_passenger_slow_turn||0],["Water taxi sharp turn (information only)",contexts.water_taxi_course_change||0],
         ["Passenger turn near mapped berth",contexts.mapped_passenger_turn||0],["Known course manoeuvres",course.known_count||0],["Known circular manoeuvres",data.checks?.ais_loop?.known_count||0],
         ["Course changes producing warnings",course.confirmed_count||0]);
-      if(stops)rows.push(["Possible passenger stop at mapped berth",stops.possible_passenger_stop||0],["Water taxi stop (information only)",stops.water_taxi_stop||0],["Speed drop · longer report interval",stops.speed_drop_long_interval||0],["Known speed drops",motion.known_count||0]);
+      if(stops)rows.push(["Possible passenger stop at mapped berth",stops.possible_passenger_stop||0],["Possible water taxi stop (information only)",stops.water_taxi_stop||0],["Speed drop · longer report interval",stops.speed_drop_long_interval||0],["Known speed drops",motion.known_count||0]);
       detailTable("Maritime Behaviour Awareness · current observation window",["Classification","Vessels"],rows);
       const examples=[...(course.manoeuvre_examples||[]),...(motion.manoeuvre_examples||[])];
       if(examples.length)detailTable("Informational manoeuvre examples",

@@ -482,6 +482,13 @@ class HazardDetectionTests(unittest.TestCase):
         rows=[point(100+i*60,-200+i*200,0,profile="watertaxi") for i in range(3)]
         self.assertEqual(evaluate(rows,{"areas":geom.Index([land])})[0]["ais_land_track"]["state"],"bad")
         taxi=stop(profile="watertaxi")
+        # The speed-drop observer can classify this same stable stop as
+        # information, without bypassing independently corroborated hazards.
+        previous,pending={},{}
+        for report in taxi:
+            motion,previous,pending=anomaly.motion_check(previous,pending,{ID:report},report[0])
+        self.assertEqual(motion["state"],"ok")
+        self.assertEqual(motion["manoeuvre_counts"]["water_taxi_stop"],1)
         self.assertEqual(evaluate(taxi,{"structures":geom.Index([shape("Bridge pier",[(5,0)])])})[0]["ais_structure_contact"]["state"],"bad")
         self.assertEqual(evaluate(taxi,other=stop("PEER",east=False,offset=15))[0]["ais_vessel_contact"]["state"],"bad")
 
