@@ -525,6 +525,7 @@
 }
 #tab-intelligence .ai-settings-disclosure[open] > summary::before {transform:rotate(90deg);}
 #tab-intelligence .ai-settings-disclosure:not([open]) > summary {border-bottom:0;margin-bottom:0;padding-bottom:0;}
+#tab-intelligence .ai-settings-disclosure:not([open]) > :not(summary) {display:none!important;}
 #tab-intelligence .ai-settings-disclosure > summary h3 {min-width:0;overflow-wrap:anywhere;}
 #tab-intelligence .ai-disclosure-status {margin-left:auto;font-size:.76rem;color:var(--ai-muted);text-align:right;overflow-wrap:anywhere;min-width:0;padding-right:24px;}
 #tab-intelligence .ai-disclosure-status[data-state="attention"] {color:#fbbf24;}
