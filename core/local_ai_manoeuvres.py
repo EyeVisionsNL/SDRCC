@@ -10,7 +10,7 @@ import os
 import sqlite3
 
 SOURCE = "data/state/vessel_manoeuvre_learning.sqlite3"
-RULES = ("ais_course", "ais_loop")
+RULES = ("ais_course", "ais_loop", "ais_motion")
 REQUIRED = 3
 MIN_SEPARATION = 1200  # one full navigation window; resets do not create independent examples
 MAX_APPROVALS = 5000
@@ -38,6 +38,8 @@ def _write(root):
             turn_deg INTEGER NOT NULL, max_sog_tenths INTEGER NOT NULL,
             approach_cog INTEGER NOT NULL, first_epoch REAL NOT NULL,
             confirm_epoch REAL NOT NULL)""")
+        if not any(row[1]=="drop_seconds" for row in db.execute("PRAGMA table_info(approvals)")):
+            db.execute("ALTER TABLE approvals ADD COLUMN drop_seconds INTEGER")
         db.execute("CREATE INDEX IF NOT EXISTS approval_vessel ON approvals(mmsi,rule,confirm_epoch)")
         db.execute("CREATE TABLE IF NOT EXISTS geo_cells (event_key TEXT PRIMARY KEY, zone_lat INTEGER NOT NULL, zone_lon INTEGER NOT NULL)")
         db.commit()
@@ -67,9 +69,12 @@ def _key(mmsi, rule, sample):
 
 
 def _row_sample(row):
-    return {"profile": row["profile"], "cell": [row["cell_lat"], row["cell_lon"]],
+    sample={"profile": row["profile"], "cell": [row["cell_lat"], row["cell_lon"]],
             "turn_deg": row["turn_deg"], "max_sog_tenths": row["max_sog_tenths"],
             "approach_cog": row["approach_cog"]}
+    if row.get("drop_seconds") is not None:
+        sample["drop_seconds"]=row["drop_seconds"]
+    return sample
 
 
 def valid_geo(cell):
@@ -83,6 +88,10 @@ def geo_cell(lat, lon):
 
 
 def similar(row, sample):
+    if row["rule"]=="ais_motion":
+        return ("drop_seconds" in sample and abs(row["drop_seconds"]-sample["drop_seconds"])<=15
+                and abs(row["max_sog_tenths"]-sample["max_sog_tenths"])<=SPEED_TOLERANCE
+                and abs((row["approach_cog"]-sample["approach_cog"]+180)%360-180)<=COURSE_TOLERANCE)
     return ((row["turn_deg"] < 0) == (sample["turn_deg"] < 0)
             and abs(row["turn_deg"] - sample["turn_deg"]) <= TURN_TOLERANCE
             and abs((row["approach_cog"] - sample["approach_cog"] + 180) % 360 - 180) <= COURSE_TOLERANCE
@@ -118,7 +127,8 @@ class Learning:
                     or not row["mmsi"].isdigit() or not isinstance(row["name"], str) or not 1 <= len(row["name"]) <= 40
                     or row["rule"] not in RULES or not isinstance(sample["profile"], str)
                     or not _sample_eligible(sample) or type(sample["turn_deg"]) is not int
-                    or not 90 <= abs(sample["turn_deg"]) <= 2880
+                    or (row["rule"]=="ais_motion" and (sample["turn_deg"]!=0 or type(sample.get("drop_seconds")) is not int or not 5<=sample["drop_seconds"]<=150 or sample["max_sog_tenths"]<60))
+                    or (row["rule"]!="ais_motion" and (not 90 <= abs(sample["turn_deg"]) <= 2880 or "drop_seconds" in sample))
                     or type(sample["max_sog_tenths"]) is not int or not 30 <= sample["max_sog_tenths"] <= 1023
                     or any(type(v) is not int for v in sample["cell"])
                     or not -18000 <= sample["cell"][0] <= 18000 or not -36000 <= sample["cell"][1] <= 36000
@@ -128,11 +138,11 @@ class Learning:
             self.index.setdefault(_key(row["mmsi"], row["rule"], sample), []).append(row)
 
             cell = [row.get("zone_lat"), row.get("zone_lon")]
-            if valid_geo(cell):
+            if row["rule"]!="ais_motion" and sample["profile"]!="watertaxi" and valid_geo(cell):
                 self.geo_index.setdefault((row["rule"], row["profile"], *cell), []).append(row)
 
     def geo_support(self, rule, sample):
-        if rule not in RULES or not _sample_eligible(sample) or not valid_geo(sample.get("geo_cell")):
+        if rule not in ("ais_course","ais_loop") or not _sample_eligible(sample) or sample.get("profile")=="watertaxi" or not valid_geo(sample.get("geo_cell")):
             return 0
         rows = self.geo_index.get((rule, sample["profile"], *sample["geo_cell"]), ())
         # Distinct vessels AND time windows; similar motion, not a blanket zone exemption.
@@ -175,14 +185,7 @@ class Learning:
         # Exact identity, reported vessel profile and small geographic cell.
         # Vessel-specific match; geographic matching uses a separate fine-cell index.
         rows = self.index.get(_key(mmsi, rule, sample), ())
-        return sum(
-            row["name"].casefold() == name.casefold()
-            and (row["turn_deg"] < 0) == (sample["turn_deg"] < 0)
-            and abs(row["turn_deg"] - sample["turn_deg"]) <= TURN_TOLERANCE
-            and abs((row["approach_cog"] - sample["approach_cog"] + 180) % 360 - 180) <= COURSE_TOLERANCE
-            and abs(row["max_sog_tenths"] - sample["max_sog_tenths"]) <= SPEED_TOLERANCE
-            for row in rows
-        )
+        return sum(row["name"].casefold()==name.casefold() and similar(row,sample) for row in rows)
 
     def summary(self):
         recent = []
@@ -191,6 +194,7 @@ class Learning:
             recent.append({"mmsi": row["mmsi"], "name": row["name"], "rule": row["rule"],
                            "profile": row["profile"], "turn_deg": sample["turn_deg"],
                            "max_sog_knots": sample["max_sog_tenths"] / 10,
+                           "drop_seconds": sample.get("drop_seconds"),
                            "confirm_utc": datetime.fromtimestamp(row["confirm_epoch"], timezone.utc).isoformat(),
                            "support": self.support(row["mmsi"], row["name"], row["rule"], sample)})
         zones = self.geographic_zones()
@@ -227,10 +231,10 @@ def record(root, event, index):
             return "duplicate_window"
         if db.execute("SELECT COUNT(*) FROM approvals").fetchone()[0] >= MAX_APPROVALS:
             raise ValueError("Vessel behaviour memory is full; clear it before adding examples.")
-        db.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        db.execute("INSERT INTO approvals(event_key,mmsi,name,rule,profile,cell_lat,cell_lon,turn_deg,max_sog_tenths,approach_cog,first_epoch,confirm_epoch,drop_seconds) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (key, vessel["mmsi"], vessel["name"], rule, sample["profile"], *sample["cell"],
-                    sample["turn_deg"], sample["max_sog_tenths"], sample["approach_cog"], first, confirmed))
-        if valid_geo(sample.get("geo_cell")):
+                    sample["turn_deg"], sample["max_sog_tenths"], sample["approach_cog"], first, confirmed,sample.get("drop_seconds")))
+        if rule!="ais_motion" and sample["profile"]!="watertaxi" and valid_geo(sample.get("geo_cell")):
             db.execute("INSERT OR REPLACE INTO geo_cells VALUES(?,?,?)", (key, *sample["geo_cell"]))
     return "saved"
 

@@ -677,7 +677,7 @@
       const h=g?.hazards;
       geometry.textContent=ready&&h? "Hazard geometry · Structures: "+(h.states?.structures||"Unavailable")+" ("+(h.counts?.structures||0)+") · Land/water areas: "+(h.states?.areas||"Unavailable")+" ("+(h.counts?.areas||0)+")"+(h.retry_seconds>0?" · Retry in "+Math.ceil(h.retry_seconds/60)+" min":""):"Hazard geometry status unavailable.";
       if(ready&&h?.area_download_pending){
-        geometry.textContent+=" · Land/water parts saved: "+h.area_parts_saved+"/"+h.area_parts_total+" · resumes automatically; partial data not active";
+        geometry.textContent+=" · Land/water parts saved: "+h.area_parts_saved+"/"+h.area_parts_total+" · resumes automatically; failed large parts subdivide; partial data not active";
       }
       if(ready&&h?.errors){
         const errors=[["Structures",h.errors.structures],["Land/water",h.errors.areas]].filter(([,reason])=>reason);
@@ -1108,13 +1108,13 @@
     const stops=motion.manoeuvre_counts;
     if((contexts || stops) && data.status==="monitoring"){
       const contextLabels={possible_departure:"Possible departure / turning",possible_reverse:"Possible reverse motion",
-        possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_slow_turn:"Possible passenger-service slow turn",water_taxi_course_change:"Water taxi sharp turn (information only)",possible_passenger_stop:"Possible passenger stop"};
+        possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_slow_turn:"Possible passenger-service slow turn",water_taxi_course_change:"Water taxi sharp turn (information only)",possible_passenger_stop:"Possible passenger stop at mapped berth",water_taxi_stop:"Water taxi stop (information only)",speed_drop_long_interval:"Speed drop · longer report interval",mapped_passenger_turn:"Passenger turn near mapped berth"};
       const rows=[];
       if(contexts)rows.push(["Possible departure / turning",contexts.possible_departure||0],
         ["Possible reverse motion",contexts.possible_reverse||0],["Possible traffic avoidance",contexts.possible_traffic_avoidance||0],["Possible passenger-service slow turn",contexts.possible_passenger_slow_turn||0],["Water taxi sharp turn (information only)",contexts.water_taxi_course_change||0],
-        ["Known course manoeuvres",course.known_count||0],["Known circular manoeuvres",data.checks?.ais_loop?.known_count||0],
+        ["Passenger turn near mapped berth",contexts.mapped_passenger_turn||0],["Known course manoeuvres",course.known_count||0],["Known circular manoeuvres",data.checks?.ais_loop?.known_count||0],
         ["Course changes producing warnings",course.confirmed_count||0]);
-      if(stops)rows.push(["Possible passenger stop",stops.possible_passenger_stop||0]);
+      if(stops)rows.push(["Possible passenger stop at mapped berth",stops.possible_passenger_stop||0],["Water taxi stop (information only)",stops.water_taxi_stop||0],["Speed drop · longer report interval",stops.speed_drop_long_interval||0],["Known speed drops",motion.known_count||0]);
       detailTable("Maritime Behaviour Awareness · current observation window",["Classification","Vessels"],rows);
       const examples=[...(course.manoeuvre_examples||[]),...(motion.manoeuvre_examples||[])];
       if(examples.length)detailTable("Informational manoeuvre examples",
@@ -1125,20 +1125,20 @@
     }
     const behaviour=data.manoeuvre_learning;
     if(behaviour){
-      const known=["ais_course","ais_loop"].flatMap(rule=>
+      const known=["ais_motion","ais_course","ais_loop"].flatMap(rule=>
         (data.checks?.[rule]?.known_examples||[]).map(v=>({...v,rule})));
       if(data.status==="monitoring"&&known.length)detailTable("Known vessel behaviour · current observation",
         ["Vessel","Type","Manoeuvre","Learning source / approvals","Evidence"],
         known.map(v=>[(v.name||"Name unavailable")+" · MMSI "+v.mmsi,v.manoeuvre_sample?.profile||"—",
-          v.rule==="ais_loop"?"Circular movement":"Course change",(v.learning_source==="location"?"Location":"Vessel")+" · "+v.approval_count,v.measurement]));
+          v.rule==="ais_motion"?"Speed drop":v.rule==="ais_loop"?"Circular movement":"Course change",(v.learning_source==="location"?"Location":"Vessel")+" · "+v.approval_count,v.measurement]));
       if(behaviour.status==="ok"){
         detailTable("Adaptive Vessel Behaviour · recent approvals ("+behaviour.approvals+"/"+behaviour.capacity+")",
-          ["Vessel","Type","Manoeuvre","Turn / speed","Similar approvals","Observed (local)"],
+          ["Vessel","Type","Manoeuvre","Turn / speed / interval","Similar approvals","Observed (local)"],
           (behaviour.recent||[]).map(v=>[v.name+" · MMSI "+v.mmsi,v.profile,
-            v.rule==="ais_loop"?"Circular movement":"Course change",v.turn_deg+"° / "+v.max_sog_knots+" kn",
+            v.rule==="ais_motion"?"Speed drop":v.rule==="ais_loop"?"Circular movement":"Course change",v.rule==="ais_motion"?v.max_sog_knots+" kn → stop / "+v.drop_seconds+" s":v.turn_deg+"° / "+v.max_sog_knots+" kn",
             Math.min(v.support,behaviour.required)+"/"+behaviour.required+(v.support>=behaviour.required?" · Known":" · Learning"),
             localHealthTime(v.confirm_utc)]));
-        note("Geographic Behaviour Learning: "+(behaviour.learned_zones||0)+" learned / "+(behaviour.geographic_zones||0)+" observed zones. A geographic match requires three distinct vessels in separate 20-minute windows, same fine cell, type, turn, approach and speed. Water taxi approvals are vessel-specific.");
+        note("Geographic Behaviour Learning: "+(behaviour.learned_zones||0)+" learned / "+(behaviour.geographic_zones||0)+" observed zones. A geographic match requires three distinct vessels in separate 20-minute windows, same fine cell, type, turn, approach and speed. Water taxi and speed-drop approvals are vessel-specific. Speed-drop patterns also match the observed report interval.");
         if(!behaviour.approvals)note("No learning examples yet. Use Normal manoeuvre on an eligible vessel alert.");
         note("Learning data is retained separately from Station Memory, including Clear All and 30-day retention. Only independent approvals in different 20-minute observation windows count.");
       }else note("Vessel behaviour memory unavailable. Ordinary alerts remain enabled.");
@@ -1151,7 +1151,7 @@
       settingsShortcut.addEventListener("click",()=>switchView("settings"));
       inspectData.append(settingsShortcut);
     }
-    note("Course changes with corroborated slow manoeuvre or nearby-traffic context, sufficiently similar operator-approved manoeuvres, and confirmed passenger stops near mapped ferry terminals are informational. Unknown or different manoeuvres still warn. No route or timetable is inferred. AIS data does not prove intent or safety; independent consistency and circular-movement checks remain active.");
+    note("Course changes with corroborated slow manoeuvre or nearby-traffic context, sufficiently similar operator-approved manoeuvres, and confirmed passenger stops near mapped ferry terminals or berths, aligned water taxi stops and drops with insufficient braking-rate evidence are informational. Informational examples are retained as bounded, unpinned Station Memory notes, not alert notifications. Unknown or different manoeuvres still warn. No route or timetable is inferred. AIS data does not prove intent or safety; independent consistency and circular-movement checks remain active.");
     note("AIS movement, density and consistency observations are advisory, not distress or spoofing alerts. Normal port manoeuvres, traffic, stale fields and reception changes can explain them.");
     }
     if(adsbAvailable){

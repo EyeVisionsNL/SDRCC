@@ -36,7 +36,10 @@ MAX_VERTICES = 80000
 MAX_VERTICES_PER = 2000
 MAX_BYTES = 5_000_000
 AREA_PARTS = 4
-PART_JOB_BYTES = 4096
+# Four roots, up to two extra levels (64 leaves / 84 possible parts).
+AREA_SPLIT_LIMIT = 20
+AREA_NODE_LIMIT = 84
+PART_JOB_BYTES = 8192
 PART_JOB_AGE = 7 * 86400
 MAX_AGE = 30 * 86400
 REFRESH = 7 * 86400
@@ -209,6 +212,36 @@ def area_parts(bbox):
             [midlat,west,north,midlon],[midlat,midlon,north,east])
 
 
+def child_indices(index):
+    return range(4+index*4,8+index*4)
+
+
+def area_leaves(bbox, split):
+    """Stable numeric IDs preserve schema-1 checkpoint filenames."""
+    def walk(index,part):
+        if index in split:
+            for child,box in zip(child_indices(index),area_parts(part)):
+                yield from walk(child,box)
+        else:
+            yield index,part
+    return dict(item for index,part in enumerate(area_parts(bbox)) for item in walk(index,part))
+
+
+def valid_split(value):
+    return (isinstance(value,list) and len(value)<=AREA_SPLIT_LIMIT
+            and all(type(i) is int and 0<=i<AREA_SPLIT_LIMIT for i in value)
+            and len(set(value))==len(value)
+            and all(i<4 or (i-4)//4 in value for i in value))
+
+
+def should_split(exc):
+    # Smaller queries can help resource/timeout failures. Do not multiply
+    # requests on rate limiting, unrelated HTTP errors or malformed JSON.
+    reason=error_reason(exc).lower()
+    return any(t in reason for t in ("timed out","exceeds feature limit","exceeds vertex limit",
+                                      "exceeds byte limit","incomplete geometry","http 504"))
+
+
 def area_job_path(target):
     return target.with_name(target.stem+".pending.json")
 
@@ -247,9 +280,12 @@ def pending_area_job(target,bbox,now=None):
                 or type(job.get("started_epoch")) not in (int,float)
                 or not 0<=now-job["started_epoch"]<=PART_JOB_AGE
                 or not isinstance(job.get("completed"),list)
-                or len(job["completed"])>AREA_PARTS
-                or any(type(i) is not int or not 0<=i<AREA_PARTS for i in job["completed"])):
+                or not valid_split(job.get("split",[]))
+                or len(job["completed"])>AREA_NODE_LIMIT
+                or any(type(i) is not int or not 0<=i<AREA_NODE_LIMIT for i in job["completed"])
+                or not set(job["completed"]).issubset(area_leaves(bbox,job.get("split",[])))):
             return None
+        job.setdefault("split",[])
         return job
     except (OSError,ValueError,TypeError):
         return None
@@ -257,7 +293,7 @@ def pending_area_job(target,bbox,now=None):
 
 def _new_area_job(target,bbox):
     job={"schema":1,"id":uuid4().hex,"region":list(bbox),
-         "base_revision":_revision(target),"started_epoch":time.time(),"completed":[]}
+         "base_revision":_revision(target),"started_epoch":time.time(),"completed":[],"split":[]}
     zones.atomic_json(area_job_path(target),job)
     return job
 
@@ -293,7 +329,7 @@ def _record_completed(target,job,completed):
 
 def clear_area_job(target):
     # Call only after atomic publication of a complete area cache.
-    for path in [area_job_path(target),*(area_part_path(target,i) for i in range(AREA_PARTS))]:
+    for path in [area_job_path(target),*(area_part_path(target,i) for i in range(AREA_NODE_LIMIT))]:
         try:
             path.unlink(missing_ok=True)
         except OSError:
@@ -309,12 +345,13 @@ def download(bbox,group,*,target=None,permitted=None):
     # Only the complete, deduplicated region can be published. Successful
     # subrequests have independent durable staging files and may survive
     # a failed request, service restart or a later retry of this same job.
-    parts=area_parts(bbox)
+    parts=area_leaves(bbox,[])
     job=None
     staged={}
     if target is not None:
         job=pending_area_job(target,bbox) or _new_area_job(target,bbox)
-        for index,part in enumerate(parts):
+        parts=area_leaves(bbox,job["split"])
+        for index,part in parts.items():
             cached=_read_area_part(target,bbox,part,index,job)
             if cached is not None:
                 staged[index]=cached
@@ -323,13 +360,23 @@ def download(bbox,group,*,target=None,permitted=None):
     seen=set()
     vertices=0
     max_features,max_vertices,_=cache_limits(group)
-    for index,part in enumerate(parts):
+    for index,part in parts.items():
         if permitted is not None and not permitted():
             raise GeometryError("Map import paused or region changed")
         if index in staged:
             result=staged[index]
         else:
-            result=_download_part(part,bbox,group,providers)
+            try:
+                result=_download_part(part,bbox,group,providers)
+            except (OSError,ValueError,TypeError,TimeoutError) as exc:
+                if job is not None and index<AREA_SPLIT_LIMIT and should_split(exc):
+                    # Persist the new subdivision before retrying. The next
+                    # scheduled attempt honors the existing provider cooldown
+                    # and starts with only missing leaves, including children.
+                    job["split"]=sorted(set(job["split"])|{index})
+                    zones.atomic_json(area_job_path(target),job)
+                    raise GeometryError(error_reason(exc)+"; failed part subdivided for next retry") from exc
+                raise
             if job is not None:
                 _save_area_part(target,bbox,part,index,job,result)
                 staged[index]=result
@@ -538,7 +585,7 @@ def status(root,now=None):
             states[group]="cached; refresh pending"
     return {"enabled":enabled,"states":states,"counts":counts,"errors":errors if enabled else {},
             "area_parts_saved":len(set(job["completed"])) if job else 0,
-            "area_parts_total":AREA_PARTS,"area_download_pending":bool(job),
+            "area_parts_total":len(area_leaves(bbox,job["split"])) if job else AREA_PARTS,"area_download_pending":bool(job),
             "retry_seconds":retry if enabled and not running and (job or any(errors.values())) else 0}
 
 

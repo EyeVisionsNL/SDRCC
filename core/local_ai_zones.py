@@ -203,7 +203,7 @@ class Context:
             key = tuple(learning.geo_cell(point["lat"], point["lon"]))
             self.index.setdefault(key, []).append(point)
 
-    def near(self, point):
+    def near(self, point, kinds=None):
         from core.local_ai_maritime import distance_km
         lat, lon = point[3], point[4]
         y, x = learning.geo_cell(lat, lon)
@@ -213,6 +213,8 @@ class Context:
         for dy in range(-3, 4):
             for dx in range(-width, width+1):
                 for candidate in self.index.get((y+dy, x+dx), ()):
+                    if kinds is not None and candidate["kind"] not in kinds:
+                        continue
                     distance = distance_km(lat, lon, candidate["lat"], candidate["lon"])
                     if distance <= best:
                         best, nearest = distance, candidate

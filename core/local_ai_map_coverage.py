@@ -253,13 +253,13 @@ class PointContext:
     def __init__(self,root,now,keys,base):
         self.root,self.now,self.keys,self.base=root,now,set(keys),base
 
-    def near(self,point):
-        first=self.base.near(point) if self.base else None
+    def near(self,point,kinds=None):
+        first=self.base.near(point,kinds) if self.base else None
         key=tile_key(point[3],point[4])
         if key not in self.keys:
             return first
         item=tile_data(self.root,key,"points",self.now)
-        second=item[1].near(point) if item else None
+        second=item[1].near(point,kinds) if item else None
         return min((p for p in (first,second) if p),key=lambda p:p["distance_m"],default=None)
 
 
@@ -303,7 +303,7 @@ def prune(root,selected):
         return
     files={}
     for path in directory.iterdir():
-        match=re.fullmatch(r"(-?\d{1,4}_-?\d{1,4})_(?:(?:structures|areas|points)|areas\.(?:pending|part-[0-3]))\.json",path.name)
+        match=re.fullmatch(r"(-?\d{1,4}_-?\d{1,4})_(?:(?:structures|areas|points)|areas\.(?:pending|part-(?:[0-9]|[1-7][0-9]|8[0-3])))\.json",path.name)
         if match and core_bounds(match[1]) and path.is_file() and not path.is_symlink():
             files.setdefault(match[1],[]).append(path)
     others=sorted((k for k in files if k not in selected),
