@@ -45,4 +45,4 @@ For the integrated 2D/3D traffic display, vessel details, legend and read-only m
 
 SDRCC can transcribe recent Marine recordings locally using Whisper. In **Intelligence → Settings → Marine Speech Recognition**, choose the model, language and CPU or Vulkan processing device, download the selected model if needed, enable automatic transcription and save. Original audio and ATIS decoding are unchanged. Use Maritime vocabulary, the Rotterdam–Rijnmond profile or your own terms for local reporting points; verify uncertain words by replaying the recording.
 
-See [Marine Speech Recognition setup and resources](intelligence.html#marine-speech).
+See [Marine Speech Recognition setup and resources](intelligence-voice.html#marine-speech).

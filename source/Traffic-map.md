@@ -38,9 +38,9 @@ Enable the AIS layer and **Maritime intelligence zones** in the 2D/3D map legend
 - **Orange areas — Learning:** operator feedback has been recorded but there are not yet sufficient similar independent examples.
 - **Green areas — Learned:** at least one similar location pattern has met the three-distinct-vessel requirement.
 
-Click a point or area for available type, name or learning/approval details. The legend shows counts, import status and a shortcut to [Maritime Intelligence settings](intelligence.html#regional-map). Pause/resume, refresh and learning reset are managed there. The layer is off by default and is shared with Remote Display when selected. The zones are advisory only, never navigation or safety boundaries.
+Click a point or area for available type, name or learning/approval details. The legend shows counts, import status and a shortcut to [Maritime Intelligence settings](intelligence-maritime.html#regional-map). Pause/resume, refresh and learning reset are managed there. The layer is off by default and is shared with Remote Display when selected. The zones are advisory only, never navigation or safety boundaries.
 
-With [Adaptive coverage](intelligence.html#adaptive-coverage) enabled, imported point features can also come from qualifying reception tiles outside the base map-point region. The zones overlay is not a display of all downloaded hazard polygons or a coverage boundary; inspect [Maritime Intelligence map status](intelligence.html#map-status) for separate structure and land/water progress.
+With [Adaptive coverage](intelligence-maritime.html#adaptive-coverage) enabled, imported point features can also come from qualifying reception tiles outside the base map-point region. The zones overlay is not a display of all downloaded hazard polygons or a coverage boundary; inspect [Maritime Intelligence map status](intelligence-maritime.html#map-status) for separate structure and land/water progress.
 
 <h2 id="aviation">Aircraft and map layers</h2>
 
