@@ -143,6 +143,24 @@ class HazardDetectionTests(unittest.TestCase):
         self.assertEqual(evaluate(straight)[0]["ais_persistent_turn"]["state"],"ok")
         self.assertEqual(evaluate(straight)[0]["ais_erratic_course"]["state"],"ok")
 
+    def test_water_taxi_course_information_does_not_disable_hazards(self):
+        circles=[]
+        for i in range(13):
+            angle=math.radians(i*60)
+            circles.append(point(100+i*60,100*math.sin(angle),100*math.cos(angle),3.3,(90+i*60)%360,profile="watertaxi"))
+        self.assertEqual(evaluate(circles)[0]["ais_persistent_turn"]["state"],"bad")
+        zigzag=[];x=y=0
+        for i,course in enumerate((0,90,0,90,0,90)):
+            zigzag.append(point(100+60*i,x,y,8,course,profile="watertaxi"))
+            x+=200*math.sin(math.radians(course));y+=200*math.cos(math.radians(course))
+        self.assertEqual(evaluate(zigzag)[0]["ais_erratic_course"]["state"],"bad")
+        land=rectangle("Mapped land use",-500,-500,500,500)
+        rows=[point(100+i*60,-200+i*200,0,profile="watertaxi") for i in range(3)]
+        self.assertEqual(evaluate(rows,{"areas":geom.Index([land])})[0]["ais_land_track"]["state"],"bad")
+        taxi=stop(profile="watertaxi")
+        self.assertEqual(evaluate(taxi,{"structures":geom.Index([shape("Bridge pier",[(5,0)])])})[0]["ais_structure_contact"]["state"],"bad")
+        self.assertEqual(evaluate(taxi,other=stop("PEER",east=False,offset=15))[0]["ais_vessel_contact"]["state"],"bad")
+
     def test_land_observed_positions_not_interpolated_crossing(self):
         land=rectangle("Mapped land use",-500,-500,500,500)
         rows=[point(100+i*60,-200+i*200,0) for i in range(3)]

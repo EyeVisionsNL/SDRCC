@@ -1069,12 +1069,12 @@
     const stops=motion.manoeuvre_counts;
     if((contexts || stops) && data.status==="monitoring"){
       const contextLabels={possible_departure:"Possible departure / turning",possible_reverse:"Possible reverse motion",
-        possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_slow_turn:"Possible passenger-service slow turn",possible_passenger_stop:"Possible passenger stop"};
+        possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_slow_turn:"Possible passenger-service slow turn",water_taxi_course_change:"Water taxi sharp turn (information only)",possible_passenger_stop:"Possible passenger stop"};
       const rows=[];
       if(contexts)rows.push(["Possible departure / turning",contexts.possible_departure||0],
-        ["Possible reverse motion",contexts.possible_reverse||0],["Possible traffic avoidance",contexts.possible_traffic_avoidance||0],["Possible passenger-service slow turn",contexts.possible_passenger_slow_turn||0],
+        ["Possible reverse motion",contexts.possible_reverse||0],["Possible traffic avoidance",contexts.possible_traffic_avoidance||0],["Possible passenger-service slow turn",contexts.possible_passenger_slow_turn||0],["Water taxi sharp turn (information only)",contexts.water_taxi_course_change||0],
         ["Known course manoeuvres",course.known_count||0],["Known circular manoeuvres",data.checks?.ais_loop?.known_count||0],
-        ["Unexplained confirmed course changes",course.confirmed_count||0]);
+        ["Course changes producing warnings",course.confirmed_count||0]);
       if(stops)rows.push(["Possible passenger stop",stops.possible_passenger_stop||0]);
       detailTable("Maritime Behaviour Awareness · current observation window",["Classification","Vessels"],rows);
       const examples=[...(course.manoeuvre_examples||[]),...(motion.manoeuvre_examples||[])];
