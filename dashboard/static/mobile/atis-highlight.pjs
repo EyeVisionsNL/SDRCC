@@ -1,12 +1,6 @@
-// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.8"}
-/*
- * SDRCC-ATIS-MOBILE-BRIDGE
- * Header version is the upstream plugin API contract (3..5), not the
- * SDRCC release or bridge revision. Keep it at 5 for ES-module support.
- *
- * Dedicated and reversible AIS-Catcher plugin. It does not modify the VTS
- * Rijnmond overlay or native vessel styles. ATIS draws a 30-second ring;
- * anomaly replay uses native follow and a separate historical-position ring.
+// {"author":"EyeVisionsNL","version":5,"description":"SDRCC ATIS, emergency, Own Fleet and anomaly replay bridge v3.9"}
+/* SDRCC-ATIS-MOBILE-BRIDGE
+ * API 5 (not release version). Independent overlays; no native style changes.
  */
 if (typeof AISCatcher !== "undefined" &&
     AISCatcher.PLUGIN_API_VERSION >= 5 &&
@@ -25,8 +19,7 @@ if (typeof AISCatcher !== "undefined" &&
 
     AISCatcher.addOverlayLayer(layerName, layer);
 
-    // Separate, read-only overlay for moving emergency vessels. This does not
-    // replace AIS-Catcher's native ship markers or sector colours.
+    // Read-only emergency overlay.
     var emergencySource = new ol.source.Vector();
     var emergencyLayer = new ol.layer.Vector({source: emergencySource, zIndex: 2450});
     var emergencyTargets = {};
@@ -70,8 +63,7 @@ if (typeof AISCatcher !== "undefined" &&
 
     function tick() {
       if (!current) return;
-      // AIS-Catcher initially hides all registered overlays while creating
-      // the map. Keep this ephemeral ring visible without touching the view.
+      // Keep the ephemeral ring visible after map creation.
       if (typeof layer.getVisible === "function" && !layer.getVisible()) {
         layer.setVisible(true);
       }
@@ -281,7 +273,7 @@ if (typeof AISCatcher !== "undefined" &&
       }
     });
 
-    // Standalone viewer: authenticated, read-only polls; no parent iframe.
+    // Standalone authenticated read-only polls.
     if (window.parent === window) {
       var standaloneBusy = false;
       function standaloneEmergencySync() {
@@ -297,8 +289,7 @@ if (typeof AISCatcher !== "undefined" &&
             emergencySync({vessels: data.vessels, own_fleet: data.own_fleet || []});
           }
         }).catch(function () {
-          // The AIS map keeps working when SDRCC or its observer is offline.
-          // Previously received rings expire locally and are never retained.
+          // Rings expire locally if SDRCC is offline.
         }).finally(function () {
           standaloneBusy = false;
         });
@@ -329,10 +320,7 @@ if (typeof AISCatcher !== "undefined" &&
 }
 
 
-/* SDRCC anomaly replay deep link. Runs only on an explicit replay URL.
- * Uses AIS-Catcher's existing replay API, action registry and follow settings.
- * No receiver control, external requests or separate replay renderer/storage.
- */
+/* Explicit SDRCC replay deep link; native replay API and follow only. */
 (function () {
   "use strict";
   function readReplayRequest(search) {
@@ -343,7 +331,15 @@ if (typeof AISCatcher !== "undefined" &&
         !/^\d{9,11}$/.test(confirm||"")) return null;
     first=Number(first);confirm=Number(confirm);
     if (first>confirm || confirm-first>3600) return null;
-    return {mmsi:mmsi,first:first,confirm:confirm};
+    return {mmsi:mmsi,first:first,confirm:confirm,labels:params.get("sdrccReplayLabels")};
+  }
+
+  // The replay label switch is independent of the live AIS label settings.
+  function replayLabelMode(request,settings){
+    if(settings.labels_active_only===true)return "selected";
+    if(settings.show_labels==="never")return "off";
+    if(["all","selected","off"].includes(request.labels))return request.labels;
+    return settings.show_labels==="always"?"all":"selected";
   }
 
   function replayPlan(request,info) {
@@ -371,9 +367,7 @@ if (typeof AISCatcher !== "undefined" &&
     });
   }
 
-  // Native AIS-Catcher replay markers carry replayMmsi (see replay.js).
-  // Unlike the live store or map center, these are historical, interpolated
-  // positions. Do not fall back to live ships if the history is missing.
+  // replayMmsi identifies historical interpolated markers, never live fixes.
   function replayMarkerCoords(entry,mmsi) {
     if(!entry||!entry.layer.getVisible()||!entry.source.hasFeature(entry.feature)||
         String(entry.feature.replayMmsi)!==mmsi)return null;
@@ -398,16 +392,17 @@ if (typeof AISCatcher !== "undefined" &&
     return null;
   }
 
-  function startReplayHighlight(bar,mmsi) {
+  function startReplayHighlight(bar,mmsi,labelMode="off",labels=null) {
     if(typeof ol==="undefined"||typeof AISCatcher.addOverlayLayer!=="function")return;
     var source=new ol.source.Vector();
     var layer=new ol.layer.Vector({source:source,zIndex:2600,visible:false});
-    // A standalone overlay: never mutate native marker styles or the ATIS/
-    // emergency layers. OpenLayers' managed-layer map reference is internal
-    // (10.x); guard it and keep native replay usable if upstream changes.
+    // Isolated overlay; guard OpenLayers' internal map reference.
     if(typeof layer.getMapInternal!=="function")return;
     AISCatcher.addOverlayLayer("SDRCC Replay Highlight",layer);
     layer.setVisible(false);
+    // Initial zoom only: never fight an operator zooming during playback.
+    var view=layer.getMapInternal()?.getView?.();
+    if(view?.getZoom?.()<16)view.setZoom?.(16);
     var target=null,point=null,timer=null,nextSearch=0,stopped=false;
     function hide(){
       if(point){source.clear();point=null;}
@@ -443,7 +438,7 @@ if (typeof AISCatcher !== "undefined" &&
         var pulse=(Math.sin(now/1450*2*Math.PI)+1)/2;
         var radius=16+8*pulse;
         // Dark outline keeps the yellow stroke legible over light charts.
-        point.setStyle([
+        var styles=[
           new ol.style.Style({image:new ol.style.Circle({
             radius:radius,stroke:new ol.style.Stroke({color:"rgba(25,20,0,0.8)",width:5})
           })}),
@@ -452,7 +447,17 @@ if (typeof AISCatcher !== "undefined" &&
               color:"rgba(255,218,40,"+(1-0.25*pulse).toFixed(3)+")",width:3
             })
           })})
-        ]);
+        ];
+        // Only the historical marker supplies the name. The native Labels
+        // button can still explicitly show all names without a duplicate.
+        if(labelMode==="selected"&&labels?.getAttribute("aria-pressed")!=="true"&&ol.style.Text){
+          var name=String(target.feature.get?.("name")||mmsi).trim().slice(0,80)||mmsi;
+          styles.push(new ol.style.Style({text:new ol.style.Text({
+            text:name,font:"bold 12px sans-serif",offsetY:-30,
+            fill:new ol.style.Fill({color:"#fff"}),stroke:new ol.style.Stroke({color:"#17212a",width:3})
+          })}));
+        }
+        point.setStyle(styles);
         layer.setOpacity(1);
         if(!layer.getVisible())layer.setVisible(true);
       }catch(error){
@@ -498,8 +503,7 @@ if (typeof AISCatcher !== "undefined" &&
       var focus=Number.isInteger(AISCatcher.settings.focusStation)?AISCatcher.settings.focusStation:-1;
       var info=await getJSON("/api/replay_info.json?stations="+focus);
       var plan=replayPlan(request,info);
-      // Verify a matching vessel record near the actual event in a native
-      // block. Do not select the current live fix as evidence of history.
+      // Verify retained historical evidence, not the live fix.
       var tracks=await getJSON("/api/replay.json?block="+plan.block+"&lookback=1800&pf="+plan.pf+"&stations="+focus);
       if (!replayHasVessel(tracks,request)) throw Error("No retained replay track for MMSI "+request.mmsi+" near this observation.");
       scrub.value=String(plan.ratio);
@@ -514,28 +518,27 @@ if (typeof AISCatcher !== "undefined" &&
         }
       }
       if(!ready)throw Error("Replay did not become ready; use its controls manually.");
-      // Native follow prefers replay positions and leaves surrounding vessels
-      // visible. Do not open the live target card (it closes replay).
+      // Native follow: do not open the live card, which closes replay.
       AISCatcher.settings.center_point=request.mmsi;
       AISCatcher.settings.fix_center=true;
       scrub.value=String(plan.ratio);
       actions.replaySeek(null,{},scrub);
       actions.replaySetSpeed(null,{speed:"30"});
-      if(labels.getAttribute("aria-pressed")!=="true")actions.replayToggleLabels();
+      var labelMode=replayLabelMode(request,AISCatcher.settings);
+      if((labels.getAttribute("aria-pressed")==="true")!==(labelMode==="all"))actions.replayToggleLabels();
       await wait(400);
       for(var j=0;j<100&&bar.classList.contains("loading");j++)await wait(200);
       if(!bar.classList.contains("visible")||bar.classList.contains("loading")||play.disabled)
         throw Error("Replay could not start automatically; use Play manually.");
       if(!bar.classList.contains("playing"))await actions.replayToggle();
       // Highlight is optional: it cannot prevent native replay playback.
-      try{startReplayHighlight(bar,request.mmsi);}
+      try{startReplayHighlight(bar,request.mmsi,labelMode,labels);}
       catch(error){console.warn("[SDRCC Replay] Highlight unavailable:",error);}
       notify("SDRCC replay · following MMSI "+request.mmsi+(plan.clipped?" · start clipped to retained history":" · starting five minutes before the first report"),false);
     } catch (error) {
       notify("SDRCC replay: "+String(error.message||error)+(opened?" Native controls remain available.":""),true);
     }
   }
-  // The upstream plugin loader may run after the browser load event.
-  // openReplay already defers until the synchronous map initialization ends.
+  // openReplay defers until map initialization.
   void openReplay();
 })();

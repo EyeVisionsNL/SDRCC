@@ -83,6 +83,19 @@ def validate_view(value):
         if type(value["geography"]) is not bool:
             raise ValueError("Invalid geography layer flag")
         result["geography"] = value["geography"]
+    if "vesselLabels" in value:
+        labels = value["vesselLabels"]
+        if not isinstance(labels, dict) or set(labels) != {
+                "mode", "atis", "fleet", "emergency", "selectedMmsi"}:
+            raise ValueError("Invalid vessel labels")
+        if labels["mode"] not in ("all", "selected", "off"):
+            raise ValueError("Invalid vessel label mode")
+        if any(type(labels[key]) is not bool for key in ("atis", "fleet", "emergency")):
+            raise ValueError("Invalid vessel label flag")
+        mmsi = labels["selectedMmsi"]
+        if not isinstance(mmsi, str) or (mmsi and not re.fullmatch(r"[0-9]{9}", mmsi)):
+            raise ValueError("Invalid selected vessel")
+        result["vesselLabels"] = dict(labels)
     if "legend" in value:
         legend = value["legend"]
         if not isinstance(legend, dict) or set(legend) != {

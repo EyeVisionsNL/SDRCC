@@ -82,6 +82,7 @@ button:focus-visible{outline:2px solid #9eeaff;outline-offset:2px}
 .rws-conditions button:disabled{opacity:.5;cursor:default}
 
 .row{display:flex;justify-content:space-between;gap:9px;align-items:center;margin:10px 0}
+#vessel-label-mode{max-width:65%;min-width:0;background:#142f45;color:#eaf4fd;border:1px solid #44728d;border-radius:5px;padding:4px;font:inherit}
 .row label{display:flex;align-items:center;gap:8px;cursor:pointer}
 .row input{accent-color:#39bfea;width:18px;height:18px}
 .row .muted{font-size:.72rem;text-align:right;max-width:106px}
@@ -178,7 +179,12 @@ body.bridge-view .speaker-photo-heading button{display:none}
           <div class="track-duration-control"><label for="track-duration">Track length</label><input id="track-duration" type="range" min="1" max="60" step="1" value="15" aria-label="AIS track length in minutes"><output id="track-duration-value" for="track-duration">15 min</output></div>
           <div class="row"><label><input id="layer-geography" type="checkbox"> Maritime intelligence zones</label><span id="geography-status" class="muted">Off</span></div>
           <div id="geography-key" class="muted" hidden><span style="color:#60a5fa">●</span> Mapped · <span style="color:#fb923c">■</span> Learning · <span style="color:#34d399">■</span> Learned<br><span id="geography-detail" role="status">Reading map status…</span>{% if not bridge_view %}<br><a href="/#maritime-intelligence" target="_blank" rel="noopener" style="color:#67e8f9">Open Maritime Intelligence settings ↗</a>{% endif %}<br>Advisory only · © OpenStreetMap contributors</div>
-          <div class="row"><label><input id="show-names" type="checkbox" checked> Show vessel / aircraft names</label></div>
+          <div class="row"><label for="vessel-label-mode">Vessel labels</label><select id="vessel-label-mode"><option value="all">All vessels</option><option value="selected">Selected vessel only</option><option value="off">Off</option></select></div>
+          <div class="section-title">Also show labels for</div>
+          <div class="row"><label><input id="label-atis" type="checkbox"> Marine Traffic (ATIS match)</label></div>
+          <div class="row"><label><input id="label-own-fleet" type="checkbox"> Own Fleet</label></div>
+          <div class="row"><label><input id="label-emergency" type="checkbox"> Emergency vessels</label></div>
+          <div class="row"><label><input id="show-names" type="checkbox" checked> Show aircraft names</label></div>
           <div class="row"><label><input id="layer-station" type="checkbox" checked><span style="color:#fbbf56">◎</span> My SDRCC station</label><span id="station-status" class="muted">Loading…</span></div>
           <div class="row"><label><input id="layer-vts" type="checkbox" checked> Rijnmond VTS sectors</label><span id="vts-status" class="muted">Loading…</span></div>
           <div class="row"><span><span id="own-fleet-swatch" style="color:#ffe600">◎</span> Own Fleet</span><span id="own-fleet-status" class="muted">None visible</span></div>

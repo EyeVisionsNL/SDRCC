@@ -156,6 +156,7 @@ class FakeMap {
         this.layers[layer.id] = layer;
     }
     getLayer(id) {return this.layers[id];}
+    setFilter(id, filter) {this.layers[id].filter = filter;}
     setLayoutProperty(id, key, value) {
         this.layoutChanges.push({id, key, value});
     }
@@ -292,7 +293,7 @@ class FakeMap {
         ]},
     };
     const highlights = {
-        ok: true, read_only: true, emergency_vessels: [
+        ok: true, read_only: true, own_fleet:[{mmsi:"111222333"}], emergency_vessels: [
             {mmsi:"123456789",category:"knrm",color:"#ff8800",latitude:51.9,longitude:4.3,remaining_seconds:300},
             {mmsi:"987654321",category:"waterpolitie",color:"invalid",latitude:51.91,longitude:4.4,remaining_seconds:90},
         ],
@@ -320,6 +321,7 @@ class FakeMap {
         static now() { return clockNow; }
     }
     const bridgePolls = [];
+    let highlightTick;
     const photoRequests = [];
     const sharedView = {center:[4.12,51.98],zoom:16,pitch:62,bearing:-22,mode3d:true,
         speaker:true,trackMinutes:23,layers:{"layer-ais":true,"layer-adsb":false,"layer-tracks":true,
@@ -333,7 +335,7 @@ class FakeMap {
             setItem(key, value) { stored.set(key, value); },
         },
         __maplibreMock: {Map: FakeMap, Popup: FakePopup, NavigationControl: class {}, ScaleControl: class {}},
-        setInterval(cb,ms) {if (bridgeTest && ms===2000) bridgePolls.push(cb);},
+        setInterval(cb,ms) {if (bridgeTest && ms===2000) bridgePolls.push(cb); if (ms===650) highlightTick=cb;},
     };
     node("layer-tracks").checked = false; // HTML default: tracks are opt-in
     if (bridgeTest) document.body = {dataset:{bridgeView:"1",bridgeEnabled:"1"}};
@@ -400,6 +402,12 @@ class FakeMap {
         assert.equal(instance.sources["sdrcc-atis"].data.features[0].properties.mmsi,"244555000");
         assert.equal(node("atis-status").textContent,"Last ATIS match");
         assert.equal(bridgePolls.length,1);
+        assert.equal(node("vessel-label-mode").value,"off","legacy shared name toggle still controls AIS");
+        sharedView.vesselLabels={mode:"selected",selectedMmsi:"111222333",atis:true,fleet:false,emergency:false};
+        await bridgePolls[0]();
+        assert.equal(node("vessel-label-mode").value,"selected");
+        assert.deepEqual(JSON.parse(JSON.stringify(instance.layers["sdrcc-ais-priority-labels"].filter[2][1])),
+            ["111222333","244555000"],"Remote Display mirrors the operator's selected and matched names");
         node("refresh-now").listeners.click();
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(instance.sources["sdrcc-atis"].data.features[0].properties.mmsi,"244555000");
@@ -897,6 +905,55 @@ class FakeMap {
     node("track-duration").listeners.change();
     for (let i=0;i<8;i++) await Promise.resolve();
     assert.equal(lastTrackUrl, "/api/map-lab/ais-tracks?minutes=60");
+    const priority = () => JSON.parse(JSON.stringify(instance.layers["sdrcc-ais-priority-labels"].filter[2][1]));
+    const labelVisibility = id => instance.layoutChanges.filter(row=>row.id===id&&row.key==="visibility").at(-1)?.value;
+    const changeCheck = (id, value) => {node(id).checked=value;node(id).listeners.change();};
+    const changeMode = mode => {node("vessel-label-mode").value=mode;node("vessel-label-mode").listeners.change();};
+    assert.equal(node("vessel-label-mode").value,"all");
+    assert.equal(node("label-atis").checked,false);
+    assert.equal(node("label-own-fleet").checked,false);
+    assert.equal(node("label-emergency").checked,false);
+    changeMode("off");
+    assert.deepEqual(priority(),[]);
+    changeCheck("label-atis",true);
+    assert.deepEqual(priority(),["244555000"],"retained ATIS ring still gets a name");
+    changeCheck("label-own-fleet",true);
+    assert.deepEqual(priority(),["111222333","244555000"]);
+    changeCheck("label-emergency",true);
+    assert.deepEqual(priority(),["111222333","123456789","244555000","987654321"]);
+    assert.equal(labelVisibility("sdrcc-ais-priority-labels"),"visible");
+    assert.equal(labelVisibility("sdrcc-ais-labels"),"none");
+    assert.equal(instance.layers["sdrcc-ais-priority-labels"].minzoom,0);
+    assert.deepEqual(JSON.parse(stored.get("sdrcc.mapLab.vesselLabels")),
+        {mode:"off",atis:true,fleet:true,emergency:true});
+    changeCheck("layer-emergency",false);
+    assert.deepEqual(priority(),["111222333","244555000"]);
+    changeCheck("layer-emergency",true);
+    changeCheck("layer-atis",false);
+    assert.deepEqual(priority(),["111222333","123456789","987654321"]);
+    changeCheck("layer-atis",true);
+    changeCheck("layer-ais",false);
+    assert.deepEqual(priority(),[]);
+    assert.equal(labelVisibility("sdrcc-ais-priority-labels"),"none");
+    changeCheck("layer-ais",true);
+    changeMode("selected");
+    instance.callbacks["click:sdrcc-ais-icons"]({features:[boats.find(row=>row.properties.id==="244123999")]});
+    assert.deepEqual(priority(),["111222333","123456789","244123999","244555000","987654321"]);
+    changeMode("all");
+    assert.equal(labelVisibility("sdrcc-ais-labels"),"visible");
+    assert.deepEqual(JSON.parse(JSON.stringify(instance.layers["sdrcc-ais-labels"].filter)),
+        ["!",["in",["get","id"],["literal",priority()]]],"no duplicate labels");
+    changeMode("off");
+    // Run the existing expiry timer without a network response.
+    const beforeExpiry = clockNow;
+    clockNow+=301000;
+    highlightTick();
+    assert.deepEqual(priority(),["244555000"],"fleet and emergency labels expire; last ATIS remains");
+    clockNow=beforeExpiry;
+    highlightTick();
+    changeCheck("label-atis",false);
+    changeCheck("label-own-fleet",false);
+    changeCheck("label-emergency",false);
     node("show-names").checked = false;
     node("show-names").listeners.change();
     assert(instance.layoutChanges.some(change =>
@@ -999,6 +1056,8 @@ class FakeMap {
     instance.camera.zoom = 16;
     instance.callbacks["zoom"]();
     assert.equal(latestLayout("sdrcc-ais-labels","icon-image"),"");
+    assert.equal(latestLayout("sdrcc-ais-priority-labels","icon-image"),"");
+    assert.equal(latestPaint("sdrcc-ais-priority-labels","text-color"),"#f5faff");
     assert.deepEqual(JSON.parse(JSON.stringify(latestLayout(
         "sdrcc-ais-labels","text-variable-anchor"))),["left","right"]);
     assert.deepEqual(JSON.parse(JSON.stringify(latestLayout(
