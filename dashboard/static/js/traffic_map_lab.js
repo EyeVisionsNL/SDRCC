@@ -22,6 +22,26 @@
     // their existing 1–60 min history length).
     try { el("layer-tracks").checked = window.localStorage.getItem(trackEnabledKey) === "1"; }
     catch (_) { el("layer-tracks").checked = false; }
+    const vesselLabelKey = "sdrcc.mapLab.vesselLabels";
+    const vesselLabelMode = el("vessel-label-mode");
+    const ringLabelIds = {atis:"label-atis", fleet:"label-own-fleet", emergency:"label-emergency"};
+    const labelModes = ["all", "selected", "off"];
+    let selectedVessel = "";
+    function applyVesselLabelPreferences(settings, fallbackMode = "all") {
+        vesselLabelMode.value = labelModes.includes(settings?.mode) ? settings.mode : fallbackMode;
+        for (const [key, id] of Object.entries(ringLabelIds))
+            el(id).checked = settings?.[key] === true;
+    }
+    function vesselLabelPreferences() {
+        return {mode:vesselLabelMode.value,
+            ...Object.fromEntries(Object.entries(ringLabelIds).map(([key,id])=>[key,el(id).checked]))};
+    }
+    let savedVesselLabels = null;
+    if (!bridgeViewer) {
+        try { savedVesselLabels = JSON.parse(window.localStorage.getItem(vesselLabelKey)); }
+        catch (_) { /* Optional storage. */ }
+    }
+    applyVesselLabelPreferences(savedVesselLabels);
     const geographyToggle = el("layer-geography");
     const geographyKey = "sdrcc.mapLab.geographyEnabled";
     if (geographyToggle && !bridgeViewer) {
@@ -558,11 +578,15 @@
     // native click, and a new click replaces the currently open popup.
     const handledPopupClicks = new WeakSet();
     let activeMapPopup = null;
-    function showSingleMapPopup(event, lngLat, content, options = {}) {
+    function showSingleMapPopup(event, lngLat, content, options = {}, feature = null) {
         const nativeEvent = event && event.originalEvent;
         if (nativeEvent && typeof nativeEvent === "object") {
             if (handledPopupClicks.has(nativeEvent)) return;
             handledPopupClicks.add(nativeEvent);
+        }
+        if (feature?.properties?.type === "ais" && !bridgeViewer) {
+            selectedVessel = String(feature.properties.id || "");
+            updateVesselLabels();
         }
         if (activeMapPopup) activeMapPopup.remove();
         activeMapPopup = new maplibregl.Popup(options)
@@ -589,7 +613,7 @@
                 if(!feature) return;
                 showSingleMapPopup(event,
                     [feature.properties.lon,feature.properties.lat],
-                    popup(feature),{maxWidth:"360px"});
+                    popup(feature),{maxWidth:"360px"},feature);
             });
         }
     }
@@ -1364,27 +1388,61 @@
         const close3d = mode3d && map.getZoom() >= AIS_NAME_3D_SWITCH_ZOOM;
         if (aisNameClose3d === close3d) return;
         aisNameClose3d = close3d;
-        const nameLayer = "sdrcc-ais-labels";
-        map.setLayoutProperty(nameLayer,"icon-image",
-            close3d ? "" : AIS_NAME_PLATE_IMAGE);
-        map.setLayoutProperty(nameLayer,"text-variable-anchor",
-            close3d ? AIS_NAME_3D_ANCHORS : AIS_NAME_2D_ANCHORS);
-        map.setLayoutProperty(nameLayer,"text-radial-offset",
-            close3d ? AIS_NAME_3D_OFFSET : AIS_NAME_2D_OFFSET);
-        map.setLayoutProperty(nameLayer,"text-size",
-            close3d ? AIS_NAME_3D_TEXT_SIZE : AIS_NAME_2D_TEXT_SIZE);
-        // Readable over both pale land and dark/purple harbour water.
-        map.setPaintProperty(nameLayer,"text-color",
-            close3d ? "#f5faff" : AIS_NAME_2D_TEXT_COLOR);
-        map.setPaintProperty(nameLayer,"text-halo-color",
-            close3d ? "#102436" : "rgba(10,21,30,0.12)");
-        map.setPaintProperty(nameLayer,"text-halo-width",
-            close3d ? 1.9 : .4);
+        for (const nameLayer of ["sdrcc-ais-labels","sdrcc-ais-priority-labels"]) {
+            map.setLayoutProperty(nameLayer,"icon-image",
+                close3d ? "" : AIS_NAME_PLATE_IMAGE);
+            map.setLayoutProperty(nameLayer,"text-variable-anchor",
+                close3d ? AIS_NAME_3D_ANCHORS : AIS_NAME_2D_ANCHORS);
+            map.setLayoutProperty(nameLayer,"text-radial-offset",
+                close3d ? AIS_NAME_3D_OFFSET : AIS_NAME_2D_OFFSET);
+            map.setLayoutProperty(nameLayer,"text-size",
+                close3d ? AIS_NAME_3D_TEXT_SIZE : AIS_NAME_2D_TEXT_SIZE);
+            // Readable over both pale land and dark/purple harbour water.
+            map.setPaintProperty(nameLayer,"text-color",
+                close3d ? "#f5faff" : AIS_NAME_2D_TEXT_COLOR);
+            map.setPaintProperty(nameLayer,"text-halo-color",
+                close3d ? "#102436" : "rgba(10,21,30,0.12)");
+            map.setPaintProperty(nameLayer,"text-halo-width",
+                close3d ? 1.9 : .4);
+        }
+    }
+    // Priority labels use the same AIS point source and styling, but are
+    // independent of the normal overview zoom threshold and label setting.
+    // Reuse the exact ring membership and expiry rules; never label a
+    // hidden ring solely because its MMSI was highlighted earlier.
+    let lastVesselLabelSignature = "";
+    function updateVesselLabels(now = Date.now()) {
+        if (!loaded || !map.getLayer("sdrcc-ais-priority-labels")) return;
+        const prefs = vesselLabelPreferences();
+        const aisVisible = el("layer-ais").checked;
+        const priority = new Set();
+        if (aisVisible) {
+            if (prefs.mode === "selected" && selectedVessel) priority.add(selectedVessel);
+            if (prefs.atis && el("layer-atis").checked && atisTarget)
+                priority.add(atisTarget.mmsi);
+            if (prefs.fleet && now < fleetExpires)
+                for (const ship of latestShips)
+                    if (fleetMmsis.has(String(ship.id)) && ship.position_stale !== true)
+                        priority.add(String(ship.id));
+            if (prefs.emergency && el("layer-emergency").checked)
+                for (const row of emergencyTargets)
+                    if (now < row.expiresAt) priority.add(row.mmsi);
+        }
+        const ids = [...priority].sort();
+        const normal = aisVisible && prefs.mode === "all";
+        const signature = JSON.stringify([normal, ids]);
+        if (signature === lastVesselLabelSignature) return;
+        lastVesselLabelSignature = signature;
+        const match = ["in", ["get","id"], ["literal",ids]];
+        map.setFilter("sdrcc-ais-priority-labels", match);
+        map.setFilter("sdrcc-ais-labels", ["!",match]);
+        map.setLayoutProperty("sdrcc-ais-labels","visibility",normal ? "visible" : "none");
+        map.setLayoutProperty("sdrcc-ais-priority-labels","visibility",ids.length ? "visible" : "none");
     }
     function setLayerVisibility(kind, visible) {
         if (!loaded) return;
         for (const suffix of kind === "ais"
-                ? ["hull-fill", "hull-border", "hull-3d", "hull-decks", "icons", "fallback-icons", "labels"]
+                ? ["hull-fill", "hull-border", "hull-3d", "hull-decks", "icons", "fallback-icons"]
                 : ["icons", "labels"]) {
             const id = "sdrcc-" + kind + "-" + suffix;
             const hull2d = suffix === "hull-fill" || suffix === "hull-border";
@@ -1409,6 +1467,7 @@
                 mode3d ? ["step",["zoom"],1,AIRCRAFT_3D_MIN_ZOOM,0] : 1);
         if (kind === "ais") {
             updateAisNamePresentation();
+            updateVesselLabels();
             if (map.getLayer("sdrcc-offshore-3d-structures"))
                 map.setLayoutProperty("sdrcc-offshore-3d-structures","visibility",
                     visible && mode3d ? "visible" : "none");
@@ -2069,7 +2128,7 @@
                     && Number.isFinite(feature.properties?.center_lat)
                     ? [feature.properties.center_lon,feature.properties.center_lat] : center;
                 showSingleMapPopup(event,position,popup(feature),
-                    {offset:12,maxWidth:"350px"});
+                    {offset:12,maxWidth:"350px"},feature);
             });
             map.on("mouseenter", id, () => {map.getCanvas().style.cursor = "pointer";});
             map.on("mouseleave", id, () => {map.getCanvas().style.cursor = "";});
@@ -2119,7 +2178,7 @@
                 paint: {"icon-opacity": ["case", ["get", "position_stale"], 0.65, 1]},
             });
         }
-        map.addLayer({
+        const labelLayer = {
             id: source + "-labels", type: "symbol", source,
             minzoom: kind === "ais" ? AIS_NAME_MIN_ZOOM : 11,
             layout: {
@@ -2153,16 +2212,23 @@
                 "text-halo-color": kind === "ais" ? "rgba(10,21,30,0.12)" : "#102436",
                 "text-halo-width": kind === "ais" ? 0.4 : 1.4,
             },
-        });
+        };
+        map.addLayer(labelLayer);
+        if (kind === "ais") {
+            map.addLayer({...labelLayer, id:source + "-priority-labels", minzoom:0,
+                filter:["in", ["get","id"], ["literal",[]]],
+                layout:{...labelLayer.layout, visibility:"none",
+                    "text-allow-overlap":true, "icon-allow-overlap":true}});
+        }
         const interactive = kind === "ais"
-            ? [source + "-icons", source + "-fallback-icons", source + "-labels"]
+            ? [source + "-icons", source + "-fallback-icons", source + "-labels", source + "-priority-labels"]
             : [source + "-icons", source + "-labels"];
         for (const id of interactive) {
             map.on("click", id, event => {
                 const feature = event.features && event.features[0];
                 if (!feature) return;
                 showSingleMapPopup(event,feature.geometry.coordinates,
-                    popup(feature),{offset:12,maxWidth:"300px"});
+                    popup(feature),{offset:12,maxWidth:"300px"},feature);
             });
             map.on("mouseenter", id, () => {map.getCanvas().style.cursor = "pointer";});
             map.on("mouseleave", id, () => {map.getCanvas().style.cursor = "";});
@@ -2268,6 +2334,7 @@
                     el(toggle).checked && el("layer-ais").checked ? "visible" : "none");
             }
         }
+        updateVesselLabels();
     }
     function validHighlightLocation(entry) {
         return entry && Number.isFinite(entry.latitude)
@@ -2277,6 +2344,7 @@
     function tickHighlights() {
         if (!loaded) return;
         const now = Date.now();
+        updateVesselLabels(now);
         const fleet = now < fleetExpires ? latestShips.filter(ship =>
             fleetMmsis.has(String(ship.id)) && ship.position_stale !== true) : [];
         if (fleet.length || fleetDrawn) {
@@ -2734,9 +2802,16 @@
         catch (_) { /* Optional storage. */ }
     });
     el("show-names").addEventListener("change", () => {
-        setLayerVisibility("ais", el("layer-ais").checked);
         setLayerVisibility("adsb", el("layer-adsb").checked);
     });
+    for (const id of ["vessel-label-mode", ...Object.values(ringLabelIds)]) {
+        el(id).addEventListener("change", () => {
+            if (bridgeViewer) return;
+            try { window.localStorage.setItem(vesselLabelKey, JSON.stringify(vesselLabelPreferences())); }
+            catch (_) { /* Optional storage. */ }
+            updateVesselLabels();
+        });
+    }
     el("refresh-now").addEventListener("click", refresh);
     // The viewer consumes GET only. An authenticated operator explicitly
     // claims sharing; this never starts, stops or reserves any receiver.
@@ -2765,6 +2840,7 @@
                 colours:!!coloursGroup?.open,scroll:Math.max(0,Math.round(legendContent?.scrollTop||0)),
                 autoFocus:atisAutoFocus,focusZoom:atisFocusZoom},
             atis:bridgeAtisSnapshot(),
+            vesselLabels:{...vesselLabelPreferences(), selectedMmsi:/^[0-9]{9}$/.test(selectedVessel) ? selectedVessel : ""},
             layers:Object.fromEntries(bridgeLayers.map(id=>[id,el(id).checked]))};
     }
     function applyBridge(view) {
@@ -2774,6 +2850,9 @@
         const oldAis = el("layer-ais").checked;
         const oldMinutes = trackMinutes;
         for (const id of bridgeLayers) el(id).checked = view.layers[id];
+        // Old publishers only supplied the combined name checkbox.
+        applyVesselLabelPreferences(view.vesselLabels, view.layers["show-names"] ? "all" : "off");
+        selectedVessel = view.vesselLabels?.selectedMmsi || "";
         if (geographyToggle) geographyToggle.checked = view.geography === true;
         setGeographyVisibility();
         trackMinutes = view.trackMinutes;

@@ -62,6 +62,19 @@ class BridgeStateTests(unittest.TestCase):
             bridge.validate_view({**view(),"geography":"true"})
         self.assertIn("api_traffic_map_intelligence_zones",bridge.PUBLIC_READ)
 
+    def test_vessel_labels_roundtrip_and_validation(self):
+        labels = dict(mode="selected", atis=True, fleet=True, emergency=False,
+                      selectedMmsi="244555000")
+        extended = {**view(), "vesselLabels": labels}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / bridge.VIEW
+            self.assertTrue(bridge.ViewStore(path).publish("operator-123", True, extended))
+            self.assertEqual(bridge.ViewStore(path).snapshot()["view"], extended)
+        for bad in ({"mode":"invalid"}, {"atis":1}, {"selectedMmsi":"bad"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                bridge.validate_view({**view(),"vesselLabels":{**labels,**bad}})
+        self.assertEqual(bridge.validate_view(view()),view())
+
     def test_retired_building_flag_is_ignored(self):
         for flag in (True, False, "true"):
             self.assertEqual(bridge.validate_view({**view(), "nlBuildings": flag}), view())
