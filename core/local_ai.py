@@ -1539,7 +1539,7 @@ def api_anomaly_action():
     if not change_allowed():
         return jsonify(error="Invalid request origin or format."),403
     body=request.get_json(silent=True)
-    if not isinstance(body,dict) or body.get("action") not in ("acknowledge","reset","recheck","normal_manoeuvre","clear_manoeuvre_learning","enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones"):
+    if not isinstance(body,dict) or body.get("action") not in ("acknowledge","reset","recheck","normal_manoeuvre","clear_manoeuvre_learning","enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones","enable_adaptive_coverage","disable_adaptive_coverage"):
         return jsonify(error="Invalid alert action."),400
     if not enabled() or not installed():
         return jsonify(error="Install and enable Local AI first."),503
@@ -1550,16 +1550,27 @@ def api_anomaly_action():
     try:
         if body["action"]=="recheck":
             return jsonify(evidence=monitor.recheck(lambda: enabled() and installed() and not (ROOT/"data/state/update_service_state.json").exists()))
+        if body["action"] in ("enable_adaptive_coverage","disable_adaptive_coverage"):
+            if not features.intelligence_features()["ais"]:
+                return jsonify(error="AIS is unavailable in this installation."),503
+            from core import local_ai_map_coverage as adaptive_map, local_ai_zones as zones
+            if body["action"]=="enable_adaptive_coverage" and not zones.settings(ROOT).get("enabled"):
+                return jsonify(error="Enable regional map import first."),400
+            adaptive_map.configure(ROOT,body["action"]=="enable_adaptive_coverage")
+            if body["action"]=="enable_adaptive_coverage":
+                adaptive_map.schedule(ROOT)
+            return jsonify(evidence=monitor.snapshot())
         if body["action"] in ("enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones"):
             if not features.intelligence_features()["ais"]:
                 return jsonify(error="AIS is unavailable in this installation."),503
-            from core import local_ai_zones as zones, local_ai_hazard_map as hazard_map
+            from core import local_ai_zones as zones, local_ai_hazard_map as hazard_map, local_ai_map_coverage as adaptive_map
             if body["action"] != "refresh_maritime_zones":
                 zones.configure(ROOT, body["action"] == "enable_maritime_zones")
             if body["action"] != "disable_maritime_zones":
                 # Resume a valid existing cache without a forced download.
                 zones.schedule(ROOT, force=body["action"] == "refresh_maritime_zones")
                 hazard_map.schedule(ROOT, force=body["action"] == "refresh_maritime_zones")
+                adaptive_map.schedule(ROOT)
             return jsonify(evidence=monitor.snapshot())
         if body["action"]=="clear_manoeuvre_learning":
             if not features.intelligence_features()["ais"]:

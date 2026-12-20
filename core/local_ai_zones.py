@@ -223,7 +223,18 @@ class Context:
 
 def overlay(root):
     features = []
-    for point in cache(root).get("points", []):
+    points=cache(root).get("points", [])
+    try:
+        from core import local_ai_map_coverage as adaptive
+        points=points+adaptive.overlay_points(root)
+    except (OSError,ValueError,TypeError,KeyError):
+        pass
+    seen=set()
+    for point in points:
+        key=(point["lat"],point["lon"],point["kind"],point["name"])
+        if key in seen:
+            continue
+        seen.add(key)
         features.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [point["lon"], point["lat"]]},
                          "properties": {"status": "mapped", "kind": point["kind"], "name": point["name"]}})
     try:

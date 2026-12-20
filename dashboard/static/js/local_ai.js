@@ -663,6 +663,20 @@
       const h=g?.hazards;
       geometry.textContent=ready&&h? "Hazard geometry · Structures: "+(h.states?.structures||"Unavailable")+" ("+(h.counts?.structures||0)+") · Land/water areas: "+(h.states?.areas||"Unavailable")+" ("+(h.counts?.areas||0)+")"+(h.retry_seconds>0?" · Retry in "+Math.ceil(h.retry_seconds/60)+" min":""):"Hazard geometry status unavailable.";
     }
+    const adaptiveToggle=by("local-ai-adaptive-toggle");
+    const adaptiveStatus=by("local-ai-adaptive-status");
+    const adaptive=g?.adaptive;
+    if(adaptiveToggle&&adaptiveStatus){
+      adaptiveToggle.textContent=adaptive?.enabled?"Disable adaptive coverage":"Enable adaptive coverage";
+      adaptiveToggle.disabled=busy||!ready||!adaptive||(!g?.enabled&&!adaptive.enabled);
+      const stateLabels={off:"Disabled",paused:"Paused with regional map import",no_home:"Home Position required",
+        learning:"Learning reception coverage",downloading:"Downloading selected tile",waiting:"Waiting for tile downloads",ready:"Selected geometry cached"};
+      adaptiveStatus.textContent=ready&&adaptive?
+        (stateLabels[adaptive.state]||"Unavailable")+" · "+adaptive.observed+" observed tiles · "+adaptive.selected+"/"+adaptive.limit+" selected · "+adaptive.ready+" with structures and land/water data · "+adaptive.points+" with extra map points"+
+        (adaptive.failed?" · "+adaptive.failed+" tile download(s) failed; retry later":"")+
+        (adaptive.retry_seconds?" · Next download slot in "+Math.ceil(adaptive.retry_seconds/60)+" min":""):
+        "Adaptive map coverage unavailable.";
+    }
     geographyToggle.textContent=g?.enabled?"Pause map import":g?.cache_available?"Resume map import":"Enable regional map import";
     geographyToggle.disabled=busy||!ready;
     geographyRefresh.hidden=!g?.enabled;
@@ -696,12 +710,15 @@
         action==="clear_manoeuvre_learning"?"Learned vessel and location behaviour cleared. Map data and Station Memory retained.":
         action==="enable_maritime_zones"?(data.evidence?.maritime_geography?.cache_available?"Map import resumed. Saved regional features available.":"Map import enabled. Check the download status above."):
         action==="disable_maritime_zones"?"Map import paused. Saved map and learned behaviour retained.":
+        action==="enable_adaptive_coverage"?"Adaptive coverage enabled. Repeated AIS observations select additional map tiles.":
+        action==="disable_adaptive_coverage"?"Adaptive coverage disabled. The original regional map remains available.":
         "Map refresh requested. Check the download status above."};
     }catch(error){geographyActionFeedback={state:"error",message:String(error.message||error)};}
     finally{epoch++;pending=false;lastOverviewRead=0;render();schedule();void readOverview();}
   }
   geographyToggle?.addEventListener("click",()=>geographyAction(overviewData?.maritime_geography?.enabled?"disable_maritime_zones":"enable_maritime_zones"));
   geographyRefresh?.addEventListener("click",()=>geographyAction("refresh_maritime_zones"));
+  by("local-ai-adaptive-toggle")?.addEventListener("click",()=>geographyAction(overviewData?.maritime_geography?.adaptive?.enabled?"disable_adaptive_coverage":"enable_adaptive_coverage"));
   geographyClear?.addEventListener("click",()=>showGeographyClear(geographyClearPanel.hidden));
   geographyClearCancel?.addEventListener("click",()=>{showGeographyClear(false);geographyClear.focus();});
   geographyClearText?.addEventListener("input",()=>paintGeography(snapshot,pending||!snapshot||snapshot.busy));
@@ -2144,7 +2161,7 @@
     } catch (err) {
       if (requestEpoch === epoch) { status.textContent = err.message; }
     } finally { refreshing = false; schedule(); }
-    if(isOverviewView()&&Date.now()-lastOverviewRead>=(view==="settings"&&overviewData?.maritime_geography?.status==="downloading"?5000:60000))void readOverview();
+    if(isOverviewView()&&Date.now()-lastOverviewRead>=(view==="settings"&&(overviewData?.maritime_geography?.status==="downloading"||overviewData?.maritime_geography?.adaptive?.state==="downloading")?5000:60000))void readOverview();
     if (visible() && (view === "station_health" || view === "anomaly_detection" || view === "intelligence_feed") && !pending && !snapshot?.busy &&
         snapshot?.enabled && snapshot?.installed && Date.now() - (view==="station_health"?lastHealthRead:view==="intelligence_feed"?lastFeedRead:lastAnomalyRead) >= 60000) {
       void inspect(false, true);

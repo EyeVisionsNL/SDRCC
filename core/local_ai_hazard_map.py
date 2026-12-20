@@ -198,7 +198,7 @@ class Index:
                 self.rows[i]["bounds"][1]<=lon+dx and self.rows[i]["bounds"][3]>=lon-dx]
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=12)
 def _read(path,mtime,size,bbox,group):
     try:
         if size>MAX_BYTES:

@@ -2001,8 +2001,15 @@
                         </div>
                         <p class="ai-action-feedback" id="local-ai-geography-feedback" role="status" hidden></p>
                         <p class="ai-note" id="local-ai-hazard-map-status" role="status">Reading optional hazard geometry status…</p>
-                        <p class="ai-note">Hazard geometry: explicitly mapped bridge piers, quays, lock boundaries and land/water areas in a smaller rounded local region. Downloads are independent; incomplete coverage is not a navigation chart.</p>
-                        <p class="ai-note">Map import sends only a rounded Home Position region to public Overpass providers; never vessel identities or AIS reports. Free service; coverage may vary.</p>
+                        <p class="ai-note">Hazard geometry: mapped bridge piers, quays, lock boundaries and land/water areas in the local region. Coverage is incomplete; not a navigation chart.</p>
+                        <div class="ai-actions">
+                            <div class="ai-action-with-hint">
+                                <button type="button" class="control-button ai-secondary" id="local-ai-adaptive-toggle" aria-describedby="local-ai-adaptive-hint" data-local-ai-control disabled>Enable adaptive coverage</button>
+                                <small class="ai-action-hint" id="local-ai-adaptive-hint">Extend the detailed map into repeatedly received AIS areas, using up to 16 additional map tiles from the past seven days.</small>
+                            </div>
+                        </div>
+                        <p class="ai-note" id="local-ai-adaptive-status" role="status">Reading adaptive map coverage…</p>
+                        <p class="ai-note">Regional import sends a rounded Home Position region to public Overpass providers. Adaptive coverage additionally requests fixed rounded tile bounds inferred from repeated local reception, never exact AIS positions, report times or vessel identities. Free service; coverage may vary.</p>
                         <p class="ai-note">Learning from Normal manoeuvre approvals is automatic and independent of map import and Station Memory retention.</p>
                         <p class="ai-note">To display the zones, open the 2D/3D map and select Maritime intelligence zones in the legend.</p>
                     </section>

@@ -197,7 +197,7 @@ const current={kind:"anomaly_detection",status:"monitoring",observed_utc:new Dat
       ais_density:{title:"AIS received traffic density",state:"unknown",presentation:"unavailable",detail:"Missing valid data",consecutive:0},
       ais_course:{title:"AIS abrupt reported course change",state:"ok",presentation:"normal",detail:"Known course manoeuvre",consecutive:1,known_count:1}
     },
-    maritime_geography:{enabled:false,status:"off",points:0,retry_seconds:0},
+    maritime_geography:{enabled:false,status:"off",points:0,retry_seconds:0,adaptive:{enabled:false,active:false,state:"off",observed:0,selected:0,limit:16,ready:0,points:0,failed:0,retry_seconds:0}},
     manoeuvre_learning:{status:"ok",approvals:3,capacity:5000,required:3,geographic_zones:3,learned_zones:1,recent:[{
       name:"TEST TOUR",mmsi:"244123456",rule:"ais_course",profile:"passenger",turn_deg:100,max_sog_knots:8,
       support:3,confirm_utc:new Date().toISOString()}]}};
@@ -224,9 +224,16 @@ window.fetch=async (url,options={})=>{
     else if(route==="inspect"&&body.kind==="anomaly_detection")response={evidence:current};
     else if(route==="anomaly-settings"){Object.assign(current,body);response={evidence:current};}
     else if(route==="anomaly-action"&&["enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones"].includes(body.action)){
+      const adaptive=current.maritime_geography.adaptive;
       if(body.action==="disable_maritime_zones")current.maritime_geography={enabled:false,status:"off",points:0,saved_points:386,cache_available:true,retry_seconds:0};
       else if(body.action==="enable_maritime_zones")current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:current.maritime_geography.cache_available?3000:0};
       else current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:3600,error:"Provider unavailable"};
+      current.maritime_geography.adaptive={...adaptive,active:current.maritime_geography.enabled&&adaptive.enabled,state:adaptive.enabled?(current.maritime_geography.enabled?"learning":"paused"):"off"};
+      response={evidence:current};
+    }
+    else if(route==="anomaly-action"&&["enable_adaptive_coverage","disable_adaptive_coverage"].includes(body.action)){
+      const enabled=body.action==="enable_adaptive_coverage";
+      current.maritime_geography.adaptive={...current.maritime_geography.adaptive,enabled,active:enabled,state:enabled?"learning":"off",observed:enabled?4:0,selected:enabled?2:0,ready:enabled?1:0};
       response={evidence:current};
     }
     else if(route==="anomaly-action"&&body.action==="clear_manoeuvre_learning"){
@@ -293,6 +300,15 @@ CONTROLLER_TEST = """
     geoToggle.click();
     await until(()=>by("local-ai-geography-state").textContent==="Ready"&&!geoToggle.disabled,"Saved map features not restored immediately");
     assert(by("local-ai-geography-mapped").textContent==="386"&&geoRefresh.disabled,"Resume must restore data without bypassing cooldown");
+    const adaptive=by("local-ai-adaptive-toggle");
+    assert(!adaptive.disabled&&adaptive.textContent==="Enable adaptive coverage","Adaptive opt-in missing");
+    adaptive.click();
+    await until(()=>adaptive.textContent==="Disable adaptive coverage"&&!adaptive.disabled,"Adaptive enable failed");
+    assert(by("local-ai-adaptive-status").textContent.includes("2/16 selected")&&by("local-ai-adaptive-status").textContent.includes("1 with structures and land/water data"),"Adaptive coverage progress missing");
+    adaptive.click();
+    await until(()=>adaptive.textContent==="Enable adaptive coverage"&&!adaptive.disabled,"Adaptive disable failed");
+    assert(by("local-ai-geography-state").textContent==="Ready","Adaptive disable must retain base map");
+
     const device=by("local-ai-device");
     for(const [mode,label] of [["cpu","CPU"],["vulkan","Vulkan GPU"],["auto","Auto · Vulkan GPU preferred"]]){
       device.value=mode;
