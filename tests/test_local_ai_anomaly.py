@@ -568,8 +568,9 @@ class AnomalyTests(unittest.TestCase):
             self.assertEqual(evaluate(profile,dock)["state"],"ok" if profile=="watertaxi" else "bad")
             if profile=="watertaxi":
                 self.assertEqual(evaluate(profile,None)["manoeuvre_counts"]["water_taxi_stop"],1)
-                self.assertEqual(evaluate(profile,None,move=True)["state"],"bad")
-            self.assertEqual(evaluate(profile,mapped,move=True)["state"],"bad")
+                self.assertEqual(evaluate(profile,None,move=True)["manoeuvre_counts"]["water_taxi_speed_drop"],1)
+                self.assertEqual(evaluate(profile,mapped,move=True)["manoeuvre_counts"]["water_taxi_speed_drop"],1)
+            self.assertEqual(evaluate(profile,mapped,move=True)["state"],"ok" if profile=="watertaxi" else "bad")
             self.assertEqual(evaluate(profile,mapped,only_two=True)["state"],"hold")
         self.assertEqual(evaluate("cargo",mapped)["state"],"bad")
         berth=zones.Context([{"kind":"Berth","name":"TEST BERTH","lat":51.9,"lon":4.3},{"kind":"Dock","name":"OTHER","lat":51.9,"lon":4.3}])
@@ -624,12 +625,21 @@ class AnomalyTests(unittest.TestCase):
         # displacement or a plausible COG at zero reported speed.
         self.assertEqual(observe(reports(old_lon=4.3))["manoeuvre_counts"]["water_taxi_stop"],1)
         self.assertEqual(observe(reports(lows=(4.3,4.3002,4.3001)))["state"],"ok")
-        # No exemption for other profiles, large position jumps or stops
-        # whose zero-speed reports disagree by more than 40 m.
+        # Other profiles still warn. For water taxis, imperfect geometry
+        # removes the possible-stop context, not the information-only policy.
         self.assertEqual(observe(reports(profile="cargo"))["state"],"bad")
         self.assertEqual(observe(reports(profile="ferry"))["state"],"bad")
-        self.assertEqual(observe(reports(old_lon=4.28))["state"],"bad")
-        self.assertEqual(observe(reports(lows=(4.3,4.302,4.3)))["state"],"bad")
+        for rows in (reports(old_lon=4.28),reports(lows=(4.3,4.302,4.3))):
+            check=observe(rows)
+            self.assertEqual(check["state"],"ok")
+            self.assertEqual(check["manoeuvre_counts"]["water_taxi_speed_drop"],1)
+            self.assertEqual(check["manoeuvre_counts"]["water_taxi_stop"],0)
+            self.assertIn("stop context unconfirmed",check["manoeuvre_examples"][0]["measurement"])
+            mixed=observe(rows,peer=True)
+            self.assertEqual(mixed["state"],"bad")
+            self.assertEqual(mixed["confirmed_count"],1)
+            self.assertEqual(mixed["local_vessels"][0]["mmsi"],"244000002")
+            self.assertEqual(mixed["manoeuvre_counts"]["water_taxi_speed_drop"],1)
         self.assertEqual(observe(reports()[:3])["state"],"hold")
         duplicate=reports()[:3]+[reports()[2]]
         self.assertNotEqual(observe(duplicate)["state"],"ok")
@@ -644,6 +654,37 @@ class AnomalyTests(unittest.TestCase):
         fallback=observe(reports(lows=(4.3,4.3003,4.3003)),terminal)
         self.assertEqual(fallback["state"],"ok")
         self.assertEqual(fallback["manoeuvre_counts"]["water_taxi_stop"],1)
+
+    def test_water_taxi_speed_drop_recognition_survives_profile_changes(self):
+        # MSTX 8 reported 7.9 -> 0.0 -> 0.0 in 69 s. Use synthetic
+        # tracks with deliberately inconsistent low-speed positions and
+        # intermittently missing static vessel identity.
+        ident="244830800"
+        times=(100,169,199,229,290)
+        positions=(4.492965,4.493140,4.494140,4.494140,4.493140)
+        for recognized_at in range(len(times)):
+            with self.subTest(recognized_at=recognized_at):
+                old,pending={},{}
+                for i,(stamp,lon) in enumerate(zip(times,positions)):
+                    rows=[{"mmsi":ident,"shipname":"MSTX 8" if i==recognized_at else "",
+                           "shiptype":60,"speed":7.9 if i==0 else 0,
+                           "cog":214.2 if i==0 else 0,"lat":51.909,"lon":lon,
+                           "validated":1,"last_signal":0}]
+                    obs=anomaly.motion_observations(rows,stamp,navigation=True)
+                    self.assertIn(ident,obs)
+                    check,old,pending=anomaly.motion_check(old,pending,obs,stamp)
+                self.assertEqual(check["state"],"ok")
+                self.assertEqual(check["manoeuvre_counts"]["water_taxi_speed_drop"],1)
+                item=check["manoeuvre_examples"][0]
+                self.assertEqual(item["service_type"],"Water taxi")
+                self.assertIn("69 s between reports",item["measurement"])
+                self.assertIn("stop context unconfirmed",item["measurement"])
+                # No remembered exemption for a later unrelated speed
+                # change that contains no recognized water taxi report.
+                for stamp,speed in ((350,8),(410,0),(470,0),(530,0)):
+                    point=(stamp,speed,90,51.909,4.49314,"OTHER",None,"passenger")
+                    check,old,pending=anomaly.motion_check(old,pending,{ident:point},stamp)
+                self.assertEqual(check["state"],"bad")
 
     def test_passenger_observation_types_and_taxi_learning_stay_compatible(self):
         def row(ident,name,shiptype,**extra):
