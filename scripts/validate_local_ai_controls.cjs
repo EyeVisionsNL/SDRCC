@@ -171,6 +171,11 @@ const root = path.join(__dirname, "..");
   const link=manoeuvreReplay(vessel,confirm+1000,"http://station.local:8080/");
   const target=new URL(link.url);
   assert.equal(target.origin,"http://station.local:8119");
+  assert.equal(target.searchParams.get("zoom"),"16","close-up replay starts two zoom levels closer");
+  const savedLink=new Function("globalThis",replaySource+"\nreturn manoeuvreReplay;")({
+    localStorage:{getItem:key=>{assert.equal(key,"sdrcc.mapLab.vesselLabels");return '{"mode":"selected"}';}}});
+  assert.equal(new URL(savedLink(vessel,confirm+1000,"http://station.local:8080/").url)
+    .searchParams.get("sdrccReplayLabels"),"selected");
   for(let port=8120;port<=8129;port++){
     assert.equal(new URL(manoeuvreReplay(vessel,confirm+1000,"http://station.local:8080/",port).url).origin,"http://station.local:"+port);
   }
@@ -216,9 +221,17 @@ const root = path.join(__dirname, "..");
   const header=JSON.parse(plugin.split("\n")[0].slice(2));
   assert.equal(header.version,5,"AIS-Catcher rejects plugin headers outside its supported API versions");
   const helpers=plugin.slice(plugin.indexOf("  function readReplayRequest("),plugin.indexOf("  // Capture before the upstream"));
-  const {readReplayRequest,replayPlan,replayHasVessel}=new Function(helpers+"\nreturn {readReplayRequest,replayPlan,replayHasVessel};")();
+  const {readReplayRequest,replayPlan,replayHasVessel,replayLabelMode}=new Function(helpers+"\nreturn {readReplayRequest,replayPlan,replayHasVessel,replayLabelMode};")();
   const request=readReplayRequest(target.search);
   assert.equal(request.mmsi,vessel.mmsi);
+  assert.equal(replayLabelMode(request,{labels_active_only:true,show_labels:"always"}),"selected");
+  assert.equal(replayLabelMode(request,{labels_active_only:false,show_labels:"never"}),"off");
+  assert.equal(replayLabelMode(request,{show_labels:"dynamic"}),"selected");
+  assert.equal(replayLabelMode(request,{show_labels:"always"}),"all");
+  assert.equal(replayLabelMode({...request,labels:"selected"},{show_labels:"dynamic"}),"selected");
+  assert.equal(replayLabelMode({...request,labels:"off"},{show_labels:"dynamic"}),"off");
+  assert.equal(replayLabelMode({...request,labels:"invalid"},{show_labels:"dynamic"}),"selected");
+  assert.equal(replayLabelMode({...request,labels:"all"},{show_labels:"dynamic"}),"all");
   assert.equal(readReplayRequest("?sdrccReplayMmsi=invalid"),null);
   const info={oldest:first/1000-1800,newest:confirm/1000+120,now:confirm/1000+120,block:600,point_format:2};
   const plan=replayPlan(request,info);
@@ -234,7 +247,7 @@ const root = path.join(__dirname, "..");
   // Exercise the real historical ring controller with native-style OL
   // layers and a replay marker. A matching live ship is deliberately present.
   {
-    let now=1000, tick=null, cleared=0, visible=true, loading=false, overlay;
+    let now=1000, tick=null, cleared=0, visible=true, loading=false, overlay, zoom=14, zoomWrites=0, allLabels=false;
     const lifecycle=new Map();
     class Point{
       constructor(xy){this.xy=xy;}
@@ -254,7 +267,8 @@ const root = path.join(__dirname, "..");
       addFeature(f){this.rows.push(f);}
       clear(){this.rows=[];}
     }
-    const map={getLayers(){return {getArray:()=>layers};}};
+    const map={getLayers(){return {getArray:()=>layers};},
+      getView(){return {getZoom:()=>zoom,setZoom:value=>{zoom=value;zoomWrites++;}};}};
     class Layer{
       constructor({source,visible=true}){this.source=source;this.visible=visible;}
       getSource(){return this.source;}
@@ -265,12 +279,13 @@ const root = path.join(__dirname, "..");
     }
     class Style{constructor(opts){Object.assign(this,opts);}}
     const fakeOl={Feature,geom:{Point},source:{Vector:Source},layer:{Vector:Layer},
-      style:{Style,Circle:Style,Stroke:Style}};
+      style:{Style,Circle:Style,Stroke:Style,Text:Style,Fill:Style}};
     const liveSource=new Source(),historySource=new Source();
     const live=new Feature({geometry:new Point([90,91])});
     live.get=()=>vessel.mmsi;liveSource.addFeature(live);
     const historical=new Feature({geometry:new Point([10,20])});
     historical.replayMmsi=Number(vessel.mmsi);
+    historical.get=key=>key==="name"?"HISTORICAL SHIP":null;
     historySource.addFeature(historical);
     const nativeLayer=new Layer({source:historySource});
     const layers=[new Layer({source:liveSource}),nativeLayer];
@@ -281,9 +296,18 @@ const root = path.join(__dirname, "..");
     const bar={classList:{contains(name){return name==="visible"?visible:name==="loading"?loading:false;}}};
     const ring=new Function("ol","AISCatcher","window","Date",helpers+"\nreturn startReplayHighlight;")(fakeOl,api,win,{now:()=>now});
     const advance=(ms=150)=>{now+=ms;tick();};
-    ring(bar,vessel.mmsi);
+    const labelButton={getAttribute:key=>{assert.equal(key,"aria-pressed");return String(allLabels);}};
+    ring(bar,vessel.mmsi,"selected",labelButton);
+    assert.equal(zoom,16);
+    assert.equal(zoomWrites,1);
     const coords=()=>overlay.getSource().getFeatures()[0]?.getGeometry().getCoordinates();
     assert.deepEqual(coords(),[10,20]);
+    const text=()=>overlay.getSource().getFeatures()[0]?.style.find(style=>style.text)?.text.text;
+    assert.equal(text(),"HISTORICAL SHIP","selected replay name comes from historical feature");
+    allLabels=true;advance();
+    assert.equal(text(),undefined,"native all-label override must not duplicate selected label");
+    allLabels=false;advance();assert.equal(text(),"HISTORICAL SHIP");
+    zoom=15;advance();assert.equal(zoom,15);assert.equal(zoomWrites,1,"do not override operator zoom during replay");
     assert(overlay.getVisible());
     assert.equal(overlay.getSource().getFeatures().length,1);
     const firstRadius=overlay.getSource().getFeatures()[0].style[1].image.radius;
@@ -305,7 +329,9 @@ const root = path.join(__dirname, "..");
     assert.equal(cleared,1);assert.equal(lifecycle.size,0);
     advance(600);assert.equal(coords(),undefined,"closed replay cannot revive ring");
   }
-  assert(plugin.includes("startReplayHighlight(bar,request.mmsi)"));
+  assert(plugin.includes("startReplayHighlight(bar,request.mmsi,labelMode,labels)"));
+  assert(plugin.includes('replayLabelMode(request,AISCatcher.settings)'));
+  assert(plugin.includes('(labelMode==="all")'));
   assert(Buffer.byteLength(plugin)<25000);
   new Function(plugin);
   }

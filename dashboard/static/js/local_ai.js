@@ -855,7 +855,13 @@
     if(!["http:","https:"].includes(base.protocol))return null;
     const url=new URL("/",base);const selectedPort=Number(port);
     url.port=Number.isInteger(selectedPort)&&selectedPort>=8120&&selectedPort<=8129?String(selectedPort):"8119";url.username="";url.password="";
-    url.searchParams.set("tab","map");url.searchParams.set("zoom","14");
+    url.searchParams.set("tab","map");url.searchParams.set("zoom","16");
+    // The native viewer is on another origin, so carry the SDRCC map's
+    // label preference on this explicit replay link only.
+    try {
+      const mode=JSON.parse(globalThis.localStorage?.getItem("sdrcc.mapLab.vesselLabels")||"null")?.mode;
+      if(["all","selected","off"].includes(mode))url.searchParams.set("sdrccReplayLabels",mode);
+    } catch (_) { /* Native AIS label settings remain available. */ }
     url.searchParams.set("sdrccReplayMmsi",String(vessel.mmsi));
     url.searchParams.set("sdrccReplayFirst",String(Math.floor(first/1000)));
     url.searchParams.set("sdrccReplayConfirm",String(Math.floor(confirmed/1000)));
