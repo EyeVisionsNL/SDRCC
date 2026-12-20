@@ -677,7 +677,7 @@
       const h=g?.hazards;
       geometry.textContent=ready&&h? "Hazard geometry · Structures: "+(h.states?.structures||"Unavailable")+" ("+(h.counts?.structures||0)+") · Land/water areas: "+(h.states?.areas||"Unavailable")+" ("+(h.counts?.areas||0)+")"+(h.retry_seconds>0?" · Retry in "+Math.ceil(h.retry_seconds/60)+" min":""):"Hazard geometry status unavailable.";
       if(ready&&h?.area_download_pending){
-        geometry.textContent+=" · Land/water parts saved: "+h.area_parts_saved+"/"+h.area_parts_total+" · resumes automatically; failed large parts subdivide; partial data not active";
+        geometry.textContent+=" · Land/water parts saved: "+h.area_parts_saved+"/"+h.area_parts_total+" · resumes automatically; oversized parts split during download; partial data not active";
       }
       if(ready&&h?.errors){
         const errors=[["Structures",h.errors.structures],["Land/water",h.errors.areas]].filter(([,reason])=>reason);

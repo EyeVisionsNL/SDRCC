@@ -117,16 +117,123 @@ class HazardGeometryTests(unittest.TestCase):
                 self.assertEqual(geom.path_for(root,"areas").read_bytes(),old)
                 status=geom.status(root,now)
                 self.assertEqual(status["states"]["areas"],"cached; refresh failed")
+                self.assertIn("Map provider returned HTTP 504",status["errors"]["areas"])
                 self.assertIn("Map provider timed out; failed part subdivided",status["errors"]["areas"])
                 self.assertEqual(status["area_parts_total"],7)
                 self.assertEqual(status["retry_seconds"],geom.RETRY)
                 self.assertEqual(status["counts"]["areas"],1)
 
+    def test_provider_failures_preserve_actual_size_and_html_causes(self):
+        # The live station received MAX_BYTES+1 JSON bytes from Dresel and
+        # HTTP 200 HTML/XML from Private Coffee with an internal database error.
+        oversized=b'{"elements":['+b" "*geom.MAX_BYTES
+        html=b'<?xml version="1.0"?><html>Error: runtime error: open64: 2 No such file or directory /private/server/path</html>'
+        providers=(zones.EUROPE_PROVIDER,zones.PROVIDER)
+        with patch.object(geom,"urlopen",side_effect=[io.BytesIO(oversized),io.BytesIO(html)]):
+            with self.assertRaises(geom.ProviderFailures) as caught:
+                geom._download_part(BBOX,BBOX,"areas",providers)
+        failure=caught.exception
+        self.assertIn("ovp.dresel.systems: Map response exceeds byte limit",str(failure))
+        self.assertIn("overpass.private.coffee: Map provider returned HTML/XML error: missing database files",str(failure))
+        self.assertNotIn("/private/server/path",str(failure))
+        self.assertTrue(geom.should_split(failure))
+        self.assertTrue(geom.split_in_current_attempt(failure))
+        # A plain provider outage without size evidence is not fixed by tiles.
+        with patch.object(geom,"urlopen",side_effect=[io.BytesIO(b"bad JSON"),io.BytesIO(html)]):
+            with self.assertRaises(geom.ProviderFailures) as caught:
+                geom._download_part(BBOX,BBOX,"areas",providers)
+        self.assertFalse(geom.should_split(caught.exception))
+        self.assertFalse(geom.split_in_current_attempt(caught.exception))
+        # If the fallback succeeds, no failure or subdivision is necessary.
+        with patch.object(geom,"urlopen",side_effect=[io.BytesIO(oversized),io.BytesIO(b'{"elements":[]}')]):
+            self.assertEqual(geom._download_part(BBOX,BBOX,"areas",providers),[])
+        # A real rate-limit response must defer extra child requests.
+        from urllib.error import HTTPError
+        with patch.object(geom,"urlopen",side_effect=[io.BytesIO(oversized),HTTPError(zones.PROVIDER,429,"",{},None)]):
+            with self.assertRaises(geom.ProviderFailures) as caught:
+                geom._download_part(BBOX,BBOX,"areas",providers)
+        self.assertTrue(geom.should_split(caught.exception))
+        self.assertFalse(geom.split_in_current_attempt(caught.exception))
+        with self.assertRaisesRegex(geom.GeometryError,"incomplete geometry"):
+            geom.parse('{"remark":"runtime error: timeout"}',BBOX,"areas")
+
+    def test_live_three_of_four_checkpoint_resumes_to_ready_in_one_attempt(self):
+        from urllib.parse import parse_qs
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); now=1800000000
+            target=geom.path_for(root,"areas")
+            zones.configure(root,True)
+            zones.atomic_json(geom.path_for(root,"structures"),{"region":BBOX,"updated_epoch":now,"features":[]})
+            old=[rectangle("Mapped water",x,-10,x+5,10) for x in (0,20,40)]
+            new=rectangle("Mapped water",60,-10,65,10)
+            empty=b'{"elements":[]}'
+            item={"type":"way","tags":{"natural":"water"},
+                  "geometry":[dict(zip(("lat","lon"),p)) for p in new["points"]]}
+            payload=json.dumps({"elements":[item]}).encode()
+            oversized=b'{"elements":['+b" "*geom.MAX_BYTES
+            html=b'<html>Error: runtime error: No such file or directory</html>'
+            with patch.object(geom.time,"time",return_value=now),patch.object(geom,"home_region",return_value=BBOX), \
+                    patch.object(geom.threading,"Thread") as thread,patch.dict(geom._attempts,{},clear=True), \
+                    patch.dict(geom._errors,{},clear=True):
+                # Exact checkpoint state of the reported station: first three
+                # files are complete and the fourth is missing.
+                job=geom._new_area_job(target,BBOX)
+                for i,area in enumerate(old):
+                    geom._save_area_part(target,BBOX,geom.area_parts(BBOX)[i],i,job,[area])
+                geom._record_completed(target,job,[0,1,2])
+                before=[geom.area_part_path(target,i).read_bytes() for i in range(3)]
+                self.assertEqual(geom.status(root,now)["area_parts_saved"],3)
+                # First request is too large; fallback is HTML. Child requests
+                # can finish immediately without refetching those three parts.
+                replies=iter([oversized,html,payload,empty,empty,empty])
+                calls=[]
+                def response(request,**kw):
+                    calls.append(request)
+                    if len(calls)>=3:
+                        self.assertEqual([geom.area_part_path(target,i).read_bytes() for i in range(3)],before)
+                        self.assertEqual(geom.pending_area_job(target,BBOX)["split"],[3])
+                    return io.BytesIO(next(replies))
+                with patch.object(geom,"urlopen",side_effect=response):
+                    geom.schedule(root)
+                    thread.call_args.kwargs["target"]()
+                query=lambda call:parse_qs(call.data.decode())["data"][0]
+                parent=geom.area_parts(BBOX)[3]
+                expected=[parent,parent,*geom.area_parts(parent)]
+                self.assertEqual(len(calls),6)
+                for call,box in zip(calls,expected):
+                    self.assertIn("("+",".join(map(str,box))+")",query(call))
+                self.assertEqual(geom.status(root,now)["states"]["areas"],"ready")
+                self.assertEqual(geom.status(root,now)["counts"]["areas"],4)
+                self.assertFalse(geom.area_job_path(target).exists())
+                self.assertEqual(json.loads(target.read_text())["features"],old+[new])
+
+    def test_immediate_split_respects_budget_and_resumes_only_missing_children(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)/"areas.json"
+            row=rectangle("Mapped water",0,-10,5,10)
+            job=geom._new_area_job(target,BBOX)
+            for i in range(3):
+                geom._save_area_part(target,BBOX,geom.area_parts(BBOX)[i],i,job,[row] if i==0 else [])
+            geom._record_completed(target,job,[0,1,2])
+            with patch.object(geom,"MAX_NEW_PART_REQUESTS",2), \
+                    patch.object(geom,"_download_part",side_effect=[geom.GeometryError("Map response exceeds byte limit"),[]]) as fetch:
+                with self.assertRaisesRegex(geom.GeometryError,"request budget"):
+                    geom.download(BBOX,"areas",target=target)
+                self.assertEqual(fetch.call_count,2)
+            job=geom.pending_area_job(target,BBOX)
+            self.assertEqual(job["split"],[3])
+            self.assertEqual(job["completed"],[0,1,2,16])
+            with patch.object(geom,"_download_part",return_value=[]) as fetch:
+                self.assertEqual(geom.download(BBOX,"areas",target=target),[row])
+                self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                                 list(geom.area_parts(geom.area_parts(BBOX)[3])[1:]))
+            self.assertFalse(target.exists())
+
     def test_failed_area_subdivides_and_preserves_successful_parts(self):
         with tempfile.TemporaryDirectory() as tmp:
             target=Path(tmp)/"areas.json"
             row=rectangle("Mapped water",-20,-20,20,20)
-            with patch.object(geom,"_download_part",side_effect=[[row],geom.GeometryError("Map response exceeds feature limit")]):
+            with patch.object(geom,"_download_part",side_effect=[[row],geom.GeometryError("Map provider timed out")]):
                 with self.assertRaisesRegex(geom.GeometryError,"subdivided"):
                     geom.download(BBOX,"areas",target=target)
             job=geom.pending_area_job(target,BBOX)
