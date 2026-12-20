@@ -117,9 +117,40 @@ class HazardGeometryTests(unittest.TestCase):
                 self.assertEqual(geom.path_for(root,"areas").read_bytes(),old)
                 status=geom.status(root,now)
                 self.assertEqual(status["states"]["areas"],"cached; refresh failed")
-                self.assertEqual(status["errors"]["areas"],"Map provider timed out")
+                self.assertIn("Map provider timed out; failed part subdivided",status["errors"]["areas"])
+                self.assertEqual(status["area_parts_total"],7)
                 self.assertEqual(status["retry_seconds"],geom.RETRY)
                 self.assertEqual(status["counts"]["areas"],1)
+
+    def test_failed_area_subdivides_and_preserves_successful_parts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target=Path(tmp)/"areas.json"
+            row=rectangle("Mapped water",-20,-20,20,20)
+            with patch.object(geom,"_download_part",side_effect=[[row],geom.GeometryError("Map response exceeds feature limit")]):
+                with self.assertRaisesRegex(geom.GeometryError,"subdivided"):
+                    geom.download(BBOX,"areas",target=target)
+            job=geom.pending_area_job(target,BBOX)
+            self.assertEqual(job["completed"],[0])
+            self.assertEqual(job["split"],[1])
+            leaves=geom.area_leaves(BBOX,[1])
+            self.assertEqual(len(leaves),7)
+            # On the next attempt a child also fails; only that child is divided.
+            with patch.object(geom,"_download_part",side_effect=[[],geom.GeometryError("Map provider timed out")]):
+                with self.assertRaisesRegex(geom.GeometryError,"subdivided"):
+                    geom.download(BBOX,"areas",target=target)
+            job=geom.pending_area_job(target,BBOX)
+            self.assertEqual(job["completed"],[0,8])
+            self.assertEqual(job["split"],[1,9])
+            leaves=geom.area_leaves(BBOX,job["split"])
+            self.assertEqual(len(leaves),10)
+            with patch.object(geom,"_download_part",return_value=[]) as fetch:
+                self.assertEqual(geom.download(BBOX,"areas",target=target),[row])
+                self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                                 [box for i,box in leaves.items() if i not in (0,8)])
+            self.assertFalse(target.exists())
+            geom.clear_area_job(target)
+            self.assertFalse(geom.area_job_path(target).exists())
+            self.assertFalse(list(Path(tmp).glob("*.part-*.json")))
 
     def test_area_job_resumes_after_restart_and_keeps_complete_cache(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -302,7 +302,7 @@ class AnomalyTests(unittest.TestCase):
             self.assertEqual(data["active"][0]["rule"],"ais_motion")
             evidence=data["active"][0]["local_vessels"][0]
             self.assertEqual(evidence["mmsi"],ident)
-            self.assertEqual(evidence["measurement"],"SOG 8.0 -> 0.2 -> 0.2 kn; speed reduction 97.5%")
+            self.assertEqual(evidence["measurement"],"SOG 8.0 -> 0.2 -> 0.2 kn; speed reduction 97.5%; 60 s between reports, 0.13 kn/s average")
             self.assertEqual(evidence["first_report_utc"],anomaly.reception.utc(100))
             self.assertEqual(evidence["confirm_report_utc"],anomaly.reception.utc(340))
             self.assertEqual(anomaly.Monitor(root).snapshot()["active"][0]["local_vessels"][0],evidence)
@@ -332,7 +332,7 @@ class AnomalyTests(unittest.TestCase):
             self.assertEqual(event["local_vessels_omitted"],2)
             evidence=event["local_vessels"][0]
             self.assertEqual(evidence["name"],"TEST CARGO")
-            self.assertEqual(evidence["measurement"],"SOG 8.4 -> 0.3 -> 0.3 kn; speed reduction 96.4%")
+            self.assertEqual(evidence["measurement"],"SOG 8.4 -> 0.3 -> 0.3 kn; speed reduction 96.4%; 60 s between reports, 0.13 kn/s average")
             self.assertNotIn("manoeuvre_sample",evidence)
             with patch.object(anomaly,"instance",return_value=monitor):
                 feed=anomaly.feed_snapshot(root,"maritime",now=280)
@@ -348,6 +348,46 @@ class AnomalyTests(unittest.TestCase):
             row=next(row for row in feed["entries"] if row["rule"]=="ais_motion")
             self.assertEqual(row["state"],"reset")
             self.assertEqual(row["local_vessels"][0]["mmsi"],identities[0])
+
+    def test_speed_drop_interval_learning_and_information(self):
+        ident="244123456"
+        def reports(start,gap=60,profile="cargo",name="TEST CARGO"):
+            return [(start,8.0,90,51.9,4.297,name,None,profile),
+                    (start+gap,.2,90,51.9,4.3,name,None,profile),
+                    (start+gap+60,.2,90,51.9,4.3,name,None,profile),
+                    (start+gap+120,.2,90,51.9,4.3,name,None,profile)]
+        def observe(start,root,**kw):
+            old,pending={},{}
+            for point in reports(start,**kw):
+                result,old,pending=anomaly.motion_check(old,pending,{ident:point},point[0],approved=learning.load(root))
+            return result
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            slow=observe(100,root,gap=150)
+            self.assertEqual(slow["state"],"ok")
+            self.assertEqual(slow["manoeuvre_counts"]["speed_drop_long_interval"],1)
+            for start in (1000,2500,4000):
+                monitor=anomaly.Monitor(root)
+                for point in reports(start):
+                    with patch.object(anomaly,"collect",return_value={"_motion_observations":{ident:point}}):
+                        monitor.tick(lambda:True,now=point[0])
+                event=monitor.snapshot()["active"][0]
+                self.assertEqual(event["rule"],"ais_motion")
+                self.assertEqual(event["local_vessels"][0]["manoeuvre_sample"]["drop_seconds"],60)
+                feedback=monitor.normal_manoeuvre("ais_motion",event["id"],0,now=start+181)
+                self.assertEqual(feedback["manoeuvre_feedback"],"saved")
+            self.assertEqual(learning.load(root).summary()["approvals"],3)
+            known=observe(5500,root)
+            self.assertEqual(known["state"],"ok")
+            self.assertEqual(known["known_count"],1)
+            self.assertEqual(observe(7000,root,gap=90)["state"],"bad")
+            self.assertEqual(observe(8500,root,name="RENAMED")["state"],"bad")
+            before=memory.snapshot(root)["total"]
+            anomaly.record_information(root,{"ais_motion":known},5680)
+            anomaly.record_information(root,{"ais_motion":known},5740)
+            self.assertEqual(memory.snapshot(root)["total"],before+1)
+            self.assertNotIn(ident,str(memory.snapshot(root)))
+            self.assertEqual(learning.load(root).summary()["recent"][0]["drop_seconds"],60)
 
     def test_motion_ordinary_validated_only(self):
         now=1770000000
@@ -524,11 +564,16 @@ class AnomalyTests(unittest.TestCase):
             self.assertEqual(check["state"],"ok")
             self.assertEqual(check["manoeuvre_counts"]["possible_passenger_stop"],1)
             self.assertIn("mapped ferry terminal",check["manoeuvre_examples"][0]["measurement"])
-            self.assertEqual(evaluate(profile,None)["state"],"bad")
-            self.assertEqual(evaluate(profile,dock)["state"],"bad")
+            self.assertEqual(evaluate(profile,None)["state"],"ok" if profile=="watertaxi" else "bad")
+            self.assertEqual(evaluate(profile,dock)["state"],"ok" if profile=="watertaxi" else "bad")
+            if profile=="watertaxi":
+                self.assertEqual(evaluate(profile,None)["manoeuvre_counts"]["water_taxi_stop"],1)
+                self.assertEqual(evaluate(profile,None,move=True)["state"],"bad")
             self.assertEqual(evaluate(profile,mapped,move=True)["state"],"bad")
             self.assertEqual(evaluate(profile,mapped,only_two=True)["state"],"hold")
         self.assertEqual(evaluate("cargo",mapped)["state"],"bad")
+        berth=zones.Context([{"kind":"Berth","name":"TEST BERTH","lat":51.9,"lon":4.3},{"kind":"Dock","name":"OTHER","lat":51.9,"lon":4.3}])
+        self.assertEqual(evaluate("ferry",berth)["manoeuvre_counts"]["possible_passenger_stop"],1)
         # Informational stop cannot hide a separate genuine speed-drop alert.
         old,pending={},{}
         cargo="123456782"
@@ -562,7 +607,7 @@ class AnomalyTests(unittest.TestCase):
             checks,history=anomaly.navigation_checks(history,{"123456781":point},point[0])
         example=checks["ais_course"]["manoeuvre_examples"][0]
         self.assertEqual(example["classification"],"water_taxi_course_change")
-        self.assertEqual(example["manoeuvre_sample"]["profile"],"passenger")
+        self.assertEqual(example["manoeuvre_sample"]["profile"],"watertaxi")
         self.assertNotIn("manoeuvre_geo_cell",example)
         self.assertTrue(anomaly.valid_manoeuvre_sample(example["manoeuvre_sample"]))
 
@@ -713,6 +758,24 @@ class AnomalyTests(unittest.TestCase):
         self.assertEqual(check(rows[:1]+[pt(160,14,0,260,0),pt(220,14,0,260,400)])["state"],"bad")
         # A later sharp turn lacking corroborated slowing is still a warning.
         self.assertEqual(check(rows+[pt(280,6,90,440,180),pt(340,6,90,620,180)])["state"],"bad")
+
+    def test_mapped_passenger_turn_needs_alignment_and_proximity(self):
+        from core import local_ai_zones as zones
+        import math
+        ident="244000123"
+        def pt(t,cog,east,north,profile="ferry"):
+            return (t,7,cog,51.9+north/111195,4.3+east/(111195*math.cos(math.radians(51.9))),"FERRY",None,profile)
+        rows=[pt(100,90,0,0),pt(160,0,180,0),pt(220,0,180,180)]
+        mapped=zones.Context([{"kind":"Berth","name":"BERTH","lat":rows[1][3],"lon":rows[1][4]}])
+        def run(points,geo):
+            history={}
+            for point in points:
+                checks,history=anomaly.navigation_checks(history,{ident:point},point[0],geography=geo)
+            return checks["ais_course"]
+        self.assertEqual(run(rows,mapped)["manoeuvre_counts"]["mapped_passenger_turn"],1)
+        self.assertEqual(run(rows,None)["state"],"bad")
+        self.assertEqual(run(rows[:2]+[pt(220,0,360,0)],mapped)["state"],"bad")
+        self.assertEqual(run([p[:7]+("cargo",) for p in rows],mapped)["state"],"bad")
 
     def test_taxi_course_examples_from_operator_report_are_informational(self):
         # COG and SOG copied from the five reported examples. Positions are
