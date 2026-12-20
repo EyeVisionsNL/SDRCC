@@ -4,6 +4,7 @@ No water/land complement, no bridge deck as a pier, no inferred lock state,
 no navigation chart or depth data. Only rounded region sent to providers.
 """
 from array import array
+from collections import deque
 from functools import lru_cache
 from itertools import chain
 import json
@@ -12,7 +13,7 @@ import math
 import threading
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -39,6 +40,9 @@ AREA_PARTS = 4
 # Four roots, up to two extra levels (64 leaves / 84 possible parts).
 AREA_SPLIT_LIMIT = 20
 AREA_NODE_LIMIT = 84
+# Bound work on a dense tile even if several subdivisions are necessary.
+# Each part tries at most two configured providers; checkpoints survive the cap.
+MAX_NEW_PART_REQUESTS = 12
 PART_JOB_BYTES = 8192
 PART_JOB_AGE = 7 * 86400
 MAX_AGE = 30 * 86400
@@ -51,6 +55,14 @@ LOG = logging.getLogger(__name__)
 
 class GeometryError(ValueError):
     """Fixed, safe diagnostic text (never a raw response or coordinates)."""
+
+
+class ProviderFailures(GeometryError):
+    """Preserve each provider's sanitized error, not just the last fallback."""
+
+    def __init__(self, failures):
+        self.failures=tuple(failures)
+        super().__init__("; ".join(f"{host}: {reason}" for host,reason in self.failures))
 
 
 def cache_limits(group):
@@ -70,7 +82,7 @@ def error_reason(exc):
         return f"Map provider returned HTTP {exc.code}"
     if isinstance(exc, TimeoutError) or (isinstance(exc, URLError) and isinstance(exc.reason, TimeoutError)):
         return "Map provider timed out"
-    if isinstance(exc, json.JSONDecodeError):
+    if isinstance(exc, (json.JSONDecodeError,UnicodeDecodeError)):
         return "Invalid map provider response"
     if isinstance(exc, OSError):
         return "Map provider or local cache unavailable"
@@ -153,11 +165,15 @@ def valid_feature(row, bbox, group):
 
 def parse(payload,bbox,group):
     obj = json.loads(payload)
+    # Overpass can return a JSON error remark without an elements array.
+    # Preserve the meaningful error rather than masking it as malformed data.
+    if isinstance(obj,dict) and obj.get("remark"):
+        if "no such file or directory" in str(obj["remark"]).lower():
+            raise GeometryError("Map provider reported missing database files")
+        raise GeometryError("Map provider reported incomplete geometry")
     elements = obj.get("elements") if isinstance(obj,dict) else None
     if not isinstance(elements,list):
         raise GeometryError("Invalid map provider response")
-    if obj.get("remark"):
-        raise GeometryError("Map provider reported incomplete geometry")
     if len(elements)>MAX_FEATURES:
         raise GeometryError("Map response exceeds feature limit")
     rows=[]
@@ -190,7 +206,8 @@ def _download_part(query_bbox, validation_bbox, group, providers):
     box=",".join(map(str,query_bbox))
     selectors="".join(f"{selector}({box});" for selector,_ in GROUPS[group])
     query=f"[out:json][timeout:35];({selectors});out geom {MAX_FEATURES+1};"
-    for index,provider in enumerate(providers):
+    failures=[]
+    for provider in providers:
         try:
             request=Request(provider,data=urlencode({"data":query}).encode(),
                             headers={"User-Agent":"SDRCC maritime hazard context (github.com/EyeVisionsNL/SDRCC)"})
@@ -198,11 +215,17 @@ def _download_part(query_bbox, validation_bbox, group, providers):
                 payload=response.read(MAX_BYTES+1)
             if len(payload)>MAX_BYTES:
                 raise GeometryError("Map response exceeds byte limit")
+            # A server-side error can be an XML/HTML page with HTTP 200.
+            # Don't leak raw server paths, headers or returned map coordinates.
+            if payload.lstrip(b"\xef\xbb\xbf \r\n\t").startswith(b"<"):
+                if b"no such file or directory" in payload.lower():
+                    raise GeometryError("Map provider returned HTML/XML error: missing database files")
+                raise GeometryError("Map provider returned HTML/XML instead of JSON")
             # Full ways are requested, not clipped at the subregion boundary.
             return parse(payload,validation_bbox,group)
         except (OSError,ValueError,TypeError,TimeoutError) as exc:
-            if index==len(providers)-1:
-                raise GeometryError(error_reason(exc)) from exc
+            failures.append((urlsplit(provider).hostname or "Map provider",error_reason(exc)))
+    raise ProviderFailures(failures)
 
 
 def area_parts(bbox):
@@ -234,12 +257,30 @@ def valid_split(value):
             and all(i<4 or (i-4)//4 in value for i in value))
 
 
+SIZE_ERRORS=("exceeds feature limit","exceeds vertex limit","exceeds byte limit")
+
+
+def _failure_reasons(exc):
+    if isinstance(exc,ProviderFailures):
+        return [reason.lower() for _,reason in exc.failures]
+    return [error_reason(exc).lower()]
+
+
 def should_split(exc):
-    # Smaller queries can help resource/timeout failures. Do not multiply
-    # requests on rate limiting, unrelated HTTP errors or malformed JSON.
-    reason=error_reason(exc).lower()
-    return any(t in reason for t in ("timed out","exceeds feature limit","exceeds vertex limit",
-                                      "exceeds byte limit","incomplete geometry","http 504"))
+    # Any provider's resource failure is evidence for subdivision, even
+    # when a later fallback sends malformed JSON or a server error page.
+    return any(t in reason for reason in _failure_reasons(exc)
+               for t in (*SIZE_ERRORS,"timed out","incomplete geometry","http 504"))
+
+
+def split_in_current_attempt(exc):
+    # A size limit is deterministic, not provider load. Try smaller requests
+    # now rather than waiting an hour. Other resource/timeout failures honor
+    # the scheduled retry; don't multiply requests during rate limiting or
+    # service unavailability.
+    reasons=_failure_reasons(exc)
+    return (any(t in reason for reason in reasons for t in SIZE_ERRORS)
+            and not any(t in reason for reason in reasons for t in ("http 429","http 503","timed out","http 504")))
 
 
 def area_job_path(target):
@@ -360,22 +401,34 @@ def download(bbox,group,*,target=None,permitted=None):
     seen=set()
     vertices=0
     max_features,max_vertices,_=cache_limits(group)
-    for index,part in parts.items():
+    pending=deque(parts.items())
+    new_requests=0
+    while pending:
+        index,part=pending.popleft()
         if permitted is not None and not permitted():
             raise GeometryError("Map import paused or region changed")
         if index in staged:
             result=staged[index]
         else:
+            if job is not None and new_requests>=MAX_NEW_PART_REQUESTS:
+                raise GeometryError("Map request budget reached; saved parts resume on next retry")
+            new_requests+=1
             try:
                 result=_download_part(part,bbox,group,providers)
             except (OSError,ValueError,TypeError,TimeoutError) as exc:
                 if job is not None and index<AREA_SPLIT_LIMIT and should_split(exc):
-                    # Persist the new subdivision before retrying. The next
-                    # scheduled attempt honors the existing provider cooldown
-                    # and starts with only missing leaves, including children.
+                    # Commit the split before issuing any child request.
+                    # Successful siblings and existing checkpoints remain
+                    # untouched across interruption or the request budget.
                     job["split"]=sorted(set(job["split"])|{index})
                     zones.atomic_json(area_job_path(target),job)
+                    if split_in_current_attempt(exc):
+                        LOG.info("Maritime map part %d subdivided: %s",index,error_reason(exc))
+                        pending.extendleft(reversed(list(zip(child_indices(index),area_parts(part)))))
+                        continue
                     raise GeometryError(error_reason(exc)+"; failed part subdivided for next retry") from exc
+                if job is not None and should_split(exc):
+                    raise GeometryError(error_reason(exc)+"; maximum subdivision depth reached") from exc
                 raise
             if job is not None:
                 _save_area_part(target,bbox,part,index,job,result)
