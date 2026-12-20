@@ -587,6 +587,64 @@ class AnomalyTests(unittest.TestCase):
         self.assertEqual(check["manoeuvre_counts"]["possible_passenger_stop"],1)
         self.assertNotIn(ident,str(anomaly.model_evidence({"checks":{"ais_motion":check},"active":[]})))
 
+    def test_water_taxi_stop_mstx9_turning_approach_is_information(self):
+        # Reported speeds and interval from the MSTX 9 alert; positions and
+        # COG are synthetic because the screenshot contains no track.
+        ident="244860670"
+        observed=anomaly.motion_observations([
+            {"mmsi":ident,"shipname":"MSTX 9","shiptype":40,"speed":8.9,
+             "cog":180,"lat":51.9,"lon":4.297,"validated":1,"last_signal":0}
+        ],100,navigation=True)
+        self.assertEqual(observed[ident][7],"watertaxi")
+        def reports(profile="watertaxi",course=180,old_lon=4.297,lows=(4.3,4.3,4.3)):
+            return [(100,8.9,course,51.9,old_lon,"MSTX 9",None,profile),
+                    (161,0,90,51.9,lows[0],"MSTX 9",None,profile),
+                    (220,0,90,51.9,lows[1],"MSTX 9",None,profile),
+                    (340,0,90,51.9,lows[2],"MSTX 9",None,profile)]
+        def observe(rows,geography=None,peer=False):
+            old,pending={},{}
+            for point in rows:
+                obs={ident:point}
+                if peer:
+                    obs["244000002"]=(*point[:5],"CARGO",None,"cargo")
+                check,old,pending=anomaly.motion_check(old,pending,obs,point[0],geography)
+            return check
+        for course in (180,270,None):
+            with self.subTest(course=course):
+                check=observe(reports(course=course))
+                self.assertEqual(check["state"],"ok")
+                self.assertEqual(check["manoeuvre_counts"]["water_taxi_stop"],1)
+                item=check["manoeuvre_examples"][0]
+                self.assertEqual(item["mmsi"],ident)
+                self.assertEqual(item["name"],"MSTX 9")
+                self.assertEqual(item["service_type"],"Water taxi")
+                self.assertIn("SOG 8.9 -> 0.0 -> 0.0 kn",item["measurement"])
+                self.assertIn("61 s between reports",item["measurement"])
+        # A nearby approach and a same-position stop do not require a minimum
+        # displacement or a plausible COG at zero reported speed.
+        self.assertEqual(observe(reports(old_lon=4.3))["manoeuvre_counts"]["water_taxi_stop"],1)
+        self.assertEqual(observe(reports(lows=(4.3,4.3002,4.3001)))["state"],"ok")
+        # No exemption for other profiles, large position jumps or stops
+        # whose zero-speed reports disagree by more than 40 m.
+        self.assertEqual(observe(reports(profile="cargo"))["state"],"bad")
+        self.assertEqual(observe(reports(profile="ferry"))["state"],"bad")
+        self.assertEqual(observe(reports(old_lon=4.28))["state"],"bad")
+        self.assertEqual(observe(reports(lows=(4.3,4.302,4.3)))["state"],"bad")
+        self.assertEqual(observe(reports()[:3])["state"],"hold")
+        duplicate=reports()[:3]+[reports()[2]]
+        self.assertNotEqual(observe(duplicate)["state"],"ok")
+        mixed=observe(reports(),peer=True)
+        self.assertEqual(mixed["state"],"bad")
+        self.assertEqual(mixed["confirmed_count"],1)
+        self.assertEqual(mixed["local_vessels"][0]["mmsi"],"244000002")
+        self.assertEqual(mixed["manoeuvre_counts"]["water_taxi_stop"],1)
+        # When a stable stop drifts outside the mapped-berth radius,
+        # the water-taxi context remains valid without the map.
+        terminal=anomaly.zones.Context([{"kind":"Berth","name":"TEST BERTH","lat":51.9,"lon":4.299}])
+        fallback=observe(reports(lows=(4.3,4.3003,4.3003)),terminal)
+        self.assertEqual(fallback["state"],"ok")
+        self.assertEqual(fallback["manoeuvre_counts"]["water_taxi_stop"],1)
+
     def test_passenger_observation_types_and_taxi_learning_stay_compatible(self):
         def row(ident,name,shiptype,**extra):
             return dict({"mmsi":ident,"shipname":name,"lat":51.9,"lon":4.3,"speed":8,
