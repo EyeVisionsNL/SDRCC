@@ -6,6 +6,7 @@ The existing home-region caches, settings and old-release schema are unchanged.
 """
 from functools import lru_cache
 import json
+import logging
 import math
 import re
 import threading
@@ -353,16 +354,18 @@ def schedule(root, force=False):
                     rows=zones.download(box) if group=="points" else geometry.download(box,group)
                     data={"region":box,"updated_epoch":time.time(),"points" if group=="points" else "features":rows}
                     limit=zones.MAX_BYTES if group=="points" else geometry.MAX_BYTES
-                    if len(json.dumps(data,separators=(",",":")).encode())>limit:
-                        raise ValueError("Adaptive map tile exceeds cache limit")
+                    if len(json.dumps(data,allow_nan=False).encode())>limit:
+                        raise geometry.GeometryError("Adaptive map tile exceeds cache limit")
                     with _lock:
                         if anchor==_anchor():
                             path=file_for(root,key,group)
                             zones.atomic_json(path,data)
                             _errors.pop((root,key,group),None)
-                except (OSError,ValueError,TypeError,TimeoutError):
+                except (OSError,ValueError,TypeError,TimeoutError) as exc:
+                    reason=geometry.error_reason(exc)
+                    logging.getLogger(__name__).warning("Adaptive maritime map %s: %s",group,reason)
                     with _lock:
-                        _errors[(root,key,group)]="Download failed; previous tile retained if available."
+                        _errors[(root,key,group)]=reason
             with _lock:
                 selected,_,_=selection(root,time.time())
                 prune(root,selected)

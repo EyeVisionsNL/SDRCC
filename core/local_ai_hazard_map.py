@@ -5,9 +5,11 @@ no navigation chart or depth data. Only rounded region sent to providers.
 """
 from functools import lru_cache
 import json
+import logging
 import math
 import threading
 import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -35,6 +37,25 @@ REFRESH = 7 * 86400
 RETRY = 3600
 METRES = 111195.0
 GRID = 100
+LOG = logging.getLogger(__name__)
+
+
+class GeometryError(ValueError):
+    """Fixed, safe diagnostic text (never a raw response or coordinates)."""
+
+
+def error_reason(exc):
+    if isinstance(exc, GeometryError):
+        return str(exc)
+    if isinstance(exc, HTTPError):
+        return f"Map provider returned HTTP {exc.code}"
+    if isinstance(exc, TimeoutError) or (isinstance(exc, URLError) and isinstance(exc.reason, TimeoutError)):
+        return "Map provider timed out"
+    if isinstance(exc, json.JSONDecodeError):
+        return "Invalid map provider response"
+    if isinstance(exc, OSError):
+        return "Map provider or local cache unavailable"
+    return "Invalid map geometry or cache"
 
 _running = set()
 _attempts = {}
@@ -114,8 +135,12 @@ def valid_feature(row, bbox, group):
 def parse(payload,bbox,group):
     obj = json.loads(payload)
     elements = obj.get("elements") if isinstance(obj,dict) else None
-    if not isinstance(elements,list) or len(elements)>MAX_FEATURES or obj.get("remark"):
-        raise ValueError("Incomplete or oversized hazard geometry")
+    if not isinstance(elements,list):
+        raise GeometryError("Invalid map provider response")
+    if obj.get("remark"):
+        raise GeometryError("Map provider reported incomplete geometry")
+    if len(elements)>MAX_FEATURES:
+        raise GeometryError("Map response exceeds feature limit")
     rows=[]
     vertices=0
     for item in elements:
@@ -137,16 +162,15 @@ def parse(payload,bbox,group):
         if row:
             vertices+=len(row["points"])
             if vertices>MAX_VERTICES:
-                raise ValueError("Hazard geometry vertex limit exceeded")
+                raise GeometryError("Map response exceeds vertex limit")
             rows.append(row)
     return rows
 
 
-def download(bbox,group):
-    box=",".join(map(str,bbox))
+def _download_part(query_bbox, validation_bbox, group, providers):
+    box=",".join(map(str,query_bbox))
     selectors="".join(f"{selector}({box});" for selector,_ in GROUPS[group])
     query=f"[out:json][timeout:35];({selectors});out geom {MAX_FEATURES+1};"
-    providers=(zones.EUROPE_PROVIDER,zones.PROVIDER) if 34<=bbox[0]<=bbox[2]<=72 and -25<=bbox[1]<=bbox[3]<=45 else (zones.PROVIDER,)
     for index,provider in enumerate(providers):
         try:
             request=Request(provider,data=urlencode({"data":query}).encode(),
@@ -154,11 +178,40 @@ def download(bbox,group):
             with urlopen(request,timeout=45) as response:
                 payload=response.read(MAX_BYTES+1)
             if len(payload)>MAX_BYTES:
-                raise ValueError("Hazard response exceeds byte limit")
-            return parse(payload,bbox,group)
-        except (OSError,ValueError,TimeoutError):
+                raise GeometryError("Map response exceeds byte limit")
+            # Full ways are requested, not clipped at the subregion boundary.
+            return parse(payload,validation_bbox,group)
+        except (OSError,ValueError,TypeError,TimeoutError) as exc:
             if index==len(providers)-1:
-                raise
+                raise GeometryError(error_reason(exc)) from exc
+
+
+def download(bbox,group):
+    providers=(zones.EUROPE_PROVIDER,zones.PROVIDER) if 34<=bbox[0]<=bbox[2]<=72 and -25<=bbox[1]<=bbox[3]<=45 else (zones.PROVIDER,)
+    if group!="areas":
+        return _download_part(bbox,bbox,group,providers)
+    # Dense land/water ways: four bounded sequential requests instead of a
+    # single oversized query. Validate whole ways against the ORIGINAL rounded
+    # region and deduplicate boundary-crossing polygons. Publish only after
+    # all four parts succeed; incomplete water must never enable land context.
+    south,west,north,east=bbox
+    midlat,midlon=round((south+north)/2,6),round((west+east)/2,6)
+    parts=([south,west,midlat,midlon],[south,midlon,midlat,east],
+           [midlat,west,north,midlon],[midlat,midlon,north,east])
+    rows=[]
+    seen=set()
+    vertices=0
+    for part in parts:
+        for row in _download_part(part,bbox,group,providers):
+            key=(row["kind"],tuple(map(tuple,row["points"])))
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(row)
+            vertices+=len(row["points"])
+            if len(rows)>MAX_FEATURES or vertices>MAX_VERTICES:
+                raise GeometryError("Combined map geometry exceeds local feature or vertex limit")
+    return rows
 
 
 def bounds(points):
@@ -272,15 +325,17 @@ def schedule(root, force=False):
                 try:
                     rows=download(bbox,group)
                     data={"region":bbox,"updated_epoch":time.time(),"features":rows}
-                    if len(json.dumps(data,separators=(",",":")).encode())>MAX_BYTES:
-                        raise ValueError("Hazard geometry cache exceeds limit")
+                    if len(json.dumps(data,allow_nan=False).encode())>MAX_BYTES:
+                        raise GeometryError("Combined map geometry exceeds local cache limit")
                     if home_region()==bbox:
                         zones.atomic_json(path_for(root,group),data)
                     with _lock:
                         _errors.pop((root,group),None)
-                except (OSError,ValueError,TypeError,TimeoutError):
+                except (OSError,ValueError,TypeError,TimeoutError) as exc:
+                    reason=error_reason(exc)
+                    LOG.warning("Maritime hazard map %s: %s",group,reason)
                     with _lock:
-                        _errors[(root,group)]="Geometry download failed; previous matching cache retained."
+                        _errors[(root,group)]=reason
         finally:
             with _lock:
                 _running.discard(root)
@@ -304,7 +359,8 @@ def status(root,now=None):
         states[group]="off" if not enabled else "no_home" if bbox is None else "updating" if running else "ready" if usable else "failed" if errors[group] else "waiting"
         if usable and enabled and errors[group] and not running:
             states[group]="cached; refresh failed"
-    return {"enabled":enabled,"states":states,"counts":counts,"retry_seconds":retry if enabled else 0}
+    return {"enabled":enabled,"states":states,"counts":counts,"errors":errors if enabled else {},
+            "retry_seconds":retry if enabled and not running and any(errors.values()) else 0}
 
 
 def xy(point,lat,lon):

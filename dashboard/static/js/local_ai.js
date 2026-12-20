@@ -658,10 +658,22 @@
         "Waiting for map download."+retryText;
     }
     by("local-ai-geography-status").textContent=message;
+    const mapSummary=by("local-ai-geography-summary");
+    if(mapSummary){
+      const h=g?.hazards;
+      const failure=ready&&g.enabled&&(g.status==="failed"||Object.values(h?.states||{}).some(v=>v.includes("failed")));
+      const geometryReady=ready&&g.enabled&&h?.states?.areas==="ready"&&h?.states?.structures==="ready";
+      mapSummary.textContent=failure?"Map data incomplete":geometryReady?"Map geometry ready":labels[state]||"Unavailable";
+      mapSummary.dataset.state=failure?"attention":geometryReady?"ready":"";
+    }
     const geometry=by("local-ai-hazard-map-status");
     if(geometry){
       const h=g?.hazards;
       geometry.textContent=ready&&h? "Hazard geometry · Structures: "+(h.states?.structures||"Unavailable")+" ("+(h.counts?.structures||0)+") · Land/water areas: "+(h.states?.areas||"Unavailable")+" ("+(h.counts?.areas||0)+")"+(h.retry_seconds>0?" · Retry in "+Math.ceil(h.retry_seconds/60)+" min":""):"Hazard geometry status unavailable.";
+      if(ready&&h?.errors){
+        const errors=[["Structures",h.errors.structures],["Land/water",h.errors.areas]].filter(([,reason])=>reason);
+        if(errors.length)geometry.textContent+=" · "+errors.map(([name,reason])=>name+": "+reason).join(" · ");
+      }
     }
     const adaptiveToggle=by("local-ai-adaptive-toggle");
     const adaptiveStatus=by("local-ai-adaptive-status");

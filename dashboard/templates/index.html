@@ -1962,7 +1962,11 @@
 
         </div>
         <div class="ai-settings-page" id="local-ai-settings-view" hidden>
-            <section class="ai-card ai-management-card"><div class="ai-heading"><h3>Local AI management</h3></div>
+            <details class="ai-card ai-settings ai-settings-disclosure ai-management-card" aria-labelledby="local-ai-settings-title">
+                <summary class="ai-heading"><h3 id="local-ai-settings-title">Local AI management &amp; AI Settings</h3></summary>
+                <div class="ai-setting-pair">
+                    <div class="ai-setting-group">
+                        <h4>Installation &amp; GPU engine</h4>
                     <div class="ai-actions">
                         <button type="button" class="control-button" data-local-ai-control id="local-ai-install" hidden disabled>Install AI (~2.5 GB)</button>
                         <button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-toggle" disabled>Enable Local AI</button>
@@ -1971,53 +1975,9 @@
                     <div class="ai-actions"><button type="button" class="control-button ai-secondary" data-local-ai-control id="local-ai-gpu-install" disabled>Install &amp; test GPU engine</button></div>
                     <p class="ai-note" id="local-ai-gpu-status" role="status">Checking GPU support…</p>
                     <p class="ai-note">The local model is optional. Reception always has priority.</p>
-                    <section class="ai-geography-panel" id="local-ai-maritime-geography" data-ai-requires="ais" aria-labelledby="local-ai-geography-title">
-                        <div class="ai-heading"><h3 id="local-ai-geography-title">Maritime Intelligence</h3></div>
-                        <div class="ai-metrics ai-geography-metrics">
-                            <div class="ai-metric"><span>Regional map import</span><strong id="local-ai-geography-state">Checking…</strong></div>
-                            <div class="ai-metric"><span>Mapped features</span><strong id="local-ai-geography-mapped">—</strong></div>
-                            <div class="ai-metric"><span>Learning zones</span><strong id="local-ai-geography-learning">—</strong></div>
-                            <div class="ai-metric"><span>Learned zones</span><strong id="local-ai-geography-learned">—</strong></div>
-                        </div>
-                        <p class="ai-subtitle" id="local-ai-geography-status" role="status" aria-live="polite">Reading regional map status…</p>
-                        <div class="ai-actions ai-geography-actions">
-                            <div class="ai-action-with-hint">
-                                <button type="button" class="control-button ai-secondary" id="local-ai-geography-toggle" aria-describedby="local-ai-geography-toggle-hint" data-local-ai-control disabled>Enable regional map import</button>
-                                <small class="ai-action-hint" id="local-ai-geography-toggle-hint">Download public OpenStreetMap features around Home Position.</small>
-                            </div>
-                            <div class="ai-action-with-hint" id="local-ai-geography-refresh-wrap" hidden>
-                                <button type="button" class="control-button ai-secondary" id="local-ai-geography-refresh" aria-describedby="local-ai-geography-refresh-hint" data-local-ai-control hidden disabled>Refresh map</button>
-                                <small class="ai-action-hint" id="local-ai-geography-refresh-hint">Request fresh map data; at most once per hour.</small>
-                            </div>
-                            <div class="ai-action-with-hint" id="local-ai-geography-clear-wrap" hidden>
-                                <button type="button" class="control-button ai-danger" id="local-ai-geography-clear" aria-describedby="local-ai-geography-clear-hint" aria-expanded="false" aria-controls="local-ai-geography-clear-panel" data-local-ai-control hidden disabled>Clear learned behaviour</button>
-                                <small class="ai-action-hint" id="local-ai-geography-clear-hint">Forget learned vessel and location patterns, not the map or Station Memory.</small>
-                            </div>
-                        </div>
-                        <div class="ai-geography-clear-panel" id="local-ai-geography-clear-panel" hidden>
-                            <p><strong>Permanently clear learned behaviour?</strong> Vessel and location approvals will be deleted. Map data, Station Memory and active alerts stay unchanged.</p>
-                            <label class="ai-field"><span>Type CLEAR BEHAVIOUR to confirm</span><input type="text" id="local-ai-geography-clear-text" autocomplete="off" spellcheck="false"></label>
-                            <div class="ai-actions"><button type="button" class="control-button ai-danger" id="local-ai-geography-clear-confirm" data-local-ai-control disabled>Clear learning data permanently</button><button type="button" class="control-button ai-secondary" id="local-ai-geography-clear-cancel" data-local-ai-control>Cancel</button></div>
-                        </div>
-                        <p class="ai-action-feedback" id="local-ai-geography-feedback" role="status" hidden></p>
-                        <p class="ai-note" id="local-ai-hazard-map-status" role="status">Reading optional hazard geometry status…</p>
-                        <p class="ai-note">Hazard geometry: mapped bridge piers, quays, lock boundaries and land/water areas in the local region. Coverage is incomplete; not a navigation chart.</p>
-                        <div class="ai-actions">
-                            <div class="ai-action-with-hint">
-                                <button type="button" class="control-button ai-secondary" id="local-ai-adaptive-toggle" aria-describedby="local-ai-adaptive-hint" data-local-ai-control disabled>Enable adaptive coverage</button>
-                                <small class="ai-action-hint" id="local-ai-adaptive-hint">Extend the detailed map into repeatedly received AIS areas, using up to 16 additional map tiles from the past seven days.</small>
-                            </div>
-                        </div>
-                        <p class="ai-note" id="local-ai-adaptive-status" role="status">Reading adaptive map coverage…</p>
-                        <p class="ai-note">Regional import sends a rounded Home Position region to public Overpass providers. Adaptive coverage additionally requests fixed rounded tile bounds inferred from repeated local reception, never exact AIS positions, report times or vessel identities. Free service; coverage may vary.</p>
-                        <p class="ai-note">Learning from Normal manoeuvre approvals is automatic and independent of map import and Station Memory retention.</p>
-                        <p class="ai-note">To display the zones, open the 2D/3D map and select Maritime intelligence zones in the legend.</p>
-                    </section>
-                </section>
-            <section class="ai-card ai-settings" aria-labelledby="local-ai-settings-title">
-                <div class="ai-heading">
-                    <h3 id="local-ai-settings-title">AI Settings</h3>
-                </div>
+                    </div>
+                    <div class="ai-setting-group">
+                        <h4>Model &amp; processing</h4>
                 <div class="ai-metrics">
                     <div class="ai-metric"><span>Model</span><strong>Qwen3-4B Q4_K_M</strong></div>
                     <div class="ai-metric"><span>Engine</span><strong id="local-ai-backend-engine" title="Saved processing mode and preferred backend. Auto can choose CPU when Marine Speech is busy. Last analysis shows the backend used for that run.">llama.cpp · Checking…</strong></div>
@@ -2050,8 +2010,10 @@
                     <p id="local-ai-settings-result" role="status" aria-live="polite"></p>
                 </div>
                 <p class="ai-note">Optional AI · Thinking off · Reception always has priority. No live data or receiver controls.</p>
-            </section>
-            <section class="ai-card ai-monitor-card"><div class="ai-heading"><h3>Monitoring &amp; recovery</h3></div>
+                    </div>
+                </div>
+            </details>
+            <details class="ai-settings-disclosure ai-card ai-monitor-card"><summary class="ai-heading"><h3>Monitoring &amp; recovery</h3></summary>
                 <div class="ai-anomaly-settings" id="local-ai-anomaly-settings">
                     <label><input type="checkbox" id="local-ai-anomaly-enabled"> Monitor every minute</label>
                     <label><input type="checkbox" id="local-ai-anomaly-mqtt" title="MQTT technical / maritime alerts"> MQTT alerts</label>
@@ -2063,8 +2025,63 @@
                 </div>
     
                     <p class="ai-subtitle" id="local-ai-monitor-settings-status" role="status">Reading saved monitoring preferences.</p>
-                </section>
-            <section class="ai-card ai-voice-card"><div class="ai-heading"><h3>Voice alerts</h3></div>
+                </details>
+            <details class="ai-card ai-settings-disclosure ai-geography-panel" id="local-ai-maritime-geography" data-ai-requires="ais" aria-labelledby="local-ai-geography-title">
+                <summary class="ai-heading"><h3 id="local-ai-geography-title">Maritime Intelligence</h3><span class="ai-disclosure-status" id="local-ai-geography-summary">Checking…</span></summary>
+                        <p class="ai-action-feedback" id="local-ai-geography-feedback" role="status" hidden></p>
+                <div class="ai-setting-pair">
+                    <div class="ai-setting-group">
+                        <h4>Regional map &amp; hazard geometry</h4>
+                        <div class="ai-metrics ai-geography-metrics">
+                            <div class="ai-metric"><span>Regional map import</span><strong id="local-ai-geography-state">Checking…</strong></div>
+                            <div class="ai-metric"><span>Mapped features</span><strong id="local-ai-geography-mapped">—</strong></div>
+                        </div>
+                        <p class="ai-subtitle" id="local-ai-geography-status" role="status" aria-live="polite">Reading regional map status…</p>
+                        <div class="ai-actions ai-geography-actions">
+                            <div class="ai-action-with-hint">
+                                <button type="button" class="control-button ai-secondary" id="local-ai-geography-toggle" aria-describedby="local-ai-geography-toggle-hint" data-local-ai-control disabled>Enable regional map import</button>
+                                <small class="ai-action-hint" id="local-ai-geography-toggle-hint">Download public OpenStreetMap features around Home Position.</small>
+                            </div>
+                            <div class="ai-action-with-hint" id="local-ai-geography-refresh-wrap" hidden>
+                                <button type="button" class="control-button ai-secondary" id="local-ai-geography-refresh" aria-describedby="local-ai-geography-refresh-hint" data-local-ai-control hidden disabled>Refresh map</button>
+                                <small class="ai-action-hint" id="local-ai-geography-refresh-hint">Request fresh map data; at most once per hour.</small>
+                            </div>
+                        </div>
+                        <p class="ai-note" id="local-ai-hazard-map-status" role="status">Reading optional hazard geometry status…</p>
+                        <p class="ai-note">Hazard geometry: mapped bridge piers, quays, lock boundaries and land/water areas in the local region. Coverage is incomplete; not a navigation chart.</p>
+                        <p class="ai-note">To display the zones, open the 2D/3D map and select Maritime intelligence zones in the legend.</p>
+                    </div>
+                    <div class="ai-setting-group">
+                        <h4>Adaptive coverage</h4>
+                        <div class="ai-actions">
+                            <div class="ai-action-with-hint">
+                                <button type="button" class="control-button ai-secondary" id="local-ai-adaptive-toggle" aria-describedby="local-ai-adaptive-hint" data-local-ai-control disabled>Enable adaptive coverage</button>
+                                <small class="ai-action-hint" id="local-ai-adaptive-hint">Extend the detailed map into repeatedly received AIS areas, using up to 16 additional map tiles from the past seven days.</small>
+                            </div>
+                        </div>
+                        <p class="ai-note" id="local-ai-adaptive-status" role="status">Reading adaptive map coverage…</p>
+                        <p class="ai-note">Regional import sends a rounded Home Position region to public Overpass providers. Adaptive coverage additionally requests fixed rounded tile bounds inferred from repeated local reception, never exact AIS positions, report times or vessel identities. Free service; coverage may vary.</p>
+                        <h4 class="ai-setting-divider">Learned behaviour</h4>
+                        <div class="ai-metrics ai-geography-metrics">
+                            <div class="ai-metric"><span>Learning zones</span><strong id="local-ai-geography-learning">—</strong></div>
+                            <div class="ai-metric"><span>Learned zones</span><strong id="local-ai-geography-learned">—</strong></div>
+                        </div>
+                        <p class="ai-note">Learning from Normal manoeuvre approvals is automatic and independent of map import and Station Memory retention.</p>
+                        <div class="ai-actions ai-geography-actions">
+                            <div class="ai-action-with-hint" id="local-ai-geography-clear-wrap" hidden>
+                                <button type="button" class="control-button ai-danger" id="local-ai-geography-clear" aria-describedby="local-ai-geography-clear-hint" aria-expanded="false" aria-controls="local-ai-geography-clear-panel" data-local-ai-control hidden disabled>Clear learned behaviour</button>
+                                <small class="ai-action-hint" id="local-ai-geography-clear-hint">Forget learned vessel and location patterns, not the map or Station Memory.</small>
+                            </div>
+                        </div>
+                        <div class="ai-geography-clear-panel" id="local-ai-geography-clear-panel" hidden>
+                            <p><strong>Permanently clear learned behaviour?</strong> Vessel and location approvals will be deleted. Map data, Station Memory and active alerts stay unchanged.</p>
+                            <label class="ai-field"><span>Type CLEAR BEHAVIOUR to confirm</span><input type="text" id="local-ai-geography-clear-text" autocomplete="off" spellcheck="false"></label>
+                            <div class="ai-actions"><button type="button" class="control-button ai-danger" id="local-ai-geography-clear-confirm" data-local-ai-control disabled>Clear learning data permanently</button><button type="button" class="control-button ai-secondary" id="local-ai-geography-clear-cancel" data-local-ai-control>Cancel</button></div>
+                        </div>
+                    </div>
+                </div>
+            </details>
+            <details class="ai-settings-disclosure ai-card ai-voice-card"><summary class="ai-heading"><h3>Voice alerts</h3></summary>
                 <div class="ai-anomaly-settings" id="local-ai-voice-settings">
                     <label class="ai-field"><span>Speech engine</span><select id="local-ai-voice-engine"><option value="basic">Basic TTS</option><option value="piper">Piper Neural TTS</option></select></label>
                     <label class="ai-field"><span>Language</span><select id="local-ai-voice-language"><option value="en">English</option><option value="nl">Nederlands</option></select></label>
@@ -2088,41 +2105,15 @@
                     <span class="ai-subtitle" id="local-ai-voice-status" role="status">Off · local speech for selected new alerts. Browser playback may require a click after reload.</span>
                 </div>
     
-            </section>
-            <section class="ai-card ai-resource-card" id="local-ai-resource-usage" aria-labelledby="local-ai-resource-title">
-                <div class="ai-heading"><h3 id="local-ai-resource-title">Resource Usage</h3></div>
-                <div class="ai-resource-grid">
-                    <div class="ai-resource-engine">
-                <p class="ai-subtitle ai-resource-group ai-resource-model">Local AI · Last inference peak</p>
-                <div class="ai-metrics ai-resource-asr-metrics">
-                    <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-peak-cpu">—</strong><progress id="local-ai-resource-peak-cpu-bar" max="100" value="0" aria-label="AI peak CPU" hidden></progress></div>
-                    <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-peak-ram">—</strong><progress id="local-ai-resource-peak-ram-bar" max="100" value="0" aria-label="AI peak RAM" hidden></progress></div>
-                     <div class="ai-metric ai-resource-gpu"><span>Peak GPU</span><strong id="local-ai-resource-peak-gpu">—</strong><progress id="local-ai-resource-peak-gpu-bar" max="100" value="0" aria-label="Local AI peak GPU" hidden></progress></div>
-                </div>
-                    </div>
-                    <div class="ai-resource-engine">
-                <p class="ai-subtitle ai-resource-group ai-resource-voice">Voice Alerts · Last synthesis peak</p>
-                <div class="ai-metrics">
-                    <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-voice-peak-cpu">—</strong><progress id="local-ai-resource-voice-peak-cpu-bar" max="100" value="0" aria-label="Voice peak CPU" hidden></progress></div>
-                    <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-voice-peak-ram">—</strong><progress id="local-ai-resource-voice-peak-ram-bar" max="100" value="0" aria-label="Voice peak RAM" hidden></progress></div>
-                </div>
-                    </div>
-                    <div class="ai-resource-engine">
-                <p class="ai-subtitle ai-resource-group ai-resource-model">Marine Speech Recognition · Last transcription peak</p>
-                <div class="ai-metrics ai-resource-asr-metrics">
-                    <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-asr-peak-cpu">—</strong><progress id="local-ai-resource-asr-peak-cpu-bar" max="100" value="0" aria-label="Whisper peak CPU" hidden></progress></div>
-                    <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-asr-peak-ram">—</strong><progress id="local-ai-resource-asr-peak-ram-bar" max="100" value="0" aria-label="Whisper peak RAM" hidden></progress></div>
-                    <div class="ai-metric ai-resource-gpu" title="Whisper only: busiest GPU engine class, sampled via Linux DRM counters. Not whole-system GPU usage."><span>Peak GPU</span><strong id="local-ai-resource-asr-peak-gpu">—</strong><progress id="local-ai-resource-asr-peak-gpu-bar" max="100" value="0" aria-label="Whisper peak GPU" hidden></progress><span id="local-ai-resource-asr-gpu-state">No GPU measurement</span></div>
-                </div>
-                    </div>
-                </div>
-                <p class="ai-note" title="Sampled engine-process CPU, resident RAM and GPU counters. CPU percentage of total host capacity. GPU: busiest engine class used by each process. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next completed engine job. Cached audio needs no speech engine.</p>
-            </section>
+            </details>
             {% if features.traffic_voice|default(false) %}
-            <section class="ai-card ai-settings" id="marine-asr-settings" aria-labelledby="marine-asr-title">
-                <div class="ai-heading"><h3 id="marine-asr-title">🎙 Marine Speech Recognition</h3></div>
+            <details class="ai-settings-disclosure ai-card ai-settings" id="marine-asr-settings" aria-labelledby="marine-asr-title">
+                <summary class="ai-heading"><h3 id="marine-asr-title">🎙 Marine Speech Recognition</h3></summary>
                 <p class="ai-subtitle" id="marine-asr-status" role="status">Reading settings…</p>
-                <div class="ai-settings-fields">
+                <div class="ai-setting-pair">
+                    <div class="ai-setting-group">
+                        <h4>Transcription engine</h4>
+                        <div class="ai-settings-fields">
                     <label class="ai-field ai-wide"><span>Whisper model</span><select id="marine-asr-model" disabled>
                         <optgroup label="Light / Small">
                             <option value="base">Base · Fast · 142 MiB</option>
@@ -2155,6 +2146,11 @@
                     </select></label>
                     <p class="ai-note ai-wide" id="marine-asr-device-note">Checking GPU support…</p>
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-enabled" disabled> Enable automatic transcription</label>
+                        </div>
+                    </div>
+                    <div class="ai-setting-group">
+                        <h4>Recognition filters &amp; vocabulary</h4>
+                        <div class="ai-settings-fields">
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-denoise" disabled> SpeexDSP noise reduction</label>
                     <label class="ai-wide" title="Suppress known standalone TV credits, subtitle credits and video outro phrases. Original audio and replay are unchanged."><input type="checkbox" id="marine-asr-hallucination_filter" disabled> Hallucination filter</label>
                     <label class="ai-wide"><input type="checkbox" id="marine-asr-vocabulary" disabled> Maritime vocabulary</label>
@@ -2172,6 +2168,8 @@
                     </details>
                     <p class="ai-note ai-wide">Enable Maritime vocabulary to use this profile and your own terms. Only a short, channel-aware selection is passed to Whisper per recording. Unknown channels use local fallback terms.</p>
                 </div>
+                    </div>
+                </div>
                 <progress id="marine-asr-download-progress" max="100" value="0" hidden></progress>
                 <div class="ai-settings-footer">
                     <button class="control-button ai-secondary" type="button" id="marine-asr-download" disabled>Download selected model</button>
@@ -2179,8 +2177,37 @@
                     <button class="control-button ai-secondary" type="button" id="marine-asr-reset" disabled>Reset test settings</button>
                 </div>
                 <p class="ai-note">Changes apply to the next transcription. Original recordings and ATIS are unchanged. AIS context can bias recognition. Downloaded models are never selected automatically.</p>
-            </section>
+            </details>
             {% endif %}
+            <details class="ai-settings-disclosure ai-card ai-resource-card" id="local-ai-resource-usage" aria-labelledby="local-ai-resource-title" open>
+                <summary class="ai-heading"><h3 id="local-ai-resource-title">Resource Usage</h3></summary>
+                <div class="ai-resource-grid">
+                    <div class="ai-resource-engine">
+                <p class="ai-subtitle ai-resource-group ai-resource-model">Local AI · Last inference peak</p>
+                <div class="ai-metrics ai-resource-asr-metrics">
+                    <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-peak-cpu">—</strong><progress id="local-ai-resource-peak-cpu-bar" max="100" value="0" aria-label="AI peak CPU" hidden></progress></div>
+                    <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-peak-ram">—</strong><progress id="local-ai-resource-peak-ram-bar" max="100" value="0" aria-label="AI peak RAM" hidden></progress></div>
+                     <div class="ai-metric ai-resource-gpu"><span>Peak GPU</span><strong id="local-ai-resource-peak-gpu">—</strong><progress id="local-ai-resource-peak-gpu-bar" max="100" value="0" aria-label="Local AI peak GPU" hidden></progress></div>
+                </div>
+                    </div>
+                    <div class="ai-resource-engine">
+                <p class="ai-subtitle ai-resource-group ai-resource-voice">Voice Alerts · Last synthesis peak</p>
+                <div class="ai-metrics">
+                    <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-voice-peak-cpu">—</strong><progress id="local-ai-resource-voice-peak-cpu-bar" max="100" value="0" aria-label="Voice peak CPU" hidden></progress></div>
+                    <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-voice-peak-ram">—</strong><progress id="local-ai-resource-voice-peak-ram-bar" max="100" value="0" aria-label="Voice peak RAM" hidden></progress></div>
+                </div>
+                    </div>
+                    <div class="ai-resource-engine">
+                <p class="ai-subtitle ai-resource-group ai-resource-model">Marine Speech Recognition · Last transcription peak</p>
+                <div class="ai-metrics ai-resource-asr-metrics">
+                    <div class="ai-metric ai-resource-cpu"><span>Peak CPU</span><strong id="local-ai-resource-asr-peak-cpu">—</strong><progress id="local-ai-resource-asr-peak-cpu-bar" max="100" value="0" aria-label="Whisper peak CPU" hidden></progress></div>
+                    <div class="ai-metric ai-resource-ram"><span>Peak RAM</span><strong id="local-ai-resource-asr-peak-ram">—</strong><progress id="local-ai-resource-asr-peak-ram-bar" max="100" value="0" aria-label="Whisper peak RAM" hidden></progress></div>
+                    <div class="ai-metric ai-resource-gpu" title="Whisper only: busiest GPU engine class, sampled via Linux DRM counters. Not whole-system GPU usage."><span>Peak GPU</span><strong id="local-ai-resource-asr-peak-gpu">—</strong><progress id="local-ai-resource-asr-peak-gpu-bar" max="100" value="0" aria-label="Whisper peak GPU" hidden></progress><span id="local-ai-resource-asr-gpu-state">No GPU measurement</span></div>
+                </div>
+                    </div>
+                </div>
+                <p class="ai-note" title="Sampled engine-process CPU, resident RAM and GPU counters. CPU percentage of total host capacity. GPU: busiest engine class used by each process. Very short jobs may be missed; peaks reset on service restart.">Host RAM: <span id="local-ai-resource-host-ram">—</span> · Peaks retained until next completed engine job. Cached audio needs no speech engine.</p>
+            </details>
         </div>
         <section class="ai-card ai-observer" id="local-ai-inspect-view" hidden aria-labelledby="local-ai-inspect-title">
             <div class="ai-heading">

@@ -98,38 +98,40 @@ try {
     assert(ai.querySelector('[data-ai-view="anomaly_detection"]'), "Missing anomaly view");
     by("local-ai-memory-tools").hidden = true;
     observer.hidden=true;settingsView.hidden=false;
-    assert(rect(by("local-ai-anomaly-settings")).height>0 && rect(by("local-ai-voice-settings")).height>0,"Monitoring and voice settings unreachable");
     const management=ai.querySelector(".ai-management-card"),monitor=ai.querySelector(".ai-monitor-card"),voice=ai.querySelector(".ai-voice-card");
-    const geography=by("local-ai-maritime-geography");
-    assert(rect(geography).height>0&&management.contains(geography),"Maritime Intelligence must be visible directly in Settings");
-    assert(rect(by("local-ai-geography-toggle")).top<innerHeight,"Maritime map import must be visible without searching");
-    const resources=by("local-ai-resource-usage");
-    const marine=by("marine-asr-settings");
-    const left=[management,monitor,resources],right=[settings,voice,marine].filter(Boolean);
-    assert([...left,...right].every(card=>card.parentElement===settingsView),"Each card must occupy its own grid cell");
+    const geography=by("local-ai-maritime-geography"),resources=by("local-ai-resource-usage"),marine=by("marine-asr-settings");
+    const cards=[management,monitor,geography,voice,marine,resources].filter(Boolean);
+    assert(cards.every(card=>card.tagName==="DETAILS"&&card.parentElement===settingsView&&card.querySelector(":scope > summary")),"Each settings group must be an independent disclosure");
+    assert(cards.every(card=>card.open===(card===resources)),"Initial settings view must be compact, with Resource Usage visible");
+    assert(geography.parentElement===settingsView&&!management.contains(geography),"Maritime Intelligence must have its own section");
+    for(let i=1;i<cards.length;i++)assert(rect(cards[i]).top>=rect(cards[i-1]).bottom,"Settings sections out of order or overlapping");
+    for(const card of cards)assert(Math.abs(rect(card).width-rect(settingsView).width)<2,"Settings sections must span the page");
+    assert(rect(by("local-ai-geography-toggle")).height===0,"Collapsed map controls leak");
+    assert(rect(by("local-ai-anomaly-settings")).height===0,"Collapsed monitoring controls leak");
+    const closedHeight=rect(geography).height;
+    geography.querySelector("summary").click();
+    assert(geography.open&&rect(geography).height>closedHeight&&rect(by("local-ai-geography-toggle")).height>0,"Map section must open in place");
+    geography.querySelector("summary").click();
+    assert(!geography.open&&rect(geography).height===closedHeight,"Map section must collapse without reserving space");
+    for(const card of cards)card.open=true;
+    for(let i=1;i<cards.length;i++)assert(rect(cards[i]).top>=rect(cards[i-1]).bottom,"Expanded settings sections overlap");
+    assert(rect(by("local-ai-anomaly-settings")).height>0&&rect(by("local-ai-voice-settings")).height>0,"Monitoring and voice controls unreachable");
+    assert(rect(by("local-ai-threads")).height>0&&management.contains(by("local-ai-threads")),"AI model settings must be grouped with management");
     const engines=[...resources.querySelectorAll(".ai-resource-engine")];
     assert(engines.length===3,"All three resource groups must remain visible");
     assert(by("local-ai-resource-asr-peak-gpu") && rect(by("local-ai-resource-asr-peak-gpu")).width>0,"Marine Speech GPU metric missing");
     assert(by("local-ai-resource-asr-peak-gpu-bar").hidden,"Unavailable GPU must not show a zero bar");
-    assert(rect(engines[1]).top>=rect(engines[0]).bottom && rect(engines[2]).top>=rect(engines[1]).bottom,"Resource groups must stack inside the left card");
-    for(let i=1;i<left.length;i++)assert(rect(left[i]).top>=rect(left[i-1]).bottom,"Left cards out of order or overlapping");
-    for(let i=1;i<right.length;i++)assert(rect(right[i]).top>=rect(right[i-1]).bottom,"Right cards out of order or overlapping");
     if(innerWidth>850){
-        for(let i=0;i<right.length;i++){
-            const l=rect(left[i]),r=rect(right[i]);
-            assert(r.left>=l.right && Math.abs(r.width-l.width)<2,"Paired cards must have equal widths");
-            assert(Math.abs(l.top-r.top)<2 && Math.abs(l.bottom-r.bottom)<2,"Paired cards must share top and bottom edges");
-        }
-        if(marine){
-            by("marine-asr-regional-details").open=true;
-            assert(Math.abs(rect(resources).bottom-rect(marine).bottom)<2,"Expanded vocabulary must retain row alignment");
-            by("marine-asr-regional-details").open=false;
-        }
+      assert(rect(engines[1]).left>=rect(engines[0]).right&&rect(engines[2]).left>=rect(engines[1]).right,"Desktop resource groups must be side by side");
     }else{
-        assert(rect(settings).top>=rect(resources).bottom,"Mobile left column must precede right column");
-        for(const card of [...left,...right])assert(Math.abs(rect(card).width-rect(settingsView).width)<2,"Mobile cards must occupy full width");
+      assert(rect(engines[1]).top>=rect(engines[0]).bottom&&rect(engines[2]).top>=rect(engines[1]).bottom,"Mobile resource groups must stack");
     }
-    for(const panel of [management,monitor,voice,settings,resources,by("local-ai-panel"),overview,observer]){
+    if(marine){
+      by("marine-asr-regional-details").open=true;
+      assert(rect(resources).top>=rect(marine).bottom,"Expanded vocabulary must push resource section down");
+      by("marine-asr-regional-details").open=false;
+    }
+    for(const panel of [management,monitor,voice,geography,resources,by("local-ai-panel"),overview,observer]){
         const corner=getComputedStyle(panel,"::after");
         assert(corner.content==='""' && corner.width==="53px" && corner.height==="31px" && corner.top==="0px" && corner.right==="0px" && corner.backgroundImage.includes("radial-gradient"),"Missing shared SDRCC corner accent");
         assert(corner.pointerEvents==="none" && corner.borderTopRightRadius==="8px","Corner must not intercept controls or overflow");
@@ -227,7 +229,7 @@ window.fetch=async (url,options={})=>{
       const adaptive=current.maritime_geography.adaptive;
       if(body.action==="disable_maritime_zones")current.maritime_geography={enabled:false,status:"off",points:0,saved_points:386,cache_available:true,retry_seconds:0};
       else if(body.action==="enable_maritime_zones")current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:current.maritime_geography.cache_available?3000:0};
-      else current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:3600,error:"Provider unavailable"};
+      else current.maritime_geography={enabled:true,status:"cached",points:386,saved_points:386,cache_available:true,retry_seconds:3600,error:"Provider unavailable",hazards:{states:{structures:"ready",areas:"failed"},counts:{structures:89,areas:0},errors:{areas:"Map provider timed out"},retry_seconds:3600}};
       current.maritime_geography.adaptive={...adaptive,active:current.maritime_geography.enabled&&adaptive.enabled,state:adaptive.enabled?(current.maritime_geography.enabled?"learning":"paused"):"off"};
       response={evidence:current};
     }
@@ -279,6 +281,7 @@ CONTROLLER_TEST = """
     assert(requests.filter(([route,body])=>route==="inspect"&&body.question).length===0,"Overview invoked inference");
     assert(by("local-ai-settings-view").hidden,"Settings initially visible");
     go("settings");
+    for(const details of document.querySelectorAll("#local-ai-settings-view > details"))details.open=true;
     assert(by("local-ai-backend-summary").textContent.includes("Auto · Vulkan GPU preferred"),"Header must report tested GPU preference");
     assert(by("local-ai-backend-engine").textContent==="llama.cpp · Auto · Vulkan GPU preferred","Engine must reflect Auto preference");
     assert(by("local-ai-status").textContent.includes("Last analysis: 5 s · Vulkan GPU"),"Actual last analysis backend missing");
@@ -293,6 +296,7 @@ CONTROLLER_TEST = """
     geoRefresh.click();
     await until(()=>by("local-ai-geography-status").textContent.includes("Refresh failed")&&!geoToggle.disabled,"Map refresh failure not clearly displayed");
     assert(geoRefresh.disabled&&by("local-ai-geography-mapped").textContent==="386","Failed refresh must retain saved features and cooldown");
+    assert(by("local-ai-hazard-map-status").textContent.includes("Map provider timed out"),"Geometry failure reason missing");
     geoToggle.click();
     await until(()=>by("local-ai-geography-state").textContent==="Paused"&&!geoToggle.disabled,"Map pause not reflected");
     assert(geoToggle.textContent==="Resume map import"&&by("local-ai-geography-mapped").textContent==="386 (saved)","Paused saved data must be visible");
@@ -347,6 +351,7 @@ CONTROLLER_TEST = """
     await until(()=>by("local-ai-inspect-data").textContent.includes("Scheduled confirmation counts unchanged"),"Recheck inline result missing");
     await until(()=>!document.querySelector('.ai-subnav [data-ai-view="settings"]').disabled,"Recheck locked navigation");
     go("settings");
+    for(const details of document.querySelectorAll("#local-ai-settings-view > details"))details.open=true;
     const clear=by("local-ai-geography-clear");
     await until(()=>!clear.disabled&&!clear.hidden,"Behaviour reset not visible in Settings");
     clear.click();

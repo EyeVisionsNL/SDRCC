@@ -83,6 +83,50 @@ class HazardGeometryTests(unittest.TestCase):
                          geom.region({"configured":True,"latitude":51.91235,"longitude":4.34124}))
         self.assertIsNone(geom.region({"configured":False}))
 
+    def test_area_download_splits_and_deduplicates_whole_polygons(self):
+        from urllib.parse import parse_qs
+        # The ring crosses the central boundary, but is wholly inside the original region.
+        row=rectangle("Mapped water",-200,-200,200,200)
+        item={"type":"way","tags":{"natural":"water"},
+              "geometry":[dict(zip(("lat","lon"),p)) for p in row["points"]]}
+        payload=json.dumps({"elements":[item]}).encode()
+        with patch.object(geom,"urlopen",side_effect=lambda *a,**kw:io.BytesIO(payload)) as fetch:
+            self.assertEqual(geom.download(BBOX,"areas"),[row])
+            self.assertEqual(fetch.call_count,4)
+            queries=[parse_qs(call.args[0].data.decode())["data"][0] for call in fetch.call_args_list]
+            self.assertEqual(len(set(queries)),4)
+            self.assertTrue(all('out geom' in query and 'natural' in query and 'landuse' in query for query in queries))
+
+    def test_partial_area_failure_preserves_cache_and_reports_reason(self):
+        from urllib.error import HTTPError
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); now=1800000000
+            area=rectangle("Mapped water",-200,-200,200,200)
+            zones.configure(root,True)
+            zones.atomic_json(geom.path_for(root,"areas"),{"region":BBOX,"updated_epoch":now-100,"features":[area]})
+            zones.atomic_json(geom.path_for(root,"structures"),{"region":BBOX,"updated_epoch":now,"features":[]})
+            old=geom.path_for(root,"areas").read_bytes()
+            empty=json.dumps({"elements":[]}).encode()
+            responses=[io.BytesIO(empty),io.BytesIO(empty),HTTPError("private",504,"",{},None),TimeoutError()]
+            with patch.object(geom,"home_region",return_value=BBOX),patch.object(geom.time,"time",return_value=now), \
+                    patch.object(geom.threading,"Thread") as thread,patch.dict(geom._attempts,{},clear=True), \
+                    patch.dict(geom._errors,{},clear=True),patch.object(geom,"urlopen",side_effect=responses):
+                geom.schedule(root,force=True)
+                thread.call_args.kwargs["target"]()
+                # Structures consumed first response, first area part second.
+                self.assertEqual(geom.path_for(root,"areas").read_bytes(),old)
+                status=geom.status(root,now)
+                self.assertEqual(status["states"]["areas"],"cached; refresh failed")
+                self.assertEqual(status["errors"]["areas"],"Map provider timed out")
+                self.assertEqual(status["retry_seconds"],geom.RETRY)
+                self.assertEqual(status["counts"]["areas"],1)
+
+    def test_combined_area_limit_rejects_all_parts(self):
+        rows=[rectangle("Mapped water",x,-10,x+5,10) for x in (0,10,20,30)]
+        with patch.object(geom,"_download_part",side_effect=[[r] for r in rows]),patch.object(geom,"MAX_FEATURES",3):
+            with self.assertRaisesRegex(geom.GeometryError,"Combined map geometry"):
+                geom.download(BBOX,"areas")
+
     def test_map_cache_separate_pause_expiry_and_retries(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); now=1800000000
