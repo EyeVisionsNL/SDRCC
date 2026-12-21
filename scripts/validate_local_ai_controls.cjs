@@ -147,6 +147,24 @@ const root = path.join(__dirname, "..");
   assert(ui.includes("Reception · latest minute sample vs historical comparison"));
   assert(ui.includes("Maritime Behaviour Awareness · current observation window"));
   assert(ui.includes("Informational manoeuvre examples"));
+  {
+    // Execute the real behaviour table block with both information classes.
+    const block=ui.slice(ui.indexOf("    const course=data.checks?.ais_course||{};"),ui.indexOf("    const behaviour=data.manoeuvre_learning;"));
+    const tables={};
+    const example={name:"JAMES COOK",mmsi:"244710118",measurement:"Measured ground track",
+      service_type:"Sightseeing / Tour vessel",first_report_utc:"start",confirm_report_utc:"end"};
+    new Function("data","detailTable","localHealthTime",block)({status:"monitoring",checks:{
+      ais_course:{manoeuvre_counts:{sightseeing_course_change:1},manoeuvre_examples:[{...example,classification:"sightseeing_course_change"}]},
+      ais_loop:{manoeuvre_counts:{sightseeing_loop:1},manoeuvre_examples:[{...example,classification:"sightseeing_loop"}]}
+    }},(title,headers,rows)=>{tables[title]=rows;},x=>x);
+    const counts=tables["Maritime Behaviour Awareness · current observation window"];
+    assert(counts.some(row=>row[0]==="Sightseeing sharp turn (information only)"&&row[1]===1));
+    assert(counts.some(row=>row[0]==="Sightseeing single loop (information only)"&&row[1]===1));
+    const examples=tables["Informational manoeuvre examples"];
+    assert(examples.some(row=>row[1]==="Sightseeing sharp turn (information only) · Sightseeing / Tour vessel"));
+    assert(examples.some(row=>row[1]==="Sightseeing single loop (information only) · Sightseeing / Tour vessel"));
+  }
+
   assert(ui.includes("Possible traffic avoidance"));
   assert(ui.includes("Maritime Hazard Awareness"));
   assert(ui.includes("ai-hazard-table"));

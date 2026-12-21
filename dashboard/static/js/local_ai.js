@@ -1112,13 +1112,14 @@
     const motion=data.checks?.ais_motion||{};
     const contexts=course.manoeuvre_counts;
     const stops=motion.manoeuvre_counts;
-    const amphibiousChecks=[data.checks?.ais_land_track,data.checks?.ais_loop,
+    const otherManoeuvreChecks=[data.checks?.ais_land_track,data.checks?.ais_loop,
       data.checks?.ais_persistent_turn,data.checks?.ais_erratic_course].filter(Boolean);
-    const amphibiousOther=amphibiousChecks.flatMap(c=>c.manoeuvre_examples||[]);
-    if((contexts || stops || amphibiousOther.length) && data.status==="monitoring"){
+    const otherManoeuvres=otherManoeuvreChecks.flatMap(c=>c.manoeuvre_examples||[]);
+    if((contexts || stops || otherManoeuvres.length) && data.status==="monitoring"){
       const contextLabels={possible_departure:"Possible departure / turning",possible_reverse:"Possible reverse motion",
         possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_slow_turn:"Possible passenger-service slow turn",water_taxi_course_change:"Water taxi sharp turn (information only)",possible_passenger_stop:"Possible passenger stop at mapped berth",water_taxi_stop:"Possible water taxi stop (information only)",water_taxi_speed_drop:"Water taxi speed drop (information only)",speed_drop_long_interval:"Speed drop · longer report interval",mapped_passenger_turn:"Passenger turn near mapped berth",
-        amphibious_land:"Amphibious vehicle · mapped land (information only)",amphibious_transition:"Amphibious vehicle · land/water transition (information only)"};
+        amphibious_land:"Amphibious vehicle · mapped land (information only)",amphibious_transition:"Amphibious vehicle · land/water transition (information only)",
+        sightseeing_course_change:"Sightseeing sharp turn (information only)",sightseeing_loop:"Sightseeing single loop (information only)"};
       const rows=[];
       if(contexts)rows.push(["Possible departure / turning",contexts.possible_departure||0],
         ["Possible reverse motion",contexts.possible_reverse||0],["Possible traffic avoidance",contexts.possible_traffic_avoidance||0],["Possible passenger-service slow turn",contexts.possible_passenger_slow_turn||0],["Water taxi sharp turn (information only)",contexts.water_taxi_course_change||0],
@@ -1126,10 +1127,13 @@
         ["Course changes producing warnings",course.confirmed_count||0]);
       if(stops)rows.push(["Possible passenger stop at mapped berth",stops.possible_passenger_stop||0],["Possible water taxi stop (information only)",stops.water_taxi_stop||0],["Water taxi speed drop (information only)",stops.water_taxi_speed_drop||0],["Speed drop · longer report interval",stops.speed_drop_long_interval||0],["Known speed drops",motion.known_count||0]);
       if(contexts) rows.push(["Amphibious turns on mapped land",contexts.amphibious_land||0],["Amphibious land/water turns",contexts.amphibious_transition||0]);
+      if(contexts) rows.push(["Sightseeing sharp turn (information only)",contexts.sightseeing_course_change||0]);
+      const loopContexts=data.checks?.ais_loop?.manoeuvre_counts;
+      if(loopContexts) rows.push(["Sightseeing single loop (information only)",loopContexts.sightseeing_loop||0]);
       if(stops) rows.push(["Amphibious speed drops on land",stops.amphibious_land||0],["Amphibious land/water speed drops",stops.amphibious_transition||0]);
       const landTrack=data.checks?.ais_land_track?.manoeuvre_counts;
       if(landTrack) rows.push(["Amphibious movement on mapped land",landTrack.amphibious_land||0],["Amphibious land/water transitions",landTrack.amphibious_transition||0]);
-      const examples=[...(course.manoeuvre_examples||[]),...(motion.manoeuvre_examples||[]),...amphibiousOther];
+      const examples=[...(course.manoeuvre_examples||[]),...(motion.manoeuvre_examples||[]),...otherManoeuvres];
       if(rows.length) detailTable("Maritime Behaviour Awareness · current observation window",["Classification","Vessels"],rows);
       if(examples.length)detailTable("Informational manoeuvre examples",
         ["Vessel","Context","Evidence","Reports (local, estimated)"],

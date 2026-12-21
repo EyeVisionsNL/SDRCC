@@ -909,6 +909,133 @@ class AnomalyTests(unittest.TestCase):
                 self.assertEqual(checks["ais_consistency"]["state"],"bad")
                 self.assertEqual(checks["ais_course"]["state"],"bad")
 
+    def test_sightseeing_identified_fleet_course_context_only(self):
+        # Feed actual AIS-shaped observations; verified identity alone must
+        # not hide a course change without supporting measured ground legs.
+        fleet={
+            "244138490":"PRINSES AMALIA", "244710118":"JAMES COOK",
+            "244650879":"ABEL TASMAN", "244710114":"MARCO POLO",
+            "244750111":"HENRY HUDSON", "244710137":"OSTARA",
+            "244740334":"MPS NEHALENNIA", "244690405":"BRANDARIS",
+            "244710890":"LIZA", "244615283":"PANNENKOEKENBOOT II",
+            "244830655":"TENDER 15", "244820053":"TENDER 16",
+            "244830654":"TENDER 17", "244820054":"TENDER 18",
+            "244710457":"DOCKYARD V", "244710450":"HAVENDIENST 2",
+            "244710451":"HAVENDIENST 20", "244710454":"VOLHARDING 1",
+            "244660875":"DE MAJESTEIT", "244700431":"BOOT 3",
+            "244740616":"BREEVEERTIEN", "244690612":"SMARAGD 1",
+            "244690611":"SMARAGD 2", "244710703":"GEMINI",
+            "244710702":"GEMINI 2", "244041538":"PAREL VAN DE MAAS",
+            "244750117":"THALASSA", "244870815":"Z8", "244373443":"Z9",
+        }
+        turn,_=self.passenger_points("passenger")
+        def observe(ident,name,shiptype=60,rows=turn):
+            history={}
+            for stamp,speed,cog,lat,lon,*_ in rows:
+                payload=[dict(mmsi=ident,shipname=name,shiptype=shiptype,
+                              lat=lat,lon=lon,speed=speed,cog=cog,validated=1,last_signal=0)]
+                obs=anomaly.motion_observations(payload,stamp,navigation=True,traffic_context=True)
+                checks,history=anomaly.navigation_checks(history,obs,stamp)
+            return checks
+        for ident,name in fleet.items():
+            with self.subTest(vessel=name):
+                # Museum vessels may report a historical tug type.
+                kind=52 if ident=="244710457" else 60
+                result=observe(ident,name,kind)["ais_course"]
+                self.assertEqual(result["state"],"ok")
+                self.assertEqual(result["manoeuvre_counts"]["sightseeing_course_change"],1)
+                self.assertEqual(result["manoeuvre_examples"][0]["mmsi"],ident)
+        self.assertEqual(observe("244138490","")["ais_course"]["state"],"ok")
+        for ident,name,kind in (("244000001","PRINSES AMALIA",60),
+                                ("244138490","OTHER VESSEL",60),
+                                ("244138490","PRINSES AMALIA",70)):
+            self.assertEqual(observe(ident,name,kind)["ais_course"]["state"],"bad")
+        # A reported U-turn with straight, incompatible ground movement.
+        invalid=[turn[0],turn[1],(turn[2][0],*turn[2][1:3],turn[1][3],
+                                     turn[1][4]+.003,*turn[2][5:])]
+        self.assertEqual(observe("244138490","PRINSES AMALIA",rows=invalid)["ais_course"]["state"],"bad")
+        # A nearby ordinary passenger ship with the same movement still
+        # warns, and an independent AIS conflict takes precedence.
+        history={}
+        for p in turn:
+            tour=(*p[:5],"PRINSES AMALIA",*p[6:])
+            checks,history=anomaly.navigation_checks(history,{"244138490":tour,"244000001":p},p[0])
+        self.assertEqual(checks["ais_course"]["confirmed_count"],1)
+        self.assertEqual(checks["ais_course"]["local_vessels"][0]["mmsi"],"244000001")
+        for p in [(280,5,90,52.5,4.9,"PRINSES AMALIA",None,"passenger"),
+                  (340,5,90,53.0,5.3,"PRINSES AMALIA",None,"passenger")]:
+            checks,history=anomaly.navigation_checks(history,{"244138490":p},p[0])
+        self.assertEqual(checks["ais_course"]["state"],"bad")
+        self.assertEqual(checks["ais_consistency"]["state"],"bad")
+
+    def test_sightseeing_single_coherent_loop_and_independent_warnings(self):
+        import math
+        ident="244710118"
+        other="244000123"
+        name="JAMES COOK"
+        circles=[]
+        for i in range(13):
+            angle=math.radians(i*60)
+            circles.append((100+i*60,3.3,(90+i*60)%360,
+                            51.9+100*math.cos(angle)/111195,
+                            4.3+100*math.sin(angle)/(111195*math.cos(math.radians(51.9))),
+                            name,None,"passenger",None))
+        def evaluate(rows,identity=ident,areas=None):
+            history={}
+            for p in rows:
+                old=history
+                obs={identity:p}
+                checks,history=anomaly.navigation_checks(old,obs,p[0])
+                hazards=anomaly.hazards.checks(old,history,obs,p[0],{"areas":areas} if areas else {})
+            return checks,hazards
+        checks,_=evaluate(circles[:7])
+        self.assertEqual(checks["ais_loop"]["state"],"ok")
+        self.assertEqual(checks["ais_loop"]["manoeuvre_counts"]["sightseeing_loop"],1)
+        self.assertEqual(evaluate(circles[:7],other)[0]["ais_loop"]["state"],"bad")
+        self.assertEqual(evaluate(circles)[1]["ais_persistent_turn"]["state"],"bad")
+        zigzag=[]; x=y=0
+        for i,cog in enumerate((0,90,0,90,0,90)):
+            zigzag.append((100+i*60,8,cog,51.9+y/111195,
+                           4.3+x/(111195*math.cos(math.radians(51.9))),name,None,"passenger",None))
+            x+=200*math.sin(math.radians(cog)); y+=200*math.cos(math.radians(cog))
+        self.assertEqual(evaluate(zigzag)[1]["ais_erratic_course"]["state"],"bad")
+        # Same positions but incompatible COG: not a corroborated sightseeing loop.
+        invalid=[(*p[:2],(p[2]+180)%360,*p[3:]) for p in circles[:7]]
+        self.assertEqual(evaluate(invalid)[0]["ais_loop"]["state"],"bad")
+        self.assertEqual(evaluate(circles[:7]+[
+            (520,5,90,52.5,4.9,name,None,"passenger",None),
+            (580,5,90,53.0,5.3,name,None,"passenger",None)])[0]["ais_consistency"]["state"],"bad")
+        # Existing speed drop policy remains identical for passenger ships.
+        previous,pending={},{}
+        for stamp,speed in ((100,8),(160,.1),(220,.1),(280,.1)):
+            p=(stamp,speed,90,51.9,4.3,name,None,"passenger",None)
+            result,previous,pending=anomaly.motion_check(previous,pending,{ident:p},stamp)
+        self.assertEqual(result["state"],"bad")
+        # Sightseeing never permits movement across explicitly mapped land.
+        geom=anomaly.hazards.geom
+        area=geom.Index([dict(kind="Mapped land use",ring=True,points=[
+            [51.89,4.29],[51.89,4.31],[51.91,4.31],[51.91,4.29],[51.89,4.29]])])
+        straight=[(100+i*60,8,90,51.9,4.3+i*.003,name,None,"passenger",None) for i in range(3)]
+        self.assertEqual(evaluate(straight,areas=area)[1]["ais_land_track"]["state"],"bad")
+        # No exemption from independently measured approach-and-stop
+        # observations near structures or another vessel.
+        def stop(east,offset,other_name):
+            sign=1 if east else -1
+            course=90 if east else 270
+            return [(100+i*60,8 if i<2 else .2,course,51.9,
+                     4.3+(offset-sign*max(0,400-i*200))/(111195*math.cos(math.radians(51.9))),
+                     other_name,None,"passenger",None) for i in range(5)]
+        pier=geom.Index([dict(kind="Bridge pier",ring=False,points=[[51.9,4.3]])])
+        history={}
+        for p,q in zip(stop(True,0,name),stop(False,15,"NEARBY")):
+            old=history
+            obs={ident:p,other:q}
+            _,history=anomaly.navigation_checks(old,obs,p[0])
+            hazards=anomaly.hazards.checks(old,history,obs,p[0],{"structures":pier})
+        self.assertEqual(hazards["ais_structure_contact"]["state"],"bad")
+        self.assertEqual(hazards["ais_vessel_contact"]["state"],"bad")
+        self.assertIn(ident,{v["mmsi"] for v in hazards["ais_structure_contact"]["local_vessels"]})
+
     def test_adaptive_behaviour_independent_feedback_persists_and_preserves_alerts(self):
         ident="244123456"
         other="244123457"
