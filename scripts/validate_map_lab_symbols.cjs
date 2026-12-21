@@ -150,8 +150,8 @@ class FakeMap {
     getStyle() {return {layers: []};}
     addLayer(layer) {
         if (layer.id.endsWith("-icons")) {
-            assert(Object.keys(this.images).length === 104,
-                "14 nameplates, 56 ship, 4 offshore, 28 ADS-B and 2 AIS helicopter sprites");
+            assert(Object.keys(this.images).length === 106,
+                "14 nameplates, 56 ship, 4 offshore, 28 ADS-B, 2 AIS helicopter and 2 amphibious sprites");
         }
         this.layers[layer.id] = layer;
     }
@@ -447,7 +447,7 @@ class FakeMap {
     instance.callbacks.load();
     await new Promise(resolve => setImmediate(resolve));
 
-    assert.equal(Object.keys(instance.images).length, 104); // 56 AIS + 4 offshore + 14 labels + 28 ADS-B altitude + 2 AIS heli
+    assert.equal(Object.keys(instance.images).length, 106); // 56 AIS + 4 offshore + 14 labels + 28 ADS-B altitude + 2 AIS heli
     assert(!instance.images["sdrcc-tug"], "tugs must reuse class icons at distant zoom");
     for(const id of ["sdrcc-offshore-wtg","sdrcc-offshore-wtg-unverified",
                      "sdrcc-offshore-platform","sdrcc-offshore-platform-unverified"]){
@@ -715,7 +715,7 @@ class FakeMap {
     assert.equal(instance.layers["sdrcc-ais-icons"].maxzoom, 14);
     assert.equal(instance.layers["sdrcc-ais-fallback-icons"].minzoom, 14);
     assert.deepEqual(JSON.parse(JSON.stringify(instance.layers["sdrcc-ais-fallback-icons"].filter)),
-        ["!=", ["get", "hull_available"], true]);
+        ["any",["!=", ["get", "hull_available"], true],["==",["get","render_profile"],"amphibious"]]);
     assert.equal(instance.layers["sdrcc-ais-labels"].minzoom, 12.5);
     const labels = instance.layers["sdrcc-ais-labels"];
     assert.equal(labels.layout["icon-text-fit"], "both");
@@ -1178,6 +1178,32 @@ class FakeMap {
         .includes("#121820"),"RIGEL requires a distinctive black hull");
     console.log("PASS: RIGEL bespoke 3D hull, funnel, bridge, masts and strict MMSI override");
 
-    console.log("PASS: 104 AIS/aircraft sprites including AIS class 10 helicopters, photo fallback, original tug and Class B models, "
+    const busFixture={...rigelFixture,id:"244005089",name:"SPLASH TOURS 3",
+        render_profile:"amphibious",shipclass:4,shiptype:60,
+        to_bow:6,to_stern:6,to_port:1.3,to_starboard:1.3,length_m:12,beam_m:2.6,
+        speed_knots:6,course:100,hull_heading:100};
+    data.ais.targets=[busFixture,{...busFixture,id:"244690547",name:"SPLASHTOURS 1",validation_state:"unverified"}];
+    await node("refresh-now").listeners.click();
+    const buses=instance.sources["sdrcc-ais"].data.features;
+    assert.equal(buses[0].properties.icon_name,"sdrcc-amphibious");
+    assert.equal(buses[1].properties.icon_name,"sdrcc-amphibious-unverified");
+    for(const bus of buses) assert(instance.images[bus.properties.icon_name]);
+    const busParts=instance.sources["sdrcc-ais-decks"].data.features
+        .filter(f=>f.properties.id==="244005089");
+    for(const part of ["amphibious-cabin","amphibious-roof","amphibious-window","amphibious-wheel"])
+        assert(busParts.some(f=>f.properties.part===part),"missing bus part "+part);
+    assert.equal(busParts.filter(f=>f.properties.part==="amphibious-wheel").length,4);
+    assert(busParts.every(f=>f.geometry.coordinates[0].every(p=>p.every(Number.isFinite))));
+    node("mode-2d").listeners.click();
+    assert(JSON.stringify(instance.layers["sdrcc-ais-fallback-icons"].filter).includes("amphibious"),
+        "amphibious vehicles retain the bus symbol at high 2D zoom");
+    assert(JSON.stringify(instance.layers["sdrcc-ais-hull-fill"].filter).includes("amphibious"),
+        "2D bus symbol must not overlap a second hull");
+    node("mode-3d").listeners.click();
+    assert.deepEqual(JSON.parse(JSON.stringify(instance.layers["sdrcc-ais-fallback-icons"].filter)),
+        ["!=",["get","hull_available"],true],"3D bus hull replaces its 2D symbol");
+    console.log("PASS: Amphibious AIS sprite and bus-shaped 3D model");
+
+    console.log("PASS: 106 AIS/aircraft sprites including AIS class 10 helicopters, photo fallback, original tug and Class B models, "
         + "emergency/ATIS matched rings, visibility, nameplates and 3D");
 })().catch(error => {console.error(error); process.exitCode = 1;});

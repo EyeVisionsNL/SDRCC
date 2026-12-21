@@ -323,7 +323,7 @@
     // Distinct display types share the existing bounded, AIS-sized hulls.
     // 3D superstructures are illustrative; they are not reported deck plans.
     const smallHullProfiles = new Set([
-        "watertaxi","krve","pleasure","sailing","catamaran","fishing",
+        "amphibious","watertaxi","krve","pleasure","sailing","catamaran","fishing",
         "service","workboat","dredger","crane_workboat","pushboat",
         "pilot","rescue","port_service","oil_response","ferry","water_supply"
     ]);
@@ -350,6 +350,7 @@
         water_supply:"Drinking-water supply boat with low tank deck, pipes and hose reels (illustrative)",
         bunker:"Bunkering tanker pumps and hose deck (illustrative)",
         bulk:"Bulk carrier hatch covers (illustrative)",
+        amphibious:"Amphibious tour bus with passenger cabin, windows and wheels (illustrative)",
         ferry:"Low vehicle/passenger ferry deck (illustrative)",
         cruise:"Multi-deck river cruise ship with windows (illustrative)",
         catamaran:"Twin-sponson fast catamaran (illustrative)",
@@ -400,7 +401,12 @@
             "chemical_barge","powder_barge","convoy_cargo",
             "convoy_tanker","pushboat"].includes(ship.render_profile);
         // Fine bow and rounded cruiser stern, scaled from AIS dimensions.
-        const pts = ship.render_profile === "rigel" ? [
+        const pts = ship.render_profile === "amphibious" ? [
+            at(-stern,-port*.70),at(-stern,starboard*.70),
+            at(-stern+length*.04,starboard*.88),at(bow-length*.06,starboard*.88),
+            at(bow,starboard*.65),at(bow,-port*.65),
+            at(bow-length*.06,-port*.88),at(-stern+length*.04,-port*.88),
+        ] : ship.render_profile === "rigel" ? [
             at(-stern,-port*.53),at(-stern,starboard*.53),
             at(-stern+length*.04,starboard*.80),
             at(-stern+length*.12,starboard*.96),
@@ -464,6 +470,7 @@
                     beam_m: ship.beam_m, draught_m: ship.draught_m,
                     heading: ship.heading,
                     display_height_m: ship.render_profile === "rigel" ? 3.15
+                        : ship.render_profile === "amphibious" ? .85
                         : ["watertaxi","krve","pleasure","sailing","catamaran","fishing","water_supply"].includes(ship.render_profile)
                         ? Math.min(1.8, Math.max(.9,
                             (Number(ship.to_port) + Number(ship.to_starboard)) * .45))
@@ -623,7 +630,7 @@
         const detailsById = new Map(hulls.features.map(f => [f.properties.id, f.properties]));
         for (const ship of ships) {
             const profile = ship.render_profile;
-            if (!["tanker", "cargo", "passenger", "tug", "police", "watertaxi",
+            if (!["tanker", "cargo", "passenger", "tug", "police", "watertaxi", "amphibious",
                 "krve", "port_authority", "pleasure", "service",
                 "barge_cargo", "barge_tanker", "convoy_cargo", "convoy_tanker",
                 "pushboat", "workboat", "container", "container_barge", "bulk",
@@ -662,6 +669,22 @@
 
             // Added model families use real AIS dimensions and orientation only.
             // Cargo/loading state, deck equipment and superstructure are schematic.
+
+            if (profile === "amphibious") {
+                // Compact illustrated amphibious bus, within the AIS
+                // footprint; wheels are integrated with its shallow hull.
+                const x = f => -stern+length*f;
+                add(x(.055),x(.94),-port*.80,starboard*.80,"amphibious-cabin",2.0);
+                add(x(.055),x(.94),-port*.82,starboard*.82,"amphibious-roof",.14,2.0);
+                add(x(.89),x(.95),-port*.72,starboard*.72,"amphibious-window",.85,.85);
+                add(x(.06),x(.88),-port*.83,-port*.79,"amphibious-window",.76,.92);
+                add(x(.06),x(.88),starboard*.79,starboard*.83,"amphibious-window",.76,.92);
+                for(const axle of [.20,.78]){
+                    add(x(axle-.055),x(axle+.055),-port,-port*.79,"amphibious-wheel",.70,-info.display_height_m);
+                    add(x(axle-.055),x(axle+.055),starboard*.79,starboard,"amphibious-wheel",.70,-info.display_height_m);
+                }
+                continue;
+            }
 
             if (profile === "rigel") {
                 // Custom RIGEL training vessel; all positions follow live AIS.
@@ -1253,6 +1276,8 @@
         const iconName = isAIS
             ? profile === "ais_helicopter"
                 ? "sdrcc-ais-helicopter" + (unverified ? "-unverified" : "")
+                : profile === "amphibious"
+                    ? "sdrcc-amphibious" + (unverified ? "-unverified" : "")
                 : offshore
                     ? "sdrcc-" + profile.replace("_","-")
                         + (unverified ? "-unverified" : "")
@@ -1466,6 +1491,13 @@
             map.setPaintProperty("sdrcc-adsb-icons","icon-opacity",
                 mode3d ? ["step",["zoom"],1,AIRCRAFT_3D_MIN_ZOOM,0] : 1);
         if (kind === "ais") {
+            // At harbour zoom, amphibious vehicles retain the distinct
+            // bus sprite in 2D and switch to the detailed model in 3D.
+            if(map.getLayer("sdrcc-ais-fallback-icons")) {
+                const missing=["!=",["get","hull_available"],true];
+                map.setFilter("sdrcc-ais-fallback-icons",mode3d?missing:
+                    ["any",missing,["==",["get","render_profile"],"amphibious"]]);
+            }
             updateAisNamePresentation();
             updateVesselLabels();
             if (map.getLayer("sdrcc-offshore-3d-structures"))
@@ -1559,6 +1591,10 @@
             else if (props.render_profile === "offshore_platform") add("Structure", "Offshore platform (name-based)");
             else if (props.render_profile === "ais_helicopter")
                 add("AIS target", "Helicopter (not a marine vessel)");
+            else if (props.render_profile === "amphibious") {
+                add("Vessel category","Amphibious vehicle");
+                add("3D deck",specialDeckHints.amphibious);
+            }
             else if (specialDeckHints[props.render_profile])
                 add("3D deck", specialDeckHints[props.render_profile]);
             else if (props.render_profile === "tanker") add("3D deck", "Tanker pipes (illustrative)");
@@ -1746,6 +1782,33 @@
         ctx.stroke();
         return ctx.getImageData(0, 0, 96, 96);
     }
+    function spriteAmphibious(unverified) {
+        const canvas=document.createElement("canvas");
+        canvas.width=96;canvas.height=96;
+        const ctx=canvas.getContext("2d");
+        if(!ctx) throw new Error("Canvas 2D context is unavailable");
+        ctx.scale(2,2);
+        // North-up top view: a yellow bus body, dark windshield and four
+        // wheels, legible at the same scale as the vessel sprites.
+        ctx.fillStyle="#101924";
+        for(const y of [13,29]){
+            ctx.fillRect(13,y,5,7);ctx.fillRect(30,y,5,7);
+        }
+        ctx.fillStyle=unverified?"#d19b67":"#ffd545";
+        ctx.strokeStyle=unverified?"#ffae75":"#091b2a";
+        ctx.lineWidth=unverified?2.8:1.6;
+        ctx.beginPath();
+        ctx.moveTo(20,6);ctx.lineTo(28,6);
+        ctx.quadraticCurveTo(32,6,32,12);ctx.lineTo(32,38);
+        ctx.quadraticCurveTo(32,42,28,42);ctx.lineTo(20,42);
+        ctx.quadraticCurveTo(16,42,16,38);ctx.lineTo(16,12);
+        ctx.quadraticCurveTo(16,6,20,6);ctx.closePath();
+        ctx.fill();ctx.stroke();
+        ctx.fillStyle="#27465c";ctx.fillRect(18,10,12,7);
+        ctx.fillRect(18,22,3,14);ctx.fillRect(27,22,3,14);
+        ctx.fillStyle="#f1f5f8";ctx.fillRect(18,7.5,3,2);ctx.fillRect(27,7.5,3,2);
+        return ctx.getImageData(0,0,96,96);
+    }
     function spriteOffshore(profile,unverified) {
         // Upright fixed-installation symbols, not ship arrows.
         const canvas=document.createElement("canvas");
@@ -1926,6 +1989,10 @@
                     spriteHelicopter(noCourse,color), {pixelRatio:2});
             }
         }
+        for(const unverified of [false,true]){
+            map.addImage("sdrcc-amphibious"+(unverified?"-unverified":""),
+                spriteAmphibious(unverified),{pixelRatio:2});
+        }
         // AIS class 10 is a reported helicopter target, not a ship:
         // use the same rotor silhouette, in the established AIS class colour.
         map.addImage("sdrcc-ais-helicopter",
@@ -1938,10 +2005,12 @@
         map.addLayer({
             id:"sdrcc-ais-hull-fill", type:"fill", source:"sdrcc-ais-hulls",
             minzoom:HULL_MIN_ZOOM,
+            filter:["!=",["get","render_profile"],"amphibious"],
             paint:{
                 // Dark hull shape; unverified AIS has a warm dark tint.
                 "fill-color":["case",
                     ["==", ["get", "validation_state"], "unverified"], "#532e2a",
+                    ["==", ["get", "render_profile"], "amphibious"], "#ffd545",
                     "#101927"],
                 "fill-opacity":["case", ["get", "position_stale"], 0.65, 0.93],
             },
@@ -1949,6 +2018,7 @@
         map.addLayer({
             id:"sdrcc-ais-hull-border", type:"line", source:"sdrcc-ais-hulls",
             minzoom:HULL_MIN_ZOOM,
+            filter:["!=",["get","render_profile"],"amphibious"],
             paint:{
                 "line-color": ["case",
                     ["==", ["get", "validation_state"], "unverified"], "#ffae75",
@@ -1968,6 +2038,7 @@
                     ["==", ["get", "render_profile"], "rigel"], "#121820",
                     ["==", ["get", "render_profile"], "police"], "#153f6b",
                     ["==", ["get", "render_profile"], "watertaxi"], "#11161c",
+                    ["==", ["get", "render_profile"], "amphibious"], "#d7a928",
                     ["==", ["get", "render_profile"], "krve"], "#20272e",
                     ["==", ["get", "render_profile"], "port_authority"], "#1d4c79",
                     ["==", ["get", "render_profile"], "pleasure"], "#29475b",
@@ -2100,6 +2171,8 @@
                     "police-lightbar","#198aff",
                     "watertaxi-cabin","#161d24","watertaxi-roof","#ffd31a",
                     "watertaxi-stripe","#ffe02a","watertaxi-window","#87bdd2",
+                    "amphibious-cabin","#ffd545","amphibious-roof","#f3bd2b",
+                    "amphibious-window","#294b62","amphibious-wheel","#101924",
                     "krve-workdeck","#333941","krve-cabin","#e8eef1",
                     "krve-roof","#ee9c19","krve-fender","#f8bf1e",
                     "krve-windows","#38677b","krve-mooring-gear","#414953",

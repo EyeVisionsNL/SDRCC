@@ -165,18 +165,39 @@ def area_class(index,point,budget=None):
     return "water" if water else "land" if land else None
 
 
+def amphibious_context(points,index,budget=None):
+    """Positive geometry only; unknown/partial coverage is not land."""
+    if not index or not points or not all(len(p)>7 and p[7]=="amphibious" for p in points):
+        return None
+    try:
+        classes=[area_class(index,p,budget) for p in points]
+    except (OSError,ValueError,TypeError,KeyError,OverflowError):
+        # Geometry faults must not interrupt motion or course monitoring.
+        return None
+    if all(c=="land" for c in classes):
+        return "amphibious_land"
+    if all(c in ("land","water") for c in classes) and classes[0]!=classes[-1]:
+        return "amphibious_transition"
+    return None
+
+
+def amphibious_detail(context):
+    return ("amphibious vehicle; mapped land movement" if context=="amphibious_land"
+            else "amphibious vehicle; observed mapped land/water transition")
+
+
 def land_track(points,index,budget=None):
     if not index or len(points)<3:
-        return None,False
+        return None,False,[]
     segment=points[-3:]
     if (segment[-1][0]-segment[0][0]<90 or not all(sane_leg(a,b) for a,b in zip(segment,segment[1:]))):
-        return None,False
+        return None,False,[]
     classes=[area_class(index,p,budget) for p in segment]
     comparable=all(c is not None for c in classes)
     if classes==["land"]*3 and distance(segment[0],segment[-1])>=150:
         return (segment[0],segment[-1],
-                f"3 distinct moving AIS positions inside mapped land-use areas; displacement {distance(segment[0],segment[-1]):.0f} m over {(segment[-1][0]-segment[0][0]):.0f} s; transport or data error possible"),True
-    return None,comparable
+                f"3 distinct moving AIS positions inside mapped land-use areas; displacement {distance(segment[0],segment[-1]):.0f} m over {(segment[-1][0]-segment[0][0]):.0f} s; transport or data error possible"),True,classes
+    return None,comparable,classes
 
 
 def stop_sequences(points,now):
@@ -322,6 +343,7 @@ def checks(previous,history,observations,now,maps=None,geography=None):
     maps=maps or {}
     hits={r:{} for r in RULES}
     eligible={r:0 for r in RULES}
+    informational={r:{} for r in RULES}
     stops={}
     moving_tracks=0
     known_area=0
@@ -330,6 +352,20 @@ def checks(previous,history,observations,now,maps=None,geography=None):
     def add(rule,ident,match):
         first,last,detail=match
         hits[rule][ident]=evidence(ident,first,last,detail)
+    def add_info(rule,ident,match,context):
+        first,last,detail=match
+        informational[rule][ident]=dict(evidence(ident,first,last,
+            detail+"; "+amphibious_detail(context)),classification=context,
+            service_type="Amphibious vehicle")
+    def add_turn(rule,ident,match,points):
+        segment=[p for p in points if match[0][0]<=p[0]<=match[1][0]]
+        context=amphibious_context(segment,maps.get("areas"),area_budget)
+        # Repeated/circular patterns remain warnings if any water or
+        # unknown geometry is involved, unlike isolated road manoeuvres.
+        if context=="amphibious_land":
+            add_info(rule,ident,match,context)
+        else:
+            add(rule,ident,match)
     order=sorted((observations or {}).items())
     if order:
         # Rotate the first examined identity between minute observations,
@@ -360,16 +396,24 @@ def checks(previous,history,observations,now,maps=None,geography=None):
         if len(points)-continuous>=11 and points[-1][0]-points[continuous][0]>=480:
             eligible["ais_persistent_turn"]+=1
             if (match:=circular(points)):
-                add("ais_persistent_turn",ident,match)
+                add_turn("ais_persistent_turn",ident,match,points)
         if len(points)>=6 and all(valid_legs[-5:]):
             eligible["ais_erratic_course"]+=1
             if (match:=erratic(points)):
-                add("ais_erratic_course",ident,match)
+                add_turn("ais_erratic_course",ident,match,points)
         if maps.get("areas"):
-            match,comparable=land_track(points,maps["areas"],area_budget)
+            match,comparable,classes=land_track(points,maps["areas"],area_budget)
             eligible["ais_land_track"]+=int(comparable)
+            is_amphibious=len(points)>=3 and all(len(p)>7 and p[7]=="amphibious" for p in points[-3:])
             if match:
-                add("ais_land_track",ident,match)
+                if is_amphibious:
+                    add_info("ais_land_track",ident,match,"amphibious_land")
+                else:
+                    add("ais_land_track",ident,match)
+            elif (is_amphibious and comparable and classes[0]!=classes[-1]
+                    and distance(points[-3],points[-1])>=150):
+                add_info("ais_land_track",ident,(points[-3],points[-1],
+                    "3 distinct moving AIS reports; mapped land/water transition"),"amphibious_transition")
         if maps and stop:
             match,comparable=structure(stop,maps,geography,structure_budget)
             eligible["ais_structure_contact"]+=int(comparable)
@@ -448,4 +492,10 @@ def checks(previous,history,observations,now,maps=None,geography=None):
                      rule=="ais_structure_contact" and not maps)
             output[rule]={"state":"unknown","detail":"Mapped geometry unavailable or paused; no reliable assessment" if missing else
                           "Waiting for sufficient distinct fresh reports and applicable map/traffic context"}
+        info=list(informational[rule].values())
+        if info:
+            output[rule]["manoeuvre_examples"]=info[:LIMIT]
+            output[rule]["manoeuvre_counts"]={kind:sum(e["classification"]==kind for e in info)
+                for kind in ("amphibious_land","amphibious_transition")}
+            output[rule]["detail"]+=f" {len(info)} amphibious vehicle context observation(s), information only; not verified safe."
     return output

@@ -147,6 +147,29 @@ _POLICE_NAME_RE = re.compile(r"\b(?:WATERPOLITIE|POLITIE|POLICE)\b", re.I)
 _POLICE_P_NUMBER_RE = re.compile(r"^P[ -]?\d{1,2}(?:$|[ -])", re.I)
 # MSTX 12, MSTX12, MSTX-13 are local high-speed water taxis.
 _WATERTAXI_NAME_RE = re.compile(r"^MSTX(?=$|[\s._/-]|\d)", re.I)
+# Operator-supplied amphibious fleet identities. Match a known MMSI,
+# accepting missing static fields but never explicit conflicting identifiers.
+_AMPHIBIOUS_FLEET = {
+    "244690547": ("SPLASHTOURS1", "02332751", "PE6418"),
+    "244750342": ("FLOATINGDUTCHMAN", "02332846", "PB4872"),
+    "244005089": ("SPLASHTOURS3", "02336180", "PE6656"),
+}
+
+
+def amphibious_identity(name, mmsi, eni="", callsign=""):
+    ident=str(mmsi or "").strip().removesuffix(".0")
+    known=_AMPHIBIOUS_FLEET.get(ident)
+    if known is None:
+        return False
+    normalize=lambda value: re.sub(r"[^A-Z0-9]","",str(value or "").upper())
+    label=normalize(name)
+    reported_eni=str(eni or "").strip().removesuffix(".0")
+    call=normalize(callsign)
+    return (label in ("",ident,known[0])
+            and (not reported_eni.strip("0") or reported_eni.zfill(8)==known[1])
+            and (not call or call==known[2]))
+
+
 # Koninklijke Roeiers Vereeniging Eendracht: KRVE 65 / K.R.V.E. 62.
 # Their HSC craft differ from MSTX water taxis in cabin and fender shape.
 _KRVE_NAME_RE = re.compile(r"^K\.?R\.?V\.?E\.?(?=$|[\s._/-]|\d)", re.I)
@@ -262,6 +285,11 @@ def display_profile(name: str, shiptype: int | None, shipclass: int | None,
     # A real ship's reported type takes priority over suggestive short names.
     if shiptype == 55 and not is_station:
         return "police"
+    if (not fixed_evidence and shipclass not in (2, 6, 8, 9, 10, 13)
+            and (shiptype in (None, 0, 90, 99, 1900, 1920, 8440, 8441, 8443, 8444, 8445, 8446)
+                 or shiptype is not None and (40 <= shiptype <= 49 or 60 <= shiptype <= 69))
+            and amphibious_identity(label,mmsi,eni,callsign)):
+        return "amphibious"
     if not fixed_evidence:
         is_hsc = (shipclass == 7 or shiptype == 1900
                   or (shiptype is not None and 40 <= shiptype <= 49))
@@ -599,12 +627,28 @@ def vessels(payload: Any) -> list[dict]:
                 hull_heading = course if course is not None else 0.0
             hull_bearing_approximate = heading is None
             has_hull = True
+        # The bus illustration must remain explicitly approximate when AIS
+        # antenna offsets are absent. Real raw offsets are separately used
+        # by the hazard observer, never these drawing dimensions.
+        if profile == "amphibious" and not has_hull:
+            if to_bow is None:
+                sketch_length = length if length is not None and 5 <= length <= 25 else 12.0
+                sketch_beam = beam if beam is not None and 2 <= beam <= 5 else 2.6
+                to_bow = to_stern = sketch_length / 2
+                to_port = to_starboard = sketch_beam / 2
+                length, beam = sketch_length, sketch_beam
+                hull_geometry_source = "Illustrative amphibious bus; AIS antenna offsets unavailable"
+            if hull_heading is None:
+                hull_heading = course if course is not None else 0.0
+            hull_bearing_approximate = heading is None
+            has_hull = True
         selected.append({
             "type": "ais", "id": mmsi, "name": name,
             "render_profile": profile,
             "is_offshore_structure": profile in ("offshore_wtg", "offshore_platform"),
-            "special_profile_evidence": (special[1] if special is not None
-                                         and profile == special[0] else None),
+            "special_profile_evidence": ("Operator-supplied amphibious fleet identity (MMSI)"
+                                         if profile == "amphibious" else
+                                         special[1] if special is not None and profile == special[0] else None),
             "callsign": callsign, "lon": pos[0], "lat": pos[1],
             "validation_state": validation_state,
             "position_stale": position_stale,
