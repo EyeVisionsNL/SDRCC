@@ -147,6 +147,42 @@ const root = path.join(__dirname, "..");
   assert(ui.includes("Reception · latest minute sample vs historical comparison"));
   assert(ui.includes("Maritime Behaviour Awareness · current observation window"));
   assert(ui.includes("Informational manoeuvre examples"));
+  {
+    // Execute the real behaviour table block with both information classes.
+    const block=ui.slice(ui.indexOf("    const course=data.checks?.ais_course||{};"),ui.indexOf("    const behaviour=data.manoeuvre_learning;"));
+    const tables={};
+    const example={name:"JAMES COOK",mmsi:"244710118",measurement:"Measured ground track",
+      service_type:"Sightseeing / Tour vessel",first_report_utc:"start",confirm_report_utc:"end"};
+    new Function("data","detailTable","localHealthTime",block)({status:"monitoring",checks:{
+      ais_course:{manoeuvre_counts:{sightseeing_course_change:1},manoeuvre_examples:[{...example,classification:"sightseeing_course_change"}]},
+      ais_loop:{manoeuvre_counts:{sightseeing_loop:1},manoeuvre_examples:[{...example,classification:"sightseeing_loop"}]}
+    }},(title,headers,rows)=>{tables[title]=rows;},x=>x);
+    const counts=tables["Maritime Behaviour Awareness · current observation window"];
+    assert(counts.some(row=>row[0]==="Sightseeing sharp turn (information only)"&&row[1]===1));
+    assert(counts.some(row=>row[0]==="Sightseeing single loop (information only)"&&row[1]===1));
+    const examples=tables["Informational manoeuvre examples"];
+    assert(examples.some(row=>row[1]==="Sightseeing sharp turn (information only) · Sightseeing / Tour vessel"));
+    assert(examples.some(row=>row[1]==="Sightseeing single loop (information only) · Sightseeing / Tour vessel"));
+  }
+
+  {
+    const block=ui.slice(ui.indexOf("    const course=data.checks?.ais_course||{};"),ui.indexOf("    const behaviour=data.manoeuvre_learning;"));
+    const tables={};
+    const example={name:"BLANKENBURG",mmsi:"244191618",measurement:"Observed ferry movement",
+      service_type:"Inland crossing ferry",first_report_utc:"start",confirm_report_utc:"end"};
+    const course={ferry_berth_turn:1,ferry_reverse:1,ferry_repeated_crossing:1};
+    const motion={ferry_berth_stop:1,ferry_waiting:1};
+    const labels=["Ferry turn near landing","Ferry reverse motion","Repeated ferry crossing","Ferry stop near landing","Possible ferry waiting for traffic"];
+    new Function("data","detailTable","localHealthTime",block)({status:"monitoring",checks:{
+      ais_course:{manoeuvre_counts:course,manoeuvre_examples:Object.keys(course).map(classification=>({...example,classification}))},
+      ais_motion:{manoeuvre_counts:motion,manoeuvre_examples:Object.keys(motion).map(classification=>({...example,classification}))}
+    }},(title,headers,rows)=>{tables[title]=rows;},x=>x);
+    for(const label of labels){
+      assert(tables["Maritime Behaviour Awareness · current observation window"].some(row=>row[0]===label&&row[1]===1),label);
+      assert(tables["Informational manoeuvre examples"].some(row=>row[1]===label+" · Inland crossing ferry"),label);
+    }
+  }
+
   assert(ui.includes("Possible traffic avoidance"));
   assert(ui.includes("Maritime Hazard Awareness"));
   assert(ui.includes("ai-hazard-table"));

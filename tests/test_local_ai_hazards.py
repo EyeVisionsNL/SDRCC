@@ -467,6 +467,71 @@ class HazardDetectionTests(unittest.TestCase):
         self.assertEqual(evaluate(straight)[0]["ais_persistent_turn"]["state"],"ok")
         self.assertEqual(evaluate(straight)[0]["ais_erratic_course"]["state"],"ok")
 
+    def test_amphibious_land_water_and_unknown_policy(self):
+        land=geom.Index([rectangle("Mapped land use",-1000,-1000,1000,1000)])
+        water=geom.Index([rectangle("Mapped water",-1000,-1000,1000,1000)])
+        both=geom.Index([rectangle("Mapped land use",-1000,-1000,1000,1000),
+                         rectangle("Mapped water",50,-1000,1000,1000)])
+        def run_course(rows,areas):
+            history={}
+            for report in rows:
+                check,history=anomaly.navigation_checks(history,{ID:report},report[0],areas=areas)
+            return check["ais_course"]
+        def run_motion(rows,areas):
+            previous,pending={},{}
+            for report in rows:
+                check,previous,pending=anomaly.motion_check(previous,pending,{ID:report},report[0],areas=areas)
+            return check
+        def run_land(rows,areas):
+            return evaluate(rows,{"areas":areas})[0]["ais_land_track"]
+        # Three real ground legs and reported turn (not an invented position).
+        turn=[point(100,-200,-200,8,0,profile="amphibious"),
+              point(160,-200,0,8,90,profile="amphibious"),
+              point(220,0,0,8,90,profile="amphibious")]
+        transition=[point(100,-200,-200,8,0,profile="amphibious"),
+                    point(160,-200,0,8,90,profile="amphibious"),
+                    point(220,100,0,8,90,profile="amphibious")]
+        self.assertEqual(run_course(turn,land)["state"],"ok")
+        self.assertEqual(run_course(turn,land)["manoeuvre_counts"]["amphibious_land"],1)
+        self.assertEqual(run_course(transition,both)["manoeuvre_counts"]["amphibious_transition"],1)
+        self.assertEqual(run_course(turn,water)["state"],"bad")
+        self.assertEqual(run_course(turn,None)["state"],"bad")
+        self.assertEqual(run_land(turn,land)["state"],"ok")
+        self.assertEqual(run_land(turn,land)["manoeuvre_counts"]["amphibious_land"],1)
+        self.assertEqual(run_land(transition,both)["manoeuvre_counts"]["amphibious_transition"],1)
+        cargo=[(*p[:7],"cargo",p[8]) for p in turn]
+        self.assertEqual(run_land(cargo,land)["state"],"bad")
+        self.assertEqual(run_course(cargo,land)["state"],"bad")
+        taxi=stop(profile="amphibious")
+        self.assertEqual(run_motion(taxi,land)["state"],"ok")
+        self.assertEqual(run_motion(taxi,land)["manoeuvre_counts"]["amphibious_land"],1)
+        self.assertEqual(run_motion(taxi,water)["state"],"bad")
+        self.assertEqual(run_motion(taxi,None)["state"],"bad")
+        # A confirmed road-to-water transition may downgrade the speed
+        # observation; an unknown area or an unreadable index never does.
+        ramp=geom.Index([rectangle("Mapped land use",-1000,-1000,1000,1000),
+                         rectangle("Mapped water",-1000,-1000,-140,1000)])
+        self.assertEqual(run_motion(taxi,ramp)["manoeuvre_counts"]["amphibious_transition"],1)
+        class BrokenIndex:
+            def near(self,*args):
+                raise OSError("map unavailable")
+        self.assertEqual(run_motion(taxi,BrokenIndex())["state"],"bad")
+        self.assertEqual(run_course(turn,BrokenIndex())["state"],"bad")
+        # No class exception for inconsistent position-implied movement.
+        rows=[point(100,0,0,8,90,profile="amphibious"),
+              point(160,4000,0,8,90,profile="amphibious"),
+              point(220,8000,0,8,90,profile="amphibious")]
+        checks,history={},{}
+        for report in rows:
+            checks,history=anomaly.navigation_checks(history,{ID:report},report[0],areas=land)
+        self.assertEqual(checks["ais_consistency"]["state"],"bad")
+        # A map-water veto must not be bypassed by overlapping land.
+        overlap=geom.Index([rectangle("Mapped land use",-1000,-1000,1000,1000),
+                            rectangle("Mapped water",-1000,-1000,1000,1000)])
+        self.assertEqual(run_motion(taxi,overlap)["state"],"bad")
+        self.assertEqual(evaluate(taxi,{"areas":water,"structures":geom.Index([shape("Bridge pier",[(5,0)])])})[0]["ais_structure_contact"]["state"],"bad")
+        self.assertEqual(evaluate(taxi,{"areas":water},other=stop("PEER",east=False,offset=15))[0]["ais_vessel_contact"]["state"],"bad")
+
     def test_water_taxi_course_information_does_not_disable_hazards(self):
         circles=[]
         for i in range(13):
@@ -501,6 +566,29 @@ class HazardDetectionTests(unittest.TestCase):
         self.assertEqual(motion["manoeuvre_counts"]["water_taxi_speed_drop"],1)
         self.assertEqual(evaluate(mixed,{"structures":geom.Index([shape("Bridge pier",[(5,0)])])})[0]["ais_structure_contact"]["state"],"bad")
         self.assertEqual(evaluate(mixed,other=stop("PEER",east=False,offset=15))[0]["ais_vessel_contact"]["state"],"bad")
+
+    def test_crossing_ferry_context_does_not_disable_independent_hazards(self):
+        ferry=[(*p,True) for p in stop("BLANKENBURG",profile="ferry")]
+        terminal=zones.Context([{"kind":"Ferry terminal","name":"Landing","lat":LAT,"lon":LON}])
+        previous,pending,nav={},{},{}
+        for report in ferry:
+            _,nav=anomaly.navigation_checks(nav,{ID:report},report[0])
+            motion,previous,pending=anomaly.motion_check(previous,pending,{ID:report},report[0],
+                                                         geography=terminal,traffic_history=nav)
+        self.assertEqual(motion["state"],"ok")
+        self.assertEqual(motion["manoeuvre_counts"]["ferry_berth_stop"],1)
+        # A pier and independently corroborated paired stop remain warnings,
+        # even when the ferry stop itself has an informational classification.
+        self.assertEqual(evaluate(ferry,{"structures":geom.Index([shape("Bridge pier",[(5,0)])])},geography=terminal)[0]["ais_structure_contact"]["state"],"bad")
+        self.assertEqual(evaluate(ferry,other=stop("PEER",east=False,offset=15),geography=terminal)[0]["ais_vessel_contact"]["state"],"bad")
+        zigzag=[];x=y=0
+        for i,course in enumerate((0,90,0,90,0,90)):
+            zigzag.append((*point(100+60*i,x,y,8,course,profile="ferry"),True))
+            x+=200*math.sin(math.radians(course));y+=200*math.cos(math.radians(course))
+        self.assertEqual(evaluate(zigzag)[0]["ais_erratic_course"]["state"],"bad")
+        land=rectangle("Mapped land use",-500,-500,500,500)
+        rows=[(*point(100+i*60,-200+i*200,0,profile="ferry"),True) for i in range(3)]
+        self.assertEqual(evaluate(rows,{"areas":geom.Index([land])})[0]["ais_land_track"]["state"],"bad")
 
     def test_land_observed_positions_not_interpolated_crossing(self):
         land=rectangle("Mapped land use",-500,-500,500,500)

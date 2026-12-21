@@ -8,6 +8,27 @@ from core import traffic_map
 
 
 class TrafficMapTests(unittest.TestCase):
+    def test_amphibious_vehicle_profile_and_illustrative_geometry(self):
+        fleet=(("SPLASHTOURS 1","244690547","02332751","PE6418"),
+               ("FLOATING DUTCHMAN","244750342","02332846","PB4872"),
+               ("SPLASH TOURS 3","244005089","02336180","PE6656"))
+        for name,mmsi,eni,callsign in fleet:
+            self.assertEqual(traffic_map.display_profile(name,60,4,mmsi=mmsi,eni=eni,callsign=callsign),"amphibious")
+            self.assertEqual(traffic_map.display_profile(mmsi,60,4,mmsi=mmsi),"amphibious")
+            self.assertNotEqual(traffic_map.display_profile(name,60,4,mmsi="244123456"),"amphibious")
+            self.assertNotEqual(traffic_map.display_profile("OTHER SHIP",60,4,mmsi=mmsi),"amphibious")
+            self.assertNotEqual(traffic_map.display_profile(name,60,4,mmsi=mmsi,eni="99999999"),"amphibious")
+            self.assertNotEqual(traffic_map.display_profile(name,60,4,mmsi=mmsi,callsign="OTHER"),"amphibious")
+            for kind,cls in ((70,2),(55,5),(60,12),(60,10)):
+                self.assertNotEqual(traffic_map.display_profile(name,kind,cls,mmsi=mmsi),"amphibious")
+        vessel=traffic_map.vessels([{"mmsi":"244005089","shipname":"SPLASH TOURS 3",
+              "shiptype":60,"shipclass":4,"lat":51.9,"lon":4.3,"speed":7,
+              "cog":100,"validated":1,"last_signal":0}])[0]
+        self.assertEqual(vessel["render_profile"],"amphibious")
+        self.assertTrue(vessel["hull_available"])
+        self.assertIn("Illustrative amphibious",vessel["hull_geometry_source"])
+        self.assertEqual(vessel["hull_heading"],100)
+
     def test_ais_90_99_verified_special_ship_registry(self):
         # DOF identifies SKANDI CALEDONIA as a platform supply vessel.
         self.assertEqual(traffic_map.special_ship_match(

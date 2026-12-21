@@ -1,0 +1,3 @@
+# SDRCC 0.80.84 – authenticated mobile iframe repair
+
+Bridge Display previously applied X-Frame-Options DENY to every dynamic response, including the logged-in mobile application's Map Lab 3D and Intelligence iframes. Allow only the two exact authenticated same-origin embed variants using SAMEORIGIN and CSP frame-ancestors 'self'. Other dynamic responses retain DENY and frame-ancestors 'none'. Authentication, anonymous read-only access and cross-origin write rejection remain unchanged. No APK or decoder upgrade required. Regression tests exercise actual mobile iframe URLs, anonymous redirects and unrelated protected pages.
