@@ -165,6 +165,24 @@ const root = path.join(__dirname, "..");
     assert(examples.some(row=>row[1]==="Sightseeing single loop (information only) · Sightseeing / Tour vessel"));
   }
 
+  {
+    const block=ui.slice(ui.indexOf("    const course=data.checks?.ais_course||{};"),ui.indexOf("    const behaviour=data.manoeuvre_learning;"));
+    const tables={};
+    const example={name:"BLANKENBURG",mmsi:"244191618",measurement:"Observed ferry movement",
+      service_type:"Inland crossing ferry",first_report_utc:"start",confirm_report_utc:"end"};
+    const course={ferry_berth_turn:1,ferry_reverse:1,ferry_repeated_crossing:1};
+    const motion={ferry_berth_stop:1,ferry_waiting:1};
+    const labels=["Ferry turn near landing","Ferry reverse motion","Repeated ferry crossing","Ferry stop near landing","Possible ferry waiting for traffic"];
+    new Function("data","detailTable","localHealthTime",block)({status:"monitoring",checks:{
+      ais_course:{manoeuvre_counts:course,manoeuvre_examples:Object.keys(course).map(classification=>({...example,classification}))},
+      ais_motion:{manoeuvre_counts:motion,manoeuvre_examples:Object.keys(motion).map(classification=>({...example,classification}))}
+    }},(title,headers,rows)=>{tables[title]=rows;},x=>x);
+    for(const label of labels){
+      assert(tables["Maritime Behaviour Awareness · current observation window"].some(row=>row[0]===label&&row[1]===1),label);
+      assert(tables["Informational manoeuvre examples"].some(row=>row[1]===label+" · Inland crossing ferry"),label);
+    }
+  }
+
   assert(ui.includes("Possible traffic avoidance"));
   assert(ui.includes("Maritime Hazard Awareness"));
   assert(ui.includes("ai-hazard-table"));

@@ -567,6 +567,29 @@ class HazardDetectionTests(unittest.TestCase):
         self.assertEqual(evaluate(mixed,{"structures":geom.Index([shape("Bridge pier",[(5,0)])])})[0]["ais_structure_contact"]["state"],"bad")
         self.assertEqual(evaluate(mixed,other=stop("PEER",east=False,offset=15))[0]["ais_vessel_contact"]["state"],"bad")
 
+    def test_crossing_ferry_context_does_not_disable_independent_hazards(self):
+        ferry=[(*p,True) for p in stop("BLANKENBURG",profile="ferry")]
+        terminal=zones.Context([{"kind":"Ferry terminal","name":"Landing","lat":LAT,"lon":LON}])
+        previous,pending,nav={},{},{}
+        for report in ferry:
+            _,nav=anomaly.navigation_checks(nav,{ID:report},report[0])
+            motion,previous,pending=anomaly.motion_check(previous,pending,{ID:report},report[0],
+                                                         geography=terminal,traffic_history=nav)
+        self.assertEqual(motion["state"],"ok")
+        self.assertEqual(motion["manoeuvre_counts"]["ferry_berth_stop"],1)
+        # A pier and independently corroborated paired stop remain warnings,
+        # even when the ferry stop itself has an informational classification.
+        self.assertEqual(evaluate(ferry,{"structures":geom.Index([shape("Bridge pier",[(5,0)])])},geography=terminal)[0]["ais_structure_contact"]["state"],"bad")
+        self.assertEqual(evaluate(ferry,other=stop("PEER",east=False,offset=15),geography=terminal)[0]["ais_vessel_contact"]["state"],"bad")
+        zigzag=[];x=y=0
+        for i,course in enumerate((0,90,0,90,0,90)):
+            zigzag.append((*point(100+60*i,x,y,8,course,profile="ferry"),True))
+            x+=200*math.sin(math.radians(course));y+=200*math.cos(math.radians(course))
+        self.assertEqual(evaluate(zigzag)[0]["ais_erratic_course"]["state"],"bad")
+        land=rectangle("Mapped land use",-500,-500,500,500)
+        rows=[(*point(100+i*60,-200+i*200,0,profile="ferry"),True) for i in range(3)]
+        self.assertEqual(evaluate(rows,{"areas":geom.Index([land])})[0]["ais_land_track"]["state"],"bad")
+
     def test_land_observed_positions_not_interpolated_crossing(self):
         land=rectangle("Mapped land use",-500,-500,500,500)
         rows=[point(100+i*60,-200+i*200,0) for i in range(3)]

@@ -1486,3 +1486,110 @@ class AnomalyTests(unittest.TestCase):
             self.assertIn("Queued",emergency_monitor.publish_station_anomaly(event))
             self.assertEqual(client.publish.call_args.args[0],"sdrcc/intelligence/anomalies")
             self.assertFalse(client.publish.call_args.kwargs["retain"])
+
+    def test_crossing_ferry_identity_and_guardrails(self):
+        def observe(mmsi,name,kind=60,length=52,**extra):
+            row=dict(mmsi=mmsi,shipname=name,shiptype=kind,length=length,
+                     lat=51.9,lon=4.3,speed=6,cog=90,validated=1,last_signal=0)
+            row.update(extra)
+            points=anomaly.motion_observations([row],100,navigation=True,traffic_context=True)
+            return anomaly.crossing_ferry(points.get(mmsi,()))
+        self.assertEqual(len(anomaly.CROSSING_FERRY_FLEET),24)
+        for ident,names in anomaly.CROSSING_FERRY_FLEET.items():
+            self.assertTrue(observe(ident,names[0]))
+        self.assertTrue(observe("244191618","BLANKENBURG"))
+        self.assertTrue(observe("244000001","LOCAL FERRY",8441))
+        self.assertTrue(observe("244000001","LOCAL FERRY",60,inland_shiptype=8441))
+        self.assertFalse(observe("244000001","BLANKENBURG"))
+        self.assertFalse(observe("244191618","OTHER VESSEL"))
+        self.assertFalse(observe("244191618","BLANKENBURG",70))
+        self.assertFalse(observe("244000001","LARGE FERRY",8441,length=180))
+        self.assertFalse(observe("244191618","BLANKENBURG",validated=0))
+
+    @staticmethod
+    def ferry_point(t,sog,cog,x,y=0,heading=90,profile="ferry",marked=True):
+        import math
+        return (t,sog,cog,51.9+y/111195,4.3+x/(111195*math.cos(math.radians(51.9))),
+                "BLANKENBURG",heading,profile,None,marked)
+
+    def test_crossing_ferry_turn_requires_observed_context(self):
+        from core import local_ai_zones as zones
+        p=self.ferry_point
+        ident="244191618"
+        def run(rows,geo=None):
+            h={}
+            for point in rows:
+                checks,h=anomaly.navigation_checks(h,{ident:point},point[0],geography=geo)
+            return checks
+        turn=[p(100,7,90,0),p(160,7,0,180),p(220,7,0,180,180)]
+        mapped=zones.Context([{"kind":"Ferry terminal","name":"Landing","lat":turn[1][3],"lon":turn[1][4]}])
+        self.assertEqual(run(turn,mapped)["ais_course"]["manoeuvre_counts"]["ferry_berth_turn"],1)
+        self.assertEqual(run(turn)["ais_course"]["state"],"bad")
+        self.assertEqual(run(turn[:2]+[p(220,7,0,360)],mapped)["ais_course"]["state"],"bad")
+        reverse=[p(100,7,90,0),p(160,7,270,180),p(220,7,270,0)]
+        self.assertEqual(run(reverse)["ais_course"]["manoeuvre_counts"]["ferry_reverse"],1)
+        no_heading=[q[:6]+(None,)+q[7:] for q in reverse]
+        self.assertEqual(run(no_heading)["ais_course"]["state"],"bad")
+        broken=reverse+[p(280,5,90,40000),p(340,5,90,80000)]
+        checks=run(broken)
+        self.assertEqual(checks["ais_consistency"]["state"],"bad")
+        self.assertEqual(checks["ais_course"]["state"],"bad")
+
+    def test_crossing_ferry_waiting_requires_passing_traffic(self):
+        p=self.ferry_point
+        ident,other="244191618","244000001"
+        subject=[p(100,8,90,0),p(145,0,90,130),p(190,0,90,130),p(235,0,90,130)]
+        peer=[p(100,12,0,230,-390,profile="cargo",marked=False),
+              p(145,12,0,230,-112,profile="cargo",marked=False),
+              p(190,12,0,230,166,profile="cargo",marked=False),
+              p(235,12,0,230,444,profile="cargo",marked=False)]
+        def run(peers,rows=subject):
+            previous,pending,nav={},{},{}
+            for i,point in enumerate(rows):
+                obs={ident:point}
+                if peers: obs[other]=peers[i]
+                _,nav=anomaly.navigation_checks(nav,obs,point[0])
+                check,previous,pending=anomaly.motion_check(previous,pending,{ident:point},point[0],traffic_history=nav)
+            return check
+        self.assertEqual(run(peer)["manoeuvre_counts"]["ferry_waiting"],1)
+        self.assertEqual(run([])["state"],"bad")
+        self.assertEqual(run(peer,subject[:-1]+[p(235,0,90,250)])["state"],"bad")
+        self.assertEqual(run([q[:7]+("passenger",)+q[8:] for q in peer])["state"],"bad")
+
+    def test_crossing_ferry_observed_round_trip(self):
+        p=self.ferry_point
+        ident="244191618"
+        rows=[p(100,0,90,0),p(160,0,90,0),p(220,4,90,100),
+              p(280,0,90,200),p(340,0,90,200),p(400,4,270,100),
+              p(460,0,270,0),p(520,0,270,0)]
+        def run(sequence):
+            route=anomaly.FerryRoutes()
+            h={}
+            for point in sequence:
+                checks,h=anomaly.navigation_checks(h,{ident:point},point[0],ferry_routes=route)
+            return checks
+        self.assertEqual(run(rows)["ais_course"]["manoeuvre_counts"]["ferry_repeated_crossing"],1)
+        self.assertEqual(run(rows[:5])["ais_course"].get("manoeuvre_counts",{}).get("ferry_repeated_crossing",0),0)
+        self.assertEqual(run(rows[:-2]+[p(460,0,270,500),p(520,0,270,500)])["ais_course"].get("manoeuvre_counts",{}).get("ferry_repeated_crossing",0),0)
+        self.assertEqual(run([q[:9]+(False,) for q in rows])["ais_course"].get("manoeuvre_counts",{}).get("ferry_repeated_crossing",0),0)
+
+    def test_crossing_route_endpoint_expires_and_never_uses_future_evidence(self):
+        p=self.ferry_point
+        ident="244191618"
+        routes=anomaly.FerryRoutes()
+        rows=[p(100,0,90,0),p(160,0,90,0),p(220,4,90,100),
+              p(280,0,90,200),p(340,0,90,200),p(400,4,270,100),
+              p(460,0,270,0),p(520,0,270,0)]
+        for row in rows:
+            routes.observe({ident:row},row[0])
+        self.assertIsNone(routes.near_endpoint(ident,rows[-1],500))
+        self.assertEqual(routes.near_endpoint(ident,rows[-1],600),"observed crossing endpoint 1")
+        routes.observe({},800)
+        self.assertEqual(routes.near_endpoint(ident,rows[-1],800),"observed crossing endpoint 1")
+        # A conflicting identity immediately removes context.
+        routes.observe({ident:p(900,0,90,0,marked=False)},900)
+        self.assertIsNone(routes.near_endpoint(ident,rows[-1],900))
+        for row in rows:
+            routes.observe({ident:row},row[0])
+        routes.observe({},8000)
+        self.assertIsNone(routes.near_endpoint(ident,rows[-1],8000))

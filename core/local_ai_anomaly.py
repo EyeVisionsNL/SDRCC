@@ -494,6 +494,51 @@ def sightseeing_track(ident,points):
     return bool(points) and all(len(p)>7 and sightseeing_identity(ident,p[5],p[7]) for p in points)
 
 
+# Regional inland crossing ferries; identity is context, never a whitelist.
+# Former/reserve vessels remain identifiable, not asserted to be in service.
+CROSSING_FERRY_FLEET={
+    "244191618":("BLANKENBURG",), "244615634":("JORINA",),
+    "244972020":("STAELDIEP",), "244750694":("VEERWEL",),
+    "244740452":("THEQUEENJACQUELINE",), "244750424":("AQUAFERRO",),
+    "244660501":("RHOONSCHEVEER",), "244780549":("PUTTER",),
+    "244650974":("STANTONIUS",), "244690672":("CHRISTINA",),
+    "244660890":("DRECHTSTEDEN2","DRECHTSTEDENII"), "244740887":("KINDERDIJK",),
+    "244030699":("VICEVERSA",), "244810665":("ESMERALDA",),
+    "244070253":("STADSCHOONHOVEN",), "244130927":("ZILVERSTAD",),
+    "244024762":("VEGOMOV","VEGOMO5"), "244183122":("DEBIESBOSCH",),
+    "244032344":("ALTENAVI","ALTENA6"), "244750274":("GORINCHEMVI","GORINCHEM6"),
+    "244750563":("GORINCHEMXI","GORINCHEM11"), "244393464":("GORINCHEMXII","GORINCHEM12"),
+    "244830746":("MRDSTRIKER",), "244750693":("MRDTRANSFER",),
+}
+CROSSING_FERRY_LABEL="Inland crossing ferry"
+
+
+def crossing_ferry_identity(vessel,profile):
+    ident=vessel["id"]
+    length=vessel.get("length_m")
+    kind=vessel.get("shiptype")
+    if (profile not in ("ferry","passenger","catamaran","vessel","pleasure")
+            or length is not None and length>80
+            or kind is not None and (70<=kind<=89 or kind in (30,31,32,33,34,35,51,52,55,58))):
+        return False
+    known=CROSSING_FERRY_FLEET.get(ident)
+    if known is not None:
+        label=re.sub(r"[^A-Z0-9]","",str(vessel.get("name") or "").upper()).removeprefix("MPS")
+        return label in ("",ident,*known)
+    # Only the explicit inland ferry code, never just AIS passenger type,
+    # name patterns or an inferred map hull. Exclude known tour identities.
+    return (ident not in SIGHTSEEING_FLEET and profile=="ferry"
+            and vessel.get("inland_type_code")==8441)
+
+
+def crossing_ferry(point):
+    return len(point)>9 and point[9] is True
+
+
+def ferry_track(*points):
+    return bool(points) and all(crossing_ferry(p) for p in points)
+
+
 def motion_observations(payload, now, *, navigation=False, traffic_context=False):
     from core import traffic_map, receiver_monitor
     from core.local_ai_maritime import finite, MAX_INPUT
@@ -527,7 +572,8 @@ def motion_observations(payload, now, *, navigation=False, traffic_context=False
         # if their ordinary map profile is normally context-only. Speed
         # observations still require the pre-existing MOTION_PROFILES.
         tour_navigation=navigation and sightseeing_identity(ident,vessel.get("name"),profile)
-        if ((profile not in profiles and not tour_navigation) or vessel.get("shipclass") in (9,10,11,12)
+        is_ferry=crossing_ferry_identity(vessel,profile)
+        if ((profile not in profiles and not tour_navigation and not (navigation and is_ferry)) or vessel.get("shipclass") in (9,10,11,12)
                 or vessel.get("shiptype") in (35,51,55,8442) or vessel.get("validation_state")!="verified"
                 or vessel.get("is_offshore_structure") or ident.startswith("99") or speed is None
                 or (vessel["lat"]==0 and vessel["lon"]==0)):
@@ -552,6 +598,8 @@ def motion_observations(payload, now, *, navigation=False, traffic_context=False
                     or not 5<=dims[0]+dims[1]<=450 or not 2<=dims[2]+dims[3]<=90):
                 dims=None
             observations[ident]=(stamp,speed,course,vessel["lat"],vessel["lon"],name if name!=ident else "",heading,profile,dims)
+            if is_ferry:
+                observations[ident]+=(True,)
         else:
             observations[ident]=(stamp,speed)
     return observations
@@ -613,7 +661,7 @@ def taxi_stop_candidate(old, point):
     return not bad and implied<=2*old[1]+2
 
 
-def motion_check(previous, pending, observations, now, geography=None, reviewed=None, approved=None, areas=None):
+def motion_check(previous, pending, observations, now, geography=None, reviewed=None, approved=None, areas=None, traffic_history=None, ferry_routes=None):
     """Compare measured report intervals, not an assumed instantaneous braking event."""
     if not observations:
         return result("unknown","No eligible fresh commercial AIS speed observations"),{},{}
@@ -621,7 +669,7 @@ def motion_check(previous, pending, observations, now, geography=None, reviewed=
     comparable=confirmed=waiting=0
     examples,info,known=[],[],[]
     counts={"possible_passenger_stop":0,"water_taxi_stop":0,"water_taxi_speed_drop":0,"speed_drop_long_interval":0,
-            "amphibious_land":0,"amphibious_transition":0}
+            "amphibious_land":0,"amphibious_transition":0,"ferry_berth_stop":0,"ferry_waiting":0}
     area_budget=hazards.WorkBudget(hazards.MAP_AREA_WORK)
     matched=0
     for ident,point in observations.items():
@@ -678,9 +726,24 @@ def motion_check(previous, pending, observations, now, geography=None, reviewed=
         if not evidence["name"]:
             evidence["name"]=next((p[5] for p in (first_low,underway) if len(p)>5 and p[5]),None)
         road_context=hazards.amphibious_context(amphibious_points,areas,area_budget)
+        ferry_detail=None
+        stop_points=[p for p in (traffic_history or {}).get(ident,()) if first_low[0]<=p[0]<=point[0]]
+        if (ferry_track(underway,first_low,point) and stable_stop(first_low,point)
+                and all(crossing_ferry(p) and p[1]<=.5 and stable_stop(first_low,p) for p in stop_points)
+                and underway[2] is not None and TrafficContext.aligned_leg(underway,first_low,underway[2])):
+            near=ferry_terminal(first_low,geography,ferry_routes,ident,underway[0])
+            if near and ferry_terminal(point,geography,ferry_routes,ident,underway[0])==near:
+                context="ferry_berth_stop"
+                ferry_detail="stable stop near "+near
+            elif traffic_history:
+                ferry_detail=ferry_waiting(ident,underway,first_low,point,traffic_history)
+                if ferry_detail:
+                    context="ferry_waiting"
         if road_context:
             context=road_context
             evidence["measurement"]=(detail+"; "+hazards.amphibious_detail(context))[:200]
+        elif ferry_detail:
+            evidence["measurement"]=(detail+"; "+ferry_detail)[:200]
         elif context=="possible_passenger_stop":
             terminal=geography.near(point,STOP_KINDS)
             evidence["measurement"]=(detail+f"; mapped {terminal['kind'].lower()} ({terminal['distance_m']} m)")[:200]
@@ -702,6 +765,8 @@ def motion_check(previous, pending, observations, now, geography=None, reviewed=
                 item=dict(evidence,classification=context)
                 if road_context:
                     item["service_type"]="Amphibious vehicle"
+                elif context in ("ferry_berth_stop","ferry_waiting"):
+                    item["service_type"]=CROSSING_FERRY_LABEL
                 elif taxi_seen:
                     item["service_type"]=PASSENGER_LABELS["watertaxi"]
                 elif passenger_service(point):
@@ -901,6 +966,161 @@ MANOEUVRE_FEEDBACK_RULES=("ais_motion","ais_course","ais_loop")
 MANOEUVRE_GRID=200  # 0.005-degree cells; no exact location or track persisted.
 
 
+def ferry_terminal(point,geography,routes,ident,before):
+    if geography:
+        mapped=geography.near(point,STOP_KINDS)
+        if mapped and mapped["distance_m"]<=75:
+            return f"mapped {mapped['kind'].lower()}: {mapped['name']}"
+    if routes:
+        return routes.near_endpoint(ident,point,before)
+    return None
+
+
+def ferry_turn(ident,a,b,c,geography,routes):
+    if (not ferry_track(a,b,c) or max(p[1] for p in (a,b,c))>8
+            or not TrafficContext.aligned_leg(a,b,a[2]) or not TrafficContext.aligned_leg(b,c,c[2])):
+        return None,None
+    headings=[reported_heading(p) for p in (a,b,c)]
+    # A two-ended ferry can reverse the ground course without rotating.
+    # Require actual heading reports and consistent measured ground legs.
+    if (all(h is not None for h in headings)
+            and max(abs(course_delta(headings[0],h)) for h in headings[1:])<=25
+            and abs(course_delta(a[2],b[2]))>=150
+            and (all(abs(course_delta(h,p[2]))>=150 for h,p in zip(headings[1:],(b,c)))
+                 and abs(course_delta(headings[0],a[2]))<=30
+                 or all(abs(course_delta(h,p[2]))<=30 for h,p in zip(headings[1:],(b,c)))
+                 and abs(course_delta(headings[0],a[2]))>=150)):
+        return "ferry_reverse","opposite ground course, nearly unchanged reported hull heading"
+    near=ferry_terminal(b,geography,routes,ident,a[0])
+    if near:
+        return "ferry_berth_turn","aligned slow turn near "+near
+    return None,None
+
+
+FERRY_PASSING_PROFILES=frozenset({"cargo","container","tanker","chemical_tanker","powder_tanker","gas_tanker","convoy_cargo","convoy_tanker"})
+
+
+def ferry_waiting(ident,underway,first_low,last,history):
+    from core.local_ai_maritime import distance_km
+    # The stop alone does not establish intent. Require a separate moving
+    # commercial ship to approach, pass nearby and move away, with distinct
+    # aligned reports. Very close contacts remain ordinary alert candidates.
+    for other,points in history.items():
+        if other==ident or len(points)<3:
+            continue
+        pa,pb,pc=(min(points,key=lambda p:abs(p[0]-q[0])) for q in (underway,first_low,last))
+        if (any(abs(p[0]-q[0])>20 or len(p)<=7 or p[7] not in FERRY_PASSING_PROFILES
+                or p[1]<3 or p[2] is None for p,q in zip((pa,pb,pc),(underway,first_low,last)))
+                or min(pb[0]-pa[0],pc[0]-pb[0])<15
+                or not TrafficContext.aligned_leg(pa,pb,pa[2]) or not TrafficContext.aligned_leg(pb,pc,pc[2])
+                or any(abs(course_delta(x[2],y[2]))>30 for x,y in ((pa,pb),(pb,pc)))):
+            continue
+        da,db,dc=(distance_km(first_low[3],first_low[4],p[3],p[4]) for p in (pa,pb,pc))
+        # A nearby parallel vessel is insufficient: require crossing traffic
+        # ahead of the observed approach, not an asserted right of way.
+        relative=abs(course_delta(underway[2],pb[2]))
+        if (.10<=db<=.30 and da<=1.2 and da-db>=.08 and dc-db>=.12
+                and 45<=relative<=135 and abs(course_delta(underway[2],position_bearing(first_low,pb)))<=70):
+            return f"possible waiting; moving commercial vessel passed nearby ({da*1000:.0f}/{db*1000:.0f}/{dc*1000:.0f} m)"
+    return None
+
+
+class FerryRoutes:
+    # Bounded live learning; positions never added to persistent alert or
+    # memory storage. Two complete opposite crossings with observed stops
+    # are required; an unverified route is never a general alert exemption.
+    MAX_TRACKS=64
+    MAX_POINTS=240
+    WINDOW=7200
+
+    def __init__(self):
+        self.tracks={}
+        self.routes={}
+
+    @staticmethod
+    def distance(a,b):
+        from core.local_ai_maritime import distance_km
+        return distance_km(a[3],a[4],b[3],b[4])
+
+    def observe(self,observations,now):
+        observations=observations or {}
+        for ident,route in list(self.routes.items()):
+            if (not 0<=now-route[-1][0]<=self.WINDOW
+                    or ident in observations and not crossing_ferry(observations[ident])):
+                self.routes.pop(ident,None)
+        for ident in list(self.tracks):
+            points=self.tracks[ident]
+            if now-points[-1][0]>150 or ident in observations and not crossing_ferry(observations[ident]):
+                self.tracks.pop(ident,None)
+        for ident,point in observations.items():
+            if not crossing_ferry(point):
+                continue
+            points=self.tracks.get(ident,[])
+            if points and 0<=point[0]-points[-1][0]<15:
+                continue
+            if points and not hazards.sane_leg(points[-1],point,moving=False):
+                points=[]
+                self.routes.pop(ident,None)
+            if ident not in self.tracks and len(self.tracks)>=self.MAX_TRACKS:
+                continue
+            points=[p for p in points if now-p[0]<=self.WINDOW]+[point]
+            points=points[-self.MAX_POINTS:]
+            self.tracks[ident]=points
+            # Evaluate only a newly completed stable stop.
+            if (len(points)<2 or max(points[-2][1],point[1])>.5
+                    or self.distance(points[-2],point)>.04):
+                continue
+            visits=[]
+            stop_start=None
+            for i,p in enumerate(points):
+                if p[1]>.5:
+                    stop_start=None
+                    continue
+                if stop_start is None or self.distance(points[stop_start],p)>.04:
+                    stop_start=i
+                if p[0]-points[stop_start][0]<30:
+                    continue
+                if visits and self.distance(points[visits[-1]],p)<=.04:
+                    continue
+                visits.append(i)
+            if len(visits)<3 or visits[-1]!=len(points)-1:
+                continue
+            i,j,k=visits[-3:]
+            a,b,c=(points[n] for n in (i,j,k))
+            if self.distance(a,c)>.04 or not .08<=self.distance(a,b)<=5:
+                continue
+            if all(self.plausible_crossing(points[start:end+1]) for start,end in ((i,j),(j,k))):
+                if ident not in self.routes and len(self.routes)>=self.MAX_TRACKS:
+                    self.routes.pop(min(self.routes,key=lambda key:self.routes[key][-1][0]))
+                self.routes[ident]=(a,b,c)
+
+    def plausible_crossing(self,points):
+        net=self.distance(points[0],points[-1])
+        path=sum(self.distance(a,b) for a,b in zip(points,points[1:]))
+        return (net>=.08 and path<=2.5*net and any(p[1]>=3 for p in points[1:-1])
+                and all(hazards.sane_leg(a,b,moving=False) for a,b in zip(points,points[1:]))
+                and all(hazards.sane_leg(a,b) for a,b in zip(points,points[1:]) if min(a[1],b[1])>=3)
+                and all(any(p[2] is not None and abs(course_delta(position_bearing(a,b),p[2]))<=55
+                            for p in (a,b) if p[1]>=3)
+                        for a,b in zip(points,points[1:]) if self.distance(a,b)>=.04))
+
+    def near_endpoint(self,ident,point,before):
+        route=self.routes.get(ident)
+        if route and route[-1][0]<before:
+            for i,end in enumerate(route[:2]):
+                if self.distance(point,end)<=.075:
+                    return f"observed crossing endpoint {i+1}"
+        return None
+
+    def recent_example(self,ident,now):
+        route=self.routes.get(ident)
+        if route and 0<=now-route[-1][0]<=NAV_EVENT_SECONDS:
+            return dict(local_vessel_evidence(ident,route[0],route[-1],
+                        "Three stable stops at two endpoints; two plausible opposite crossings observed"),
+                        classification="ferry_repeated_crossing",service_type=CROSSING_FERRY_LABEL)
+        return None
+
+
 def manoeuvre_sample(point,turn,speed):
     profile=point[7] if len(point)>7 and point[7] in MOTION_PROFILES else "unknown"
     return {"cell":[math.floor(point[3]*MANOEUVRE_GRID),math.floor(point[4]*MANOEUVRE_GRID)],
@@ -995,13 +1215,15 @@ def local_vessel_evidence(ident,first,last,detail):
             "measurement":detail}
 
 
-def navigation_checks(previous, observations, now, approved=None, geography=None, reviewed=None, areas=None):
+def navigation_checks(previous, observations, now, approved=None, geography=None, reviewed=None, areas=None, ferry_routes=None):
     """Bounded in-memory history and limited local evidence for verification."""
     titles={
         "ais_course":"abrupt course change confirmed by a following report",
         "ais_loop":"possible circular movement in recent reported positions",
         "ais_consistency":"two consecutive inconsistent speed/position intervals",
     }
+    if ferry_routes is not None:
+        ferry_routes.observe(observations,now)
     if not observations:
         return {key:result("unknown","No eligible fresh commercial AIS navigation reports") for key in NAV_RULES},{}
     history={}
@@ -1009,7 +1231,8 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
     hits={key:0 for key in NAV_RULES}
     examples={key:[] for key in NAV_RULES}
     manoeuvres={"possible_departure":0,"possible_reverse":0,"possible_traffic_avoidance":0,"possible_passenger_slow_turn":0,"water_taxi_course_change":0,"mapped_passenger_turn":0,
-                "amphibious_land":0,"amphibious_transition":0,"sightseeing_course_change":0}
+                "amphibious_land":0,"amphibious_transition":0,"sightseeing_course_change":0,
+                "ferry_berth_turn":0,"ferry_reverse":0,"ferry_repeated_crossing":0}
     area_budget=hazards.WorkBudget(hazards.MAP_AREA_WORK)
     road_loops=[]
     sightseeing_loops=[]
@@ -1054,7 +1277,7 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
         # Context-only tugs/catamarans normally stay peers; explicit
         # tour identities are eligible for navigation checks, not speed-drop policy.
         if (len(points[-1])>7 and points[-1][7] not in MOTION_PROFILES and
-                not sightseeing_track(ident,points[-1:])):
+                not crossing_ferry(points[-1]) and not sightseeing_track(ident,points[-1:])):
             continue
         if len(points)<3:
             continue
@@ -1084,7 +1307,11 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
                     measurement=f"COG {a[2]:.1f} -> {b[2]:.1f} -> {c[2]:.1f} deg; change {abs(course_delta(a[2],b[2])):.1f} deg; SOG {a[1]:.1f}/{b[1]:.1f}/{c[1]:.1f} kn"
                     if reviewed and ("ais_course",ident,int(a[0]),int(c[0])) in reviewed:
                         continue
-                    context=hazards.amphibious_context((a,b,c),areas,area_budget) or course_context(points,i)
+                    context=hazards.amphibious_context((a,b,c),areas,area_budget)
+                    ferry_detail=None
+                    if context is None:
+                        context,ferry_detail=ferry_turn(ident,a,b,c,geography,ferry_routes)
+                    context=context or course_context(points,i)
                     traffic_evidence=None
                     if context is None and passenger_service(a):
                         if traffic is None:
@@ -1136,6 +1363,10 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
                             contextual_example["measurement"]=(measurement+"; "+hazards.amphibious_detail(context))[:200]
                             contextual_example["service_type"]="Amphibious vehicle"
                             traffic_example=contextual_example
+                        elif ferry_detail:
+                            contextual_example["measurement"]=(measurement+"; "+ferry_detail)[:200]
+                            contextual_example["service_type"]=CROSSING_FERRY_LABEL
+                            traffic_example=contextual_example
                         elif context=="possible_reverse":
                             contextual_example["measurement"]+=f"; reported heading {reported_heading(b):.1f}/{reported_heading(c):.1f} deg"
                         elif context=="possible_traffic_avoidance":
@@ -1171,6 +1402,12 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
             manoeuvres[contextual_kind]+=1
             if len(manoeuvre_examples)<LOCAL_VESSEL_LIMIT:
                 manoeuvre_examples.append(dict(contextual_example,classification=contextual_kind))
+        if ferry_routes is not None and not consistency_hit and crossing_ferry(points[-1]):
+            crossing=ferry_routes.recent_example(ident,now)
+            if crossing:
+                manoeuvres["ferry_repeated_crossing"]+=1
+                if len(manoeuvre_examples)<LOCAL_VESSEL_LIMIT:
+                    manoeuvre_examples.append(crossing)
         for key,example in (("ais_course",course_example),("ais_consistency",consistency_example)):
             if example is not None and len(examples[key])<LOCAL_VESSEL_LIMIT:
                 examples[key].append(example)
@@ -1247,15 +1484,15 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
                                comparable_count=eligible[key])
         else:
             checks[key]=result("unknown","Waiting for sufficient distinct fresh reports and required AIS fields")
-    if eligible["ais_course"]:
+    if eligible["ais_course"] or manoeuvres["ferry_repeated_crossing"]:
         course=checks["ais_course"]
         total=sum(manoeuvres.values())
         course["manoeuvre_counts"]=manoeuvres
         course["manoeuvre_examples"]=manoeuvre_examples
         if total:
-            if not hits["ais_course"]:
+            if course["state"]=="ok":
                 course["detail"]="No course-change warning under the current vessel-type and manoeuvre policy."
-            course["detail"]+=f" Informational context: {manoeuvres['possible_departure']} possible departure / turning, {manoeuvres['possible_reverse']} possible reverse motion, {manoeuvres['possible_traffic_avoidance']} possible traffic avoidance, {manoeuvres['possible_passenger_slow_turn']} possible passenger-service slow turn(s), {manoeuvres['water_taxi_course_change']} water taxi sharp-turn observation(s), {manoeuvres['mapped_passenger_turn']} mapped passenger turn(s), {manoeuvres['amphibious_land']} amphibious land turn(s), {manoeuvres['amphibious_transition']} amphibious land/water transition(s), {manoeuvres['sightseeing_course_change']} sightseeing sharp-turn observation(s) (information only); not verified normal or safe."
+            course["detail"]+=f" Informational context: {manoeuvres['possible_departure']} possible departure / turning, {manoeuvres['possible_reverse']} possible reverse motion, {manoeuvres['possible_traffic_avoidance']} possible traffic avoidance, {manoeuvres['possible_passenger_slow_turn']} possible passenger-service slow turn(s), {manoeuvres['water_taxi_course_change']} water taxi sharp-turn observation(s), {manoeuvres['mapped_passenger_turn']} mapped passenger turn(s), {manoeuvres['amphibious_land']} amphibious land turn(s), {manoeuvres['amphibious_transition']} amphibious land/water transition(s), {manoeuvres['sightseeing_course_change']} sightseeing sharp-turn observation(s), {manoeuvres['ferry_berth_turn']} ferry berth turn(s), {manoeuvres['ferry_reverse']} ferry reverse observation(s), {manoeuvres['ferry_repeated_crossing']} repeated ferry crossing(s) (information only); not verified normal or safe."
     if road_loops or sightseeing_loops:
         checks["ais_loop"]["manoeuvre_examples"]=(road_loops+sightseeing_loops)[:LOCAL_VESSEL_LIMIT]
         checks["ais_loop"]["manoeuvre_counts"]={"amphibious_land":len(road_loops),
@@ -1381,7 +1618,7 @@ def collect(root, now):
                 navigation=motion_observations(payload,now,navigation=True,traffic_context=True)
                 checks["_navigation_observations"]=navigation
                 checks["_motion_observations"]=None if navigation is None else {
-                    ident:point for ident,point in navigation.items() if point[7] in MOTION_PROFILES}
+                    ident:point for ident,point in navigation.items() if point[7] in MOTION_PROFILES or crossing_ferry(point)}
             except (OSError,ValueError,TypeError,KeyError,OverflowError):
                 checks["_motion_observations"]=None
                 checks["_navigation_observations"]=None
@@ -1667,6 +1904,7 @@ class Monitor:
         self.motion_previous={}
         self.motion_pending={}
         self.navigation_history={}
+        self.ferry_routes=FerryRoutes()
         self.incident_running=None
         self.adsb_window_end=None
         self.adsb_field_stamp=None
@@ -1676,6 +1914,7 @@ class Monitor:
         self.motion_previous={}
         self.motion_pending={}
         self.navigation_history={}
+        self.ferry_routes=FerryRoutes()
         self.adsb_window_end=None
         self.adsb_field_stamp=None
         self.ais_input_previous=None
@@ -1981,11 +2220,12 @@ class Monitor:
                     maps=adaptive_map.extend_geometry(self.root,now,maps)
             except (OSError,ValueError,TypeError,KeyError,OverflowError) as exc:
                 LOG.warning("Maritime map context unavailable: %s",type(exc).__name__)
-            checks["ais_motion"], self.motion_previous, self.motion_pending=motion_check(
-                self.motion_previous,self.motion_pending,observations,now,geography,reviewed,approved,areas=maps.get("areas"))
             previous_navigation=self.navigation_history
-            nav_checks,self.navigation_history=navigation_checks(previous_navigation,navigation,now,approved,geography,reviewed,areas=maps.get("areas"))
+            nav_checks,self.navigation_history=navigation_checks(previous_navigation,navigation,now,approved,geography,reviewed,areas=maps.get("areas"),ferry_routes=self.ferry_routes)
             checks.update(nav_checks)
+            checks["ais_motion"], self.motion_previous, self.motion_pending=motion_check(
+                self.motion_previous,self.motion_pending,observations,now,geography,reviewed,approved,areas=maps.get("areas"),
+                traffic_history=self.navigation_history,ferry_routes=self.ferry_routes)
             # Independent contact and position consistency observations
             # remain active for amphibious vehicles.
             try:
