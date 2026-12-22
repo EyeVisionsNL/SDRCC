@@ -83,6 +83,7 @@ const fixture = (mock, bridge = false) => {
     const loader=source.slice(source.indexOf("    async function loadGeography()"),source.indexOf("    async function refresh()"));
     const testGeo=new Function("fetch","document","map","el","geographyToggle",`
         let loaded=true, geographyBusy=false, lastGeographyFetch=0;
+        const geographyEnabled=()=>geographyToggle.checked;
         ${loader}
         return loadGeography();
     `);

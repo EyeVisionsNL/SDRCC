@@ -62,6 +62,18 @@ class BridgeStateTests(unittest.TestCase):
             bridge.validate_view({**view(),"geography":"true"})
         self.assertIn("api_traffic_map_intelligence_zones",bridge.PUBLIC_READ)
 
+    def test_geography_filters_roundtrip_and_validation(self):
+        filters={"mapped":True,"learning":False,"learned":True}
+        extended={**view(),"geography":True,"geographyLayers":filters}
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/bridge.VIEW
+            self.assertTrue(bridge.ViewStore(path).publish("operator-123",True,extended))
+            self.assertEqual(bridge.ViewStore(path).snapshot()["view"],extended)
+        for bad in ({"mapped":True,"learning":0,"learned":True},{"mapped":True},
+                    {**filters,"unexpected":True},None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                bridge.validate_view({**extended,"geographyLayers":bad})
+
     def test_vessel_labels_roundtrip_and_validation(self):
         labels = dict(mode="selected", atis=True, fleet=True, emergency=False,
                       selectedMmsi="244555000")

@@ -177,8 +177,11 @@ body.bridge-view .speaker-photo-heading button{display:none}
           <div class="row"><label><input id="layer-adsb" type="checkbox" checked><span><i class="dot adsb"></i> ADS-B aircraft</span></label><span id="count-adsb" class="count">—</span></div>
           <div class="row"><label><input id="layer-tracks" type="checkbox"> AIS tracks · all vessels</label><span id="track-status" class="muted">Off</span></div>
           <div class="track-duration-control"><label for="track-duration">Track length</label><input id="track-duration" type="range" min="1" max="60" step="1" value="15" aria-label="AIS track length in minutes"><output id="track-duration-value" for="track-duration">15 min</output></div>
-          <div class="row"><label><input id="layer-geography" type="checkbox"> Maritime intelligence zones</label><span id="geography-status" class="muted">Off</span></div>
-          <div id="geography-key" class="muted" hidden><span style="color:#60a5fa">●</span> Mapped · <span style="color:#fb923c">■</span> Learning · <span style="color:#34d399">■</span> Learned<br><span id="geography-detail" role="status">Reading map status…</span>{% if not bridge_view %}<br><a href="/#maritime-intelligence" target="_blank" rel="noopener" style="color:#67e8f9">Open Maritime Intelligence settings ↗</a>{% endif %}<br>Advisory only · © OpenStreetMap contributors</div>
+          <div class="section-title">Maritime intelligence zones</div>
+          <div class="row"><label><input id="layer-geography" type="checkbox"><span style="color:#60a5fa">●</span> Mapped geography</label><span id="geography-status" class="muted">Off</span></div>
+          <div class="row"><label><input id="layer-geography-learning" type="checkbox"><span style="color:#fb923c">■</span> Learning zones</label></div>
+          <div class="row"><label><input id="layer-geography-learned" type="checkbox"><span style="color:#34d399">■</span> Learned zones</label></div>
+          <div id="geography-key" class="muted" hidden><span id="geography-detail" role="status">Reading map status…</span>{% if not bridge_view %}<br><a href="/#maritime-intelligence" target="_blank" rel="noopener" style="color:#67e8f9">Open Maritime Intelligence settings ↗</a>{% endif %}<br>Advisory only · © OpenStreetMap contributors</div>
           <div class="row"><label for="vessel-label-mode">Vessel labels</label><select id="vessel-label-mode"><option value="all">All vessels</option><option value="selected">Selected vessel only</option><option value="off">Off</option></select></div>
           <div class="section-title">Also show labels for</div>
           <div class="row"><label><input id="label-atis" type="checkbox"> Marine Traffic (ATIS match)</label></div>

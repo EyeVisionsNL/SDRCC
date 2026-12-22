@@ -42,12 +42,32 @@
         catch (_) { /* Optional storage. */ }
     }
     applyVesselLabelPreferences(savedVesselLabels);
-    const geographyToggle = el("layer-geography");
-    const geographyKey = "sdrcc.mapLab.geographyEnabled";
-    if (geographyToggle && !bridgeViewer) {
-        try { geographyToggle.checked = window.localStorage.getItem(geographyKey) === "1"; }
-        catch (_) { geographyToggle.checked = false; }
+    const geographyToggles = {mapped:el("layer-geography"),learning:el("layer-geography-learning"),
+        learned:el("layer-geography-learned")};
+    const geographyKey = "sdrcc.mapLab.geographyEnabled"; // legacy preference
+    const geographyLayersKey = "sdrcc.mapLab.geographyLayers";
+    function geographyPreferences() {
+        return Object.fromEntries(Object.entries(geographyToggles).map(([key,toggle])=>[key,!!toggle?.checked]));
     }
+    function applyGeographyPreferences(settings, legacy = false) {
+        for(const [key,toggle] of Object.entries(geographyToggles))
+            if(toggle) toggle.checked=settings ? settings[key]===true : (legacy && key!=="learning");
+    }
+    function geographyEnabled() {
+        return Object.values(geographyPreferences()).some(Boolean);
+    }
+    let savedGeography=null, legacyGeography=false;
+    if (!bridgeViewer) {
+        try {
+            savedGeography=JSON.parse(window.localStorage.getItem(geographyLayersKey));
+            if(!savedGeography || typeof savedGeography!=="object" ||
+                Object.keys(geographyToggles).some(k=>typeof savedGeography[k]!=="boolean")) savedGeography=null;
+            legacyGeography=window.localStorage.getItem(geographyKey)==="1";
+        } catch (_) { /* Optional storage. */ }
+    }
+    // Existing enabled overlay migrates to mapped + learned, with orange
+    // pending cells hidden until explicitly selected. Memory is untouched.
+    applyGeographyPreferences(savedGeography,legacyGeography);
     const trafficGroup=el("traffic-layer-settings");
     const trafficGroupKey="sdrcc.mapLab.trafficLayersOpen";
     const coloursGroup = el("map-lab-colours");
@@ -2648,16 +2668,24 @@
                 "circle-stroke-color":"#0f172a","circle-stroke-width":1.5}});
     }
     function setGeographyVisibility() {
-        if (!loaded || !geographyToggle) return;
-        const show = geographyToggle.checked && el("layer-ais").checked;
-        for (const id of ["sdrcc-geography-fill","sdrcc-geography-outline","sdrcc-geography-points"])
-            if (map.getLayer(id)) map.setLayoutProperty(id,"visibility",show?"visible":"none");
+        if (!loaded) return;
+        const prefs=geographyPreferences();
+        const show=geographyEnabled() && el("layer-ais").checked;
+        const states=["learning","learned"].filter(key=>prefs[key]);
+        for (const id of ["sdrcc-geography-fill","sdrcc-geography-outline"]) {
+            if (!map.getLayer(id)) continue;
+            map.setFilter(id,["all",["==",["geometry-type"],"Polygon"],
+                ["in",["get","status"],["literal",states]]]);
+            map.setLayoutProperty(id,"visibility",show&&states.length?"visible":"none");
+        }
+        if(map.getLayer("sdrcc-geography-points"))
+            map.setLayoutProperty("sdrcc-geography-points","visibility",show&&prefs.mapped?"visible":"none");
         el("geography-key").hidden = !show;
         if (!show) el("geography-status").textContent = "Off";
         else void loadGeography();
     }
     async function loadGeography() {
-        if (!loaded || !geographyToggle?.checked || !el("layer-ais").checked || document.hidden
+        if (!loaded || !geographyEnabled() || !el("layer-ais").checked || document.hidden
                 || geographyBusy || Date.now()-lastGeographyFetch<60000) return;
         geographyBusy = true;
         if(!lastGeographyFetch)el("geography-status").textContent="Loading…";
@@ -2668,7 +2696,7 @@
             const data = await response.json();
             if (data.type !== "FeatureCollection" || !Array.isArray(data.features)) throw new Error("Invalid map context");
             map.getSource("sdrcc-geography").setData(data);
-            if (geographyToggle.checked && el("layer-ais").checked) {
+            if (geographyEnabled() && el("layer-ais").checked) {
                 const g=data.geography||{};
                 const mapped=data.features.filter(f=>f.properties?.status==="mapped").length;
                 const learning=data.features.filter(f=>f.properties?.status==="learning").length;
@@ -2690,7 +2718,7 @@
                 if(["off","waiting","downloading"].includes(g.status))lastGeographyFetch=Date.now()-55000;
             }
         } catch (_) {
-            if (geographyToggle.checked && el("layer-ais").checked) {
+            if (geographyEnabled() && el("layer-ais").checked) {
                 el("geography-status").textContent = "Unavailable";
                 el("geography-detail").textContent = "Could not read map status from SDRCC.";
             }
@@ -2809,10 +2837,12 @@
     });
     el("mode-2d").addEventListener("click", () => setMode(false));
     el("mode-3d").addEventListener("click", () => setMode(true));
-    geographyToggle?.addEventListener("change", () => {
-        if (!bridgeViewer) {
-            try { window.localStorage.setItem(geographyKey, geographyToggle.checked ? "1" : "0"); } catch (_) {}
-        }
+    for (const toggle of Object.values(geographyToggles)) toggle?.addEventListener("change", () => {
+        if (bridgeViewer) return;
+        try {
+            window.localStorage.setItem(geographyLayersKey,JSON.stringify(geographyPreferences()));
+            window.localStorage.setItem(geographyKey,geographyEnabled()?"1":"0");
+        } catch (_) { /* Optional storage. */ }
         lastGeographyFetch=0;
         setGeographyVisibility();
     });
@@ -2908,7 +2938,7 @@
         const lon = ((c.lng + 180) % 360 + 360) % 360 - 180;
         return {center:[lon,c.lat], zoom:map.getZoom(), pitch:map.getPitch(),
             bearing:((map.getBearing()+180)%360+360)%360-180,
-            mode3d, speaker:speakerVisible, trackMinutes, geography:!!geographyToggle?.checked,
+            mode3d, speaker:speakerVisible, trackMinutes, geography:!!geographyEnabled(),
             legend:{open:!!legend?.open,traffic:!!trafficGroup?.open,
                 colours:!!coloursGroup?.open,scroll:Math.max(0,Math.round(legendContent?.scrollTop||0)),
                 autoFocus:atisAutoFocus,focusZoom:atisFocusZoom},
@@ -2926,7 +2956,7 @@
         // Old publishers only supplied the combined name checkbox.
         applyVesselLabelPreferences(view.vesselLabels, view.layers["show-names"] ? "all" : "off");
         selectedVessel = view.vesselLabels?.selectedMmsi || "";
-        if (geographyToggle) geographyToggle.checked = view.geography === true;
+        applyGeographyPreferences(view.geographyLayers,view.geography===true);
         setGeographyVisibility();
         trackMinutes = view.trackMinutes;
         el("track-duration").value = String(trackMinutes);

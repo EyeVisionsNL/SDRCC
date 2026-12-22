@@ -183,6 +183,18 @@ const root = path.join(__dirname, "..");
     }
   }
 
+  {
+    const block=ui.slice(ui.indexOf("    const course=data.checks?.ais_course||{};"),ui.indexOf("    const behaviour=data.manoeuvre_learning;"));
+    const tables={};
+    const example={name:"POOLSTER",mmsi:"244710707",measurement:"Measured legs in mapped water; mapped bank / quay",
+      first_report_utc:"start",confirm_report_utc:"end",classification:"mapped_waterway_turn"};
+    new Function("data","detailTable","localHealthTime",block)({status:"monitoring",checks:{
+      ais_course:{manoeuvre_counts:{mapped_waterway_turn:1},manoeuvre_examples:[example]}
+    }},(title,headers,rows)=>{tables[title]=rows;},x=>x);
+    assert(tables["Maritime Behaviour Awareness · current observation window"].some(row=>row[0]==="Possible mapped waterway turn"&&row[1]===1));
+    assert(tables["Informational manoeuvre examples"].some(row=>row[1]==="Possible mapped waterway turn"));
+  }
+
   assert(ui.includes("Possible traffic avoidance"));
   assert(ui.includes("Maritime Hazard Awareness"));
   assert(ui.includes("ai-hazard-table"));

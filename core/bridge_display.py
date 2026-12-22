@@ -83,6 +83,12 @@ def validate_view(value):
         if type(value["geography"]) is not bool:
             raise ValueError("Invalid geography layer flag")
         result["geography"] = value["geography"]
+    if "geographyLayers" in value:
+        geo = value["geographyLayers"]
+        if (not isinstance(geo, dict) or set(geo) != {"mapped", "learning", "learned"}
+                or any(type(flag) is not bool for flag in geo.values())):
+            raise ValueError("Invalid geography layer filters")
+        result["geographyLayers"] = dict(geo)
     if "vesselLabels" in value:
         labels = value["vesselLabels"]
         if not isinstance(labels, dict) or set(labels) != {

@@ -165,6 +165,82 @@ def area_class(index,point,budget=None):
     return "water" if water else "land" if land else None
 
 
+def mapped_waterway_turn(a,b,c,areas,structures=None,budget=None):
+    """Retrospective geographic context, not a route or navigation prediction.
+
+    Compare the *received* approach and departure with complete mapped
+    water rings. A short geometric extension of the observed approach
+    must meet a corroborated bank/quay; an unverified polygon edge alone
+    is insufficient. Neither the sampled chord nor the extension is
+    claimed to be a received vessel position or a safe route.
+    """
+    if (not areas or not all(len(p)>7 and p[2] is not None and 3<=p[1]<=12
+                            and p[7]==a[7] and p[7]!="amphibious" for p in (a,b,c))
+            or not 90<=abs(delta(a[2],b[2]))<=145
+            or not sane_leg(a,b) or not sane_leg(b,c)
+            or abs(delta(b[2],c[2]))>30):
+        return None
+    incoming,outgoing=bearing(a,b),bearing(b,c)
+    if abs(delta(a[2],incoming))>30 or abs(delta(c[2],outgoing))>30:
+        return None
+    da,dc=distance(a,b),distance(b,c)
+    if not (60<=da<=600 and 60<=dc<=600):
+        return None
+    budget=budget if budget is not None else WorkBudget(MAP_AREA_WORK)
+    try:
+        # Project only a bounded local geometry comparison in metres. The
+        # hypothetical straight line is not a predicted or observed track.
+        rows=areas.near(b,max(220,da,dc)+20)
+        if not rows or len(rows)>64 or sum(len(r["points"]) for r in rows)>6000:
+            return None
+        water=[geom.local_vertices(r,b) for r in rows if r["kind"]=="Mapped water" and r["ring"]]
+        land=[geom.local_vertices(r,b) for r in rows if r["kind"]=="Mapped land use" and r["ring"]]
+        if not water:
+            return None
+        total=sum(map(len,water+land))
+        start=geom.xy(a[3:5],*b[3:5])
+        end=geom.xy(c[3:5],*b[3:5])
+        def samples(end,d):
+            n=math.ceil(d/20)
+            return [(end[0]*i/n,end[1]*i/n) for i in range(n+1)]
+        legs=samples(start,da)+samples(end,dc)
+        # Charge a conservative full polygon scan for every test, including
+        # boundary distances. Exhaustion means unknown, never normal.
+        if not budget.spend(total*(2*len(legs)+40)):
+            return None
+        def in_water(p):
+            return any(geom.inside(p,r) for r in water)
+        def well_inside_water(p):
+            return any(geom.inside(p,r) and geom.nearest(r,p)[0]>=5 for r in water)
+        if not all(well_inside_water(p) for p in legs):
+            return None
+        angle=math.radians(incoming)
+        probes=[(metres,(metres*math.sin(angle),metres*math.cos(angle))) for metres in range(20,201,20)]
+        edge=next((i for i,(_,p) in enumerate(probes) if not in_water(p)),None)
+        if edge is None or not 1<=edge<=7:
+            return None
+        # Disallow a transient gap between nearby mapped water features.
+        beyond=probes[edge:edge+3]
+        if len(beyond)<3 or any(in_water(p) for _,p in beyond):
+            return None
+        if any(geom.inside(p,r) and geom.nearest(r,p)[0]>=10 for _,p in beyond for r in land):
+            return "aligned observed legs in mapped water; nearby bank corroborated by mapped land"
+        if structures:
+            # At the detected edge, an explicit mapped quay can corroborate
+            # the water boundary even when the land-use layer is incomplete.
+            edge_m=probes[edge][0]-10
+            edge_point=(edge_m*math.sin(angle),edge_m*math.cos(angle))
+            quays=[r for r in structures.near(b,220) if r["kind"]=="Quay"]
+            cost=sum(len(r["points"]) for r in quays)
+            if len(quays)>64 or cost>6000 or not budget.spend(2*cost+1):
+                return None
+            if any(geom.nearest(geom.local_vertices(r,b),edge_point)[0]<=25 for r in quays):
+                return "aligned observed legs in mapped water; nearby water edge corroborated by mapped quay"
+    except (OSError,ValueError,TypeError,KeyError,OverflowError):
+        return None
+    return None
+
+
 def amphibious_context(points,index,budget=None):
     """Positive geometry only; unknown/partial coverage is not land."""
     if not index or not points or not all(len(p)>7 and p[7]=="amphibious" for p in points):

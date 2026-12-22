@@ -326,6 +326,7 @@ class FakeMap {
     const sharedView = {center:[4.12,51.98],zoom:16,pitch:62,bearing:-22,mode3d:true,
         speaker:true,trackMinutes:23,layers:{"layer-ais":true,"layer-adsb":false,"layer-tracks":true,
             "show-names":false,"layer-station":true,"layer-vts":false,"layer-emergency":true,"layer-atis":true},
+        geography:true,geographyLayers:{mapped:true,learning:false,learned:true},
         legend:{open:true,traffic:false,colours:true,scroll:240,autoFocus:true,focusZoom:16},
         atis:{mmsi:"244555000",atis_code:"9244555000",event_id:"9244555000|old",
             latitude:51.94,longitude:4.42,expiresAt:clockNow-60000,shipname:"MULTRATUG",imo:"",eni:""}};
@@ -396,6 +397,16 @@ class FakeMap {
         assert.equal(node("atis-auto-focus").checked,true);
         assert.equal(node("atis-focus-zoom").value,"16");
         assert.equal(node("layer-adsb").checked,false);
+        assert.equal(node("layer-geography").checked,true);
+        assert.equal(node("layer-geography-learning").checked,false);
+        assert.equal(node("layer-geography-learned").checked,true);
+        sharedView.geographyLayers={mapped:false,learning:true,learned:false};
+        await bridgePolls[0]();
+        assert.equal(node("layer-geography").checked,false);
+        assert.equal(node("layer-geography-learning").checked,true);
+        assert.equal(node("layer-geography-learned").checked,false);
+        assert(JSON.stringify(instance.layers["sdrcc-geography-fill"].filter).includes('"learning"'));
+
         assert.equal(node("speaker-photo-panel").hidden,false);
         assert.equal(node("speaker-photo-name").textContent,"MULTRATUG");
         assert(photoRequests.some(url=>url.includes("mmsi=244555000")&&url.includes("shipname=MULTRATUG")));
@@ -446,6 +457,30 @@ class FakeMap {
         "ATIS camera follow must default to off");
     instance.callbacks.load();
     await new Promise(resolve => setImmediate(resolve));
+
+    // Independent layer controls filter the actual MapLibre source, without
+    // modifying the imported data or operator learning.
+    assert.equal(node("layer-geography-learning").checked,false,"orange cells hidden by default");
+    assert.equal(node("layer-geography-learned").checked,false);
+    node("layer-geography").checked=true;
+    node("layer-geography").listeners.change();
+    node("layer-geography-learned").checked=true;
+    node("layer-geography-learned").listeners.change();
+    assert.deepEqual(JSON.parse(JSON.stringify(instance.layers["sdrcc-geography-fill"].filter)),
+        ["all",["==",["geometry-type"],"Polygon"],["in",["get","status"],["literal",["learned"]]]]);
+    node("layer-geography-learning").checked=true;
+    node("layer-geography-learning").listeners.change();
+    assert.deepEqual(JSON.parse(JSON.stringify(instance.layers["sdrcc-geography-outline"].filter)),
+        ["all",["==",["geometry-type"],"Polygon"],["in",["get","status"],["literal",["learning","learned"]]]]);
+    node("layer-geography").checked=false;
+    node("layer-geography").listeners.change();
+    assert(instance.layoutChanges.some(row=>row.id==="sdrcc-geography-points"&&row.value==="none"));
+    assert.deepEqual(JSON.parse(stored.get("sdrcc.mapLab.geographyLayers")),
+        {mapped:false,learning:true,learned:true});
+    node("layer-geography-learning").checked=false;
+    node("layer-geography-learning").listeners.change();
+    node("layer-geography-learned").checked=false;
+    node("layer-geography-learned").listeners.change();
 
     assert.equal(Object.keys(instance.images).length, 106); // 56 AIS + 4 offshore + 14 labels + 28 ADS-B altitude + 2 AIS heli
     assert(!instance.images["sdrcc-tug"], "tugs must reuse class icons at distant zoom");

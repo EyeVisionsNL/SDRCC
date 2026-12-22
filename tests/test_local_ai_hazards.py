@@ -590,6 +590,47 @@ class HazardDetectionTests(unittest.TestCase):
         rows=[(*point(100+i*60,-200+i*200,0,profile="ferry"),True) for i in range(3)]
         self.assertEqual(evaluate(rows,{"areas":geom.Index([land])})[0]["ais_land_track"]["state"],"bad")
 
+    def test_mapped_waterway_turn_is_context_without_operator_approval(self):
+        # Cargo approach along the eastward arm, then northward around a
+        # mapped bank. Synthetic positions, not a reconstruction of POOLSTER.
+        water=shape("Mapped water",[(-300,-80),(80,-80),(80,300),(-80,300),(-80,80),(-300,80),(-300,-80)])
+        land=rectangle("Mapped land use",80,-200,300,200)
+        rows=[point(100,-170,0,6.1,90),point(160,0,0,5.1,0),point(220,0,160,5.3,0)]
+        def run(sequence,areas,structures=None):
+            h={}
+            for p in sequence:
+                checks,h=anomaly.navigation_checks(h,{ID:p},p[0],areas=areas,**({"structures":structures} if structures else {}))
+            return checks
+        def index(*shapes):return geom.Index(list(shapes))
+        good=run(rows,index(water,land))
+        self.assertEqual(good["ais_course"]["state"],"ok")
+        self.assertEqual(good["ais_course"]["manoeuvre_counts"]["mapped_waterway_turn"],1)
+        self.assertEqual(good["ais_course"]["manoeuvre_examples"][0]["classification"],"mapped_waterway_turn")
+        # A corroborated quay at the same water edge can substitute for
+        # explicit mapped land; a polygon edge alone is ambiguous.
+        quay=shape("Quay",[(80,-75),(80,200)])
+        self.assertEqual(run(rows,index(water),index(quay))["ais_course"]["manoeuvre_counts"]["mapped_waterway_turn"],1)
+        for bad in (None,index(water),index(land),index(rectangle("Mapped water",-300,-300,300,300),land)):
+            self.assertEqual(run(rows,bad)["ais_course"]["state"],"bad")
+        self.assertIsNone(hazards.mapped_waterway_turn(*rows,index(water,land),budget=hazards.WorkBudget(1)))
+        # No downgrade for contradictory COG, a U-turn or a leg outside water.
+        for invalid in (
+            rows[:2]+[point(220,160,0,5.3,0)],
+            rows[:1]+[point(160,0,0,5.1,270),point(220,-160,0,5.3,270)],
+            rows[:2]+[point(220,0,360,5.3,0)],
+            [point(100,-170,0,15,90),*rows[1:]]
+        ):
+            self.assertEqual(run(invalid,index(water,land))["ais_course"]["state"],"bad")
+        # An independent AIS inconsistency must promote the course warning.
+        conflict=rows+[point(280,30000,0,5,90),point(340,60000,0,5,90)]
+        checks=run(conflict,index(water,land))
+        self.assertEqual(checks["ais_course"]["state"],"bad")
+        self.assertEqual(checks["ais_consistency"]["state"],"bad")
+        # Same normal turn does not alter independent danger detection.
+        ferry=[*rows,point(280,0,380,5.3,0),point(340,0,540,5.3,0),point(400,0,700,5.3,0)]
+        mapped_land=rectangle("Mapped land use",-70,300,150,1000)
+        self.assertEqual(evaluate(ferry,{"areas":index(water,land,mapped_land)})[0]["ais_land_track"]["state"],"bad")
+
     def test_land_observed_positions_not_interpolated_crossing(self):
         land=rectangle("Mapped land use",-500,-500,500,500)
         rows=[point(100+i*60,-200+i*200,0) for i in range(3)]

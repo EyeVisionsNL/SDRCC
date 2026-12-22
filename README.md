@@ -34,7 +34,7 @@ Build a dedicated marine station, an aircraft receiver, a radio listening statio
 
 No cloud account is required for reception or local AI. Initial installation, updates and optional online map, photo and model downloads require internet access.
 
-**Current stable release: v0.82.9** · **Android companion: v2.0.8**
+**Current stable release: v0.82.10** · **Android companion: v2.0.8**
 
 ### One station, several worlds
 
@@ -110,6 +110,8 @@ The Intelligence workspace uses a local Qwen3-4B model with llama.cpp on the sta
 - Unusual vessel movement alerts with access to native AIS replay where historical data is available.
 - Basic or Piper neural voice alerts, including supported vessel names when voice preparation and event data permit.
 - Peak CPU and memory information for AI and voice synthesis in Settings.
+
+Maritime course observations can use imported water and corroborating bank/quay geometry to explain plausible low-speed harbour turns when received AIS positions support the manoeuvre. Independent hazard checks remain active. In the 2D/3D map legend, mapped reference points, pending learning zones and learned zones can be shown separately; hiding an overlay does not alter saved learning or monitoring.
 
 ![SDRCC Local AI Intelligence overview](https://eyevisionsnl.github.io/SDRCC/screenshots/intelligence-overview.webp)
 
@@ -202,7 +204,7 @@ Special thanks to **Mbruins** for extensive testing and feedback. ❤️
 
 **Original SDRCC software:** GNU GPL-3.0-only — see [LICENSE](LICENSE). © 2026 EyeVisionsNL. The SDRCC logo, project branding and original project graphics are EyeVisionsNL assets. Third-party software, data and photographs have their own rights: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-**Stable:** SDRCC v0.82.9 · **Android:** v2.0.8 · Development happens on `develop`; stable releases use `main`.
+**Stable:** SDRCC v0.82.10 · **Android:** v2.0.8 · Development happens on `develop`; stable releases use `main`.
 
 **For monitoring, learning and experimentation only.** SDRCC, its AI assessments and its traffic maps are not certified navigation or safety systems.
 
