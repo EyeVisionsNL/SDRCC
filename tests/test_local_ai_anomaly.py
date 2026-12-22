@@ -909,6 +909,38 @@ class AnomalyTests(unittest.TestCase):
                 self.assertEqual(checks["ais_consistency"]["state"],"bad")
                 self.assertEqual(checks["ais_course"]["state"],"bad")
 
+    def test_reported_rotterdam_tour_turns_are_informational(self):
+        # Actual COG/SOG from the operator report, synthetic positions:
+        # the sampled chord of a curved approach lies between the two COGs.
+        import math
+        samples=[
+            ("244650879","ABEL TASMAN",(308.9,45.0,61.5),(6.2,4.6,9.6),356.95),
+            ("244615283","PANNENKOEKENBOOT II",(91.4,355.7,344.8),(5.2,3.8,5.6),43.55),
+            ("244710890","LIZA",(343.9,213.6,207.9),(5.7,5.5,6.5),278.75),
+        ]
+        for ident,name,courses,speeds,chord in samples:
+            with self.subTest(vessel=name):
+                def observe(mmsi,shipname,shiptype=60):
+                    history={}
+                    lat,lon=51.9,4.3
+                    for i,(cog,speed) in enumerate(zip(courses,speeds)):
+                        stamp=100+i*60
+                        payload=[dict(mmsi=mmsi,shipname=shipname,shiptype=shiptype,
+                                      lat=lat,lon=lon,speed=speed,cog=cog,validated=1,last_signal=0)]
+                        obs=anomaly.motion_observations(payload,stamp,navigation=True,traffic_context=True)
+                        checks,history=anomaly.navigation_checks(history,obs,stamp)
+                        bearing=math.radians(chord if i==0 else courses[-1])
+                        lat+=130*math.cos(bearing)/111195
+                        lon+=130*math.sin(bearing)/(111195*math.cos(math.radians(lat)))
+                    return checks
+                self.assertEqual(observe("244000001",name)["ais_course"]["state"],"bad")
+                self.assertEqual(observe(ident,"OTHER VESSEL")["ais_course"]["state"],"bad")
+                self.assertEqual(observe(ident,name,70)["ais_course"]["state"],"bad")
+                checks=observe(ident,name)
+                self.assertEqual(checks["ais_course"]["state"],"ok")
+                self.assertEqual(checks["ais_course"]["manoeuvre_counts"]["sightseeing_course_change"],1)
+                self.assertEqual(checks["ais_course"]["manoeuvre_examples"][0]["mmsi"],ident)
+
     def test_sightseeing_identified_fleet_course_context_only(self):
         # Feed actual AIS-shaped observations; verified identity alone must
         # not hide a course change without supporting measured ground legs.
