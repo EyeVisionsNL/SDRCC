@@ -166,18 +166,44 @@ def execute_pass(*, target: dict[str, Any], service_state: ServiceState,
                 detail="Receiver ready; capture bounded by the planned falling edge",
             )
 
-        gain_selection = iss_smart_gain.resolve_capture_gain(
-            config=cfg,
-            receiver_serial=device["serial"],
-            frequency_hz=int(cfg["downlink_frequency_hz"]),
-            sample_rate_hz=int(cfg["rf_sample_rate_hz"]),
-        )
+        # Unlike voice, SSTV may be silent during the initial gain probe.
+        # Start recording immediately and measure continuously only in Smart
+        # mode; Auto/Manual and all ordinary ISS Voice paths stay unchanged.
+        settings = iss_voice.get_settings(cfg) if is_sstv else {}
+        live_sstv_config = None
+        if is_sstv and settings["gain_mode"] == "smart":
+            from core.rtl_smart_gain import closest_gain
+            initial_gain = closest_gain(settings["valid_gains"], settings["gain_db"])
+            gain_selection = {"gain_mode": "smart", "gain_db": initial_gain,
+                              "smart_gain": {"enabled": True,
+                                             "source": "sstv_live",
+                                             "selected_gain_db": initial_gain,
+                                             "fallback_gain_db": settings["gain_db"]}}
+            live_sstv_config = {
+                "sstv_mode": cfg["sstv_mode"],
+                "downlink_frequency_hz": int(cfg["downlink_frequency_hz"]),
+                "doppler_tracking": bool(cfg.get("doppler_tracking")),
+                "doppler_guard_hz": int(cfg["doppler_guard_hz"]),
+                "norad_id": cfg.get("norad_id", 25544),
+                "satellite_name": cfg.get("satellite_name", "ISS (ZARYA)"),
+                "audio_sample_rate_hz": int(cfg["audio_sample_rate_hz"]),
+                "audio_deemphasis_us": float(cfg.get("audio_deemphasis_us") or 75),
+                "channel_bandwidth_hz": int(cfg["channel_bandwidth_hz"]),
+            }
+        else:
+            gain_selection = iss_smart_gain.resolve_capture_gain(
+                config=cfg,
+                receiver_serial=device["serial"],
+                frequency_hz=int(cfg["downlink_frequency_hz"]),
+                sample_rate_hz=int(cfg["rf_sample_rate_hz"]),
+            )
         spec = wideband_iq_recorder.build_spec(
             mission_id=mission_id, receiver_serial=device["serial"],
             frequency_hz=int(cfg["downlink_frequency_hz"]), sample_rate_hz=int(cfg["rf_sample_rate_hz"]),
             duration_seconds=duration, gain_db=gain_selection["gain_db"],
             gain_mode=gain_selection["gain_mode"], smart_gain=gain_selection["smart_gain"],
             ppm=int(cfg.get("ppm") or 0),
+            **({"sstv_live_config": live_sstv_config} if live_sstv_config is not None else {}),
         )
         output_dir = spec.output_directory
         iss_voice_runtime.update(

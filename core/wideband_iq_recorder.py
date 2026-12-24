@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -42,6 +43,7 @@ class CaptureSpec:
     ppm: int = 0
     gain_mode: str | None = None
     smart_gain: dict[str, Any] | None = None
+    sstv_live_config: dict[str, Any] | None = None
 
     @property
     def sample_count(self) -> int:
@@ -76,7 +78,8 @@ def build_spec(*, mission_id: str, receiver_serial: str, frequency_hz: int,
                gain_db: float | None = None, ppm: int = 0,
                gain_mode: str | None = None,
                smart_gain: dict[str, Any] | None = None,
-               output_directory: str | Path | None = None) -> CaptureSpec:
+               output_directory: str | Path | None = None,
+               sstv_live_config: dict[str, Any] | None = None) -> CaptureSpec:
     mission = _safe_mission_id(mission_id)
     serial = str(receiver_serial or "").strip()
     if not serial:
@@ -93,6 +96,11 @@ def build_spec(*, mission_id: str, receiver_serial: str, frequency_hz: int,
     normalized_gain_mode = str(gain_mode or ("auto" if gain_db is None else "manual")).strip().lower()
     if normalized_gain_mode not in {"auto", "smart", "manual"}:
         raise ValueError("gain_mode moet auto, smart of manual zijn")
+    if sstv_live_config is not None:
+        if normalized_gain_mode != "smart" or gain_db is None:
+            raise ValueError("Live SSTV gain requires Smart Gain and an initial gain")
+        if sstv_live_config.get("sstv_mode") not in {"robot36", "pd120"}:
+            raise ValueError("Unsupported live SSTV mode")
     directory = Path(output_directory).expanduser() if output_directory else RECORDINGS_ROOT / mission
     directory = directory.resolve()
     root = (PROJECT_ROOT / "data" / "recordings").resolve()
@@ -102,11 +110,19 @@ def build_spec(*, mission_id: str, receiver_serial: str, frequency_hz: int,
         raise ValueError("output_directory moet binnen data/recordings liggen") from exc
     return CaptureSpec(
         mission, serial, frequency, sample_rate, duration, directory,
-        gain_db, int(ppm), normalized_gain_mode, smart_gain,
+        gain_db, int(ppm), normalized_gain_mode, smart_gain, sstv_live_config,
     )
 
 
 def build_command(spec: CaptureSpec) -> list[str]:
+    if spec.sstv_live_config is not None:
+        return [
+            sys.executable, "-m", "core.iss_sstv_live_gain",
+            "--serial", spec.receiver_serial, "--frequency", str(spec.frequency_hz),
+            "--sample-rate", str(spec.sample_rate_hz), "--samples", str(spec.sample_count),
+            "--gain", str(spec.gain_db), "--ppm", str(spec.ppm),
+            "--config-json", json.dumps(spec.sstv_live_config), "--path", str(spec.iq_path),
+        ]
     command = [
         "rtl_sdr", "-d", spec.receiver_serial,
         "-f", str(spec.frequency_hz),
@@ -135,6 +151,7 @@ def describe_capture(spec: CaptureSpec) -> dict[str, Any]:
         "gain_db": spec.gain_db,
         "gain_mode": spec.gain_mode or ("auto" if spec.gain_db is None else "manual"),
         "smart_gain": spec.smart_gain,
+        "sstv_live_gain_enabled": spec.sstv_live_config is not None,
         "ppm": spec.ppm,
         "output_directory": str(spec.output_directory),
         "iq_path": str(spec.iq_path),
@@ -264,8 +281,9 @@ def execute_capture(
     final_returncode: int | None = None
     timed_out = False
 
+    live_gain_path = spec.output_directory / "sstv_live_gain.json"
     for attempt_number in range(1, max_attempts + 1):
-        for path in (spec.iq_path, spec.stdout_path, spec.stderr_path):
+        for path in (spec.iq_path, spec.stdout_path, spec.stderr_path, live_gain_path):
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -287,6 +305,7 @@ def execute_capture(
                 stdout=stdout_handle,
                 stderr=stderr_handle,
                 start_new_session=True,
+                **({"cwd": PROJECT_ROOT} if spec.sstv_live_config is not None else {}),
             )
             attempt["pid"] = process.pid
             verified, startup_bytes, startup_failure_reason = _wait_for_verified_start(
@@ -385,6 +404,15 @@ def execute_capture(
         "pll_lock_recovered": bool(complete and pll_warning_attempts),
         "complete": complete,
     })
+    if spec.sstv_live_config is not None:
+        try:
+            live_gain = json.loads(live_gain_path.read_text(encoding="utf-8"))
+            metadata["smart_gain"] = {**(spec.smart_gain or {}), "live": live_gain}
+            if live_gain.get("capture_started_at"):
+                metadata["capture_started_at"] = live_gain["capture_started_at"]
+        except (OSError, ValueError, TypeError):
+            metadata["smart_gain"] = {**(spec.smart_gain or {}), "live": {
+                "monitor_error": "Live gain diagnostics unavailable"}}
     if not complete:
         metadata["failure_reason"] = (
             TUNER_PLL_LOCK_FAILURE
