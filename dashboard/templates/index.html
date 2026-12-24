@@ -759,7 +759,7 @@
                             <select id="weather-gain-db"></select>
                         </label>
                         <label class="rf-check"><input id="weather-lna-agc" type="checkbox"> LNA AGC</label>
-                        <p class="rf-settings-help">Smart briefly measures the METEOR signal after SDRCC takes over the receiver, then keeps one fixed gain for the pass. The selected tuner gain is used if the measurement is unclear. LNA AGC is disabled in Smart mode.</p>
+                        <p class="rf-settings-help">Smart starts at the selected tuner gain and adjusts it during METEOR LRPT reception when the decoder reports no sync. Gain is held while the decoder is synchronized; the IQ stream continues without restarting SatDump. Fixed gain is the fallback if live control is unavailable. LNA AGC is disabled in Smart mode.</p>
                         <label class="rf-check"><input id="weather-dc-block" type="checkbox"> DC block</label>
                         <label class="rf-check"><input id="weather-iq-swap" type="checkbox"> IQ swap</label>
                     </fieldset>
@@ -813,7 +813,7 @@
                     </fieldset>
                     <button type="submit" class="control-button">Save ISS Voice settings</button>
                 </form>
-                <p id="iss-voice-settings-result" class="radio-settings-result-v0540g">For ISS Voice, Smart measures the 50 kHz ISS channel before recording and holds one gain for the full pass, bounded to 25.4 dB. The configured fallback is used if the probe cannot find a clear signal or fails; overload caps the selected gain at that fallback. For ISS SSTV, Smart adjusts during the continuous recording and freezes during detected image sync. Automatic uses the RTL-SDR's built-in gain control.</p>
+                <p id="iss-voice-settings-result" class="radio-settings-result-v0540g">Smart starts from the selected fallback gain, bounded to 25.4 dB. During scheduled ISS Voice missions, it adjusts between detected carriers; during ISS SSTV, it holds gain while image sync is detected. For short controlled captures, Smart measures the 50 kHz ISS channel before recording. Automatic uses the RTL-SDR's built-in gain control.</p>
             </section>
         </div>
 {% endif %}

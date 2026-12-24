@@ -28,6 +28,7 @@ _DEFAULT_STATE: dict[str, Any] = {
     "sample_rate": None,
     "gain_mode": None,
     "gain_db": None,
+    "smart_gain": None,
     "dc_block": False,
     "iq_swap": False,
     "pid": None,
@@ -157,6 +158,7 @@ def start(record_data: dict[str, Any], pid: int) -> dict[str, Any]:
             "sample_rate": pass_data.get("sample_rate"),
             "gain_mode": rf.get("gain_mode"),
             "gain_db": rf.get("gain_db"),
+            "smart_gain": rf.get("smart_gain"),
             "dc_block": bool(rf.get("dc_block")),
             "iq_swap": bool(rf.get("iq_swap")),
             "pid": pid,
@@ -168,6 +170,15 @@ def start(record_data: dict[str, Any], pid: int) -> dict[str, Any]:
         })
         _save_locked()
         return dict(_STATE)
+
+
+def update_gain(*, gain_db: float | None, smart_gain: dict[str, Any] | None) -> None:
+    with _LOCK:
+        if _STATE.get("active"):
+            _STATE["gain_db"] = gain_db
+            _STATE["smart_gain"] = smart_gain
+            _STATE["updated_at"] = _now_text()
+            _save_locked()
 
 
 def update_line(line: str) -> None:

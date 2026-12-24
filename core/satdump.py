@@ -208,12 +208,26 @@ def resolve_record_gain(record_data):
     rf = record_data.get("rf") or {}
     pass_data = record_data.get("pass") or {}
     device = record_data.get("device") or {}
-    selection = weather_smart_gain.resolve_capture_gain(
-        settings=rf,
-        receiver_serial=device.get("serial"),
-        frequency_hz=pass_data.get("frequency"),
-        sample_rate_hz=pass_data.get("sample_rate"),
-    )
+    from core import weather_live_gain
+    # The known LRPT pipelines support continuous IQ and decoder feedback.
+    # Start at the configured reference rather than lose early pass samples
+    # to a separate one-shot probe. Unknown pipelines retain the old probe.
+    if (str(rf.get("gain_mode") or "").lower() == "smart"
+            and weather_live_gain.supported_pass(str(pass_data.get("pipeline") or ""),
+                                                   int(pass_data.get("sample_rate") or 0))):
+        supported = config_core.get_rtl_sdr_valid_gains()
+        fallback = weather_smart_gain._supported_fallback_gain(rf.get("gain_db"), supported)
+        selection = {"gain_mode": "smart", "gain_db": fallback, "smart_gain": {
+            "enabled": True, "source": "weather_live", "selected_gain_db": fallback,
+            "fallback_gain_db": fallback, "maximum_gain_db": max(supported),
+        }}
+    else:
+        selection = weather_smart_gain.resolve_capture_gain(
+            settings=rf,
+            receiver_serial=device.get("serial"),
+            frequency_hz=pass_data.get("frequency"),
+            sample_rate_hz=pass_data.get("sample_rate"),
+        )
     rf.update(selection)
     record_data["rf"] = rf
 
@@ -231,6 +245,20 @@ def resolve_record_gain(record_data):
     return selection
 
 
+def prepare_live_record_command(record_data, *, deadline):
+    """Wrap only supported Smart LRPT missions, leaving direct command intact."""
+    data = record_data
+    rf = data.get("rf") or {}
+    if (rf.get("smart_gain") or {}).get("source") != "weather_live":
+        return data
+    from core import weather_live_gain
+    direct = list(data.get("direct_command") or data["command"])
+    data["direct_command"] = direct
+    data["command"] = weather_live_gain.wrapper_command(
+        direct, deadline=int(deadline), gain_db=float(rf["gain_db"]))
+    return data
+
+
 def align_timeout_to_pass_end(record_data, *, now_epoch=None):
     """Keep SatDump bounded by the immutable falling-edge end time."""
     data = record_data
@@ -239,7 +267,7 @@ def align_timeout_to_pass_end(record_data, *, now_epoch=None):
     end_epoch = int(end.timestamp()) if hasattr(end, "timestamp") else int(pass_data.get("end_epoch") or 0)
     current_epoch = int(datetime.now(timezone.utc).timestamp()) if now_epoch is None else int(now_epoch)
     remaining = max(1, end_epoch - current_epoch)
-    command = list(data.get("command") or [])
+    command = list(data.get("direct_command") or data.get("command") or [])
     if "--timeout" not in command:
         raise ValueError("SatDump command has no timeout argument")
     timeout_index = command.index("--timeout") + 1
@@ -247,8 +275,10 @@ def align_timeout_to_pass_end(record_data, *, now_epoch=None):
         raise ValueError("SatDump timeout argument has no value")
     command[timeout_index] = str(remaining)
     data["command"] = command
+    if "direct_command" in data:
+        data["direct_command"] = command
     data["timeout_seconds"] = remaining
-    return data
+    return prepare_live_record_command(data, deadline=end_epoch)
 
 
 def print_record_preview():
@@ -432,6 +462,15 @@ def record_now():
                 "smart_gain": gain_selection["smart_gain"],
             }, separators=(",", ":")), flush=True)
 
+        if (gain_selection.get("smart_gain") or {}).get("source") == "weather_live":
+            # Record NOW historically uses its full preview duration even if
+            # the next pass is in the future; keep that manual behavior.
+            end_epoch = int(data["pass"]["end"].timestamp())
+            start_epoch = int(data["pass"]["start"].timestamp())
+            now_epoch = int(time.time())
+            deadline = (end_epoch if start_epoch <= now_epoch < end_epoch
+                        else now_epoch + int(data["timeout_seconds"]))
+            prepare_live_record_command(data, deadline=deadline)
         print()
         print("Starting SatDump...")
         _print_record_data(data)
@@ -446,7 +485,8 @@ def record_now():
             },
         )
 
-        result = subprocess.run(data["command"])
+        result = subprocess.run(data["command"], **(
+            {"cwd": str(OUTPUT_DIR.parent.parent)} if "direct_command" in data else {}))
         success = result.returncode == 0
 
         event_bus.publish_satdump(

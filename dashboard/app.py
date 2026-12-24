@@ -1587,26 +1587,39 @@ def wait_for_profile_stopped(profile_name, timeout=15):
     return False
 
 
+def apply_weather_gain_message(line, *, record_data=None, live=False):
+    """Apply a measured gain snapshot from the current weather recorder."""
+    if not line.startswith(WEATHER_GAIN_RESULT_PREFIX):
+        return False
+    try:
+        selection = json.loads(line[len(WEATHER_GAIN_RESULT_PREFIX):])
+        if not isinstance(selection, dict):
+            raise ValueError("Invalid Weather gain snapshot")
+        gain = selection.get("gain_db")
+        smart_gain = selection.get("smart_gain")
+        mission_engine_core.mission_update_gain(
+            gain_mode=selection.get("gain_mode"), gain_db=gain, smart_gain=smart_gain,
+        )
+        if record_data is not None:
+            record_data.setdefault("rf", {}).update({
+                "gain_mode": selection.get("gain_mode"), "gain_db": gain,
+                "smart_gain": smart_gain,
+            })
+        if live:
+            live_rf.update_gain(gain_db=gain, smart_gain=smart_gain)
+        write_log(f"Mission Engine: Weather Smart Gain {gain} dB")
+    except (TypeError, ValueError, json.JSONDecodeError) as error:
+        write_log(f"Mission Engine: Smart Gain-resultaat onleesbaar: {error}")
+    return True
+
+
 def monitor_record_process(process):
     try:
         stdout, stderr = process.communicate()
 
         if stdout:
             for line in stdout.strip().splitlines():
-                if line.startswith(WEATHER_GAIN_RESULT_PREFIX):
-                    try:
-                        selection = json.loads(line[len(WEATHER_GAIN_RESULT_PREFIX):])
-                        mission_engine_core.mission_update_gain(
-                            gain_mode=selection.get("gain_mode"),
-                            gain_db=selection.get("gain_db"),
-                            smart_gain=selection.get("smart_gain"),
-                        )
-                        write_log(
-                            "Mission Engine: Weather Smart Gain gekozen op "
-                            f"{selection.get('gain_db')} dB"
-                        )
-                    except (TypeError, ValueError, json.JSONDecodeError) as error:
-                        write_log(f"Mission Engine: Smart Gain-resultaat onleesbaar: {error}")
+                if apply_weather_gain_message(line):
                     continue
                 write_log(line)
 
@@ -2012,6 +2025,8 @@ def monitor_auto_record_process(process):
             for raw_line in process.stdout:
                 line = raw_line.rstrip("\r\n")
                 if not line:
+                    continue
+                if apply_weather_gain_message(line, record_data=autopilot_runtime.get("record_data"), live=True):
                     continue
                 output_lines.append(line)
                 write_log(line)

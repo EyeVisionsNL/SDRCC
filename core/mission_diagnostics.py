@@ -218,6 +218,7 @@ def write_mission_diagnostics(
         "sample_rate": mission_data.get("sample_rate", pass_payload.get("sample_rate")),
         "gain_mode": mission_data.get("gain_mode", rf_payload.get("gain_mode")),
         "gain_db": mission_data.get("gain_db", rf_payload.get("gain_db")),
+        "smart_gain": mission_data.get("smart_gain", rf_payload.get("smart_gain")),
         "dc_block": mission_data.get("dc_block", rf_payload.get("dc_block")),
         "iq_swap": mission_data.get("iq_swap", rf_payload.get("iq_swap")),
     }

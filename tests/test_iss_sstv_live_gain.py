@@ -86,6 +86,17 @@ class GainTests(unittest.TestCase):
         self.assertIsNone(policy.choose({"snr_db": .5, "iq_rms_dbfs": -17,
                                          "clip_fraction": 0}, now=5, protected=False))
 
+    def test_voice_carrier_is_protected_until_hang_time_passes(self):
+        from core.satellite_live_gain import VoiceCarrierGuard
+        guard = VoiceCarrierGuard(240000)
+        guard.feed({"snr_db": 8}, 48000)
+        self.assertTrue(guard.protected)
+        guard.feed({"snr_db": 2}, 480000)
+        self.assertTrue(guard.protected)
+        guard.feed({"snr_db": 2}, 480000)
+        self.assertFalse(guard.protected)
+        self.assertEqual(guard.lock_count, 1)
+
     def test_falling_snr_reverses_trial(self):
         policy = live.LiveGainPolicy([0, 12.5, 14.4, 20.7, 25.4], 12.5)
         low = {"snr_db": 5, "iq_rms_dbfs": -42, "clip_fraction": 0}
@@ -103,6 +114,16 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("2400000", command)
         with self.assertRaises(ValueError):
             recorder.build_spec(**{**args, "gain_mode": "manual"}, sstv_live_config={"sstv_mode": "robot36"})
+
+    def test_voice_smart_path_is_explicit_and_never_uses_image_guard(self):
+        args = dict(mission_id="voice", receiver_serial="T1", frequency_hz=437800000,
+                    sample_rate_hz=240000, duration_seconds=10, gain_db=20.7, gain_mode="smart")
+        spec = recorder.build_spec(**args, iss_live_config={"protocol": "iss_voice"})
+        self.assertIsNone(spec.sstv_live_config)
+        self.assertEqual(spec.live_gain_config["protocol"], "iss_voice")
+        self.assertTrue(recorder.describe_capture(spec)["iss_live_gain_enabled"])
+        self.assertFalse(recorder.describe_capture(spec)["sstv_live_gain_enabled"])
+        self.assertIn("core.iss_sstv_live_gain", recorder.build_command(spec))
 
     def test_live_diagnostics_survive_verified_capture(self):
         with tempfile.TemporaryDirectory() as temp:

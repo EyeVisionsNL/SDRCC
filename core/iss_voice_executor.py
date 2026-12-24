@@ -166,21 +166,22 @@ def execute_pass(*, target: dict[str, Any], service_state: ServiceState,
                 detail="Receiver ready; capture bounded by the planned falling edge",
             )
 
-        # Unlike voice, SSTV may be silent during the initial gain probe.
-        # Start recording immediately and measure continuously only in Smart
-        # mode; Auto/Manual and all ordinary ISS Voice paths stay unchanged.
-        settings = iss_voice.get_settings(cfg) if is_sstv else {}
-        live_sstv_config = None
-        if is_sstv and settings["gain_mode"] == "smart":
+        # Both ISS protocols can be silent before the capture starts.
+        # Start immediately and apply the protocol-specific guard only in
+        # Smart mode; Auto and Manual remain the existing rtl_sdr path.
+        settings = iss_voice.get_settings(cfg)
+        live_iss_config = None
+        if settings["gain_mode"] == "smart":
             from core.rtl_smart_gain import closest_gain
             initial_gain = closest_gain(settings["valid_gains"], settings["gain_db"])
             gain_selection = {"gain_mode": "smart", "gain_db": initial_gain,
                               "smart_gain": {"enabled": True,
-                                             "source": "sstv_live",
+                                             "source": "sstv_live" if is_sstv else "iss_voice_live",
                                              "selected_gain_db": initial_gain,
                                              "fallback_gain_db": settings["gain_db"]}}
-            live_sstv_config = {
-                "sstv_mode": cfg["sstv_mode"],
+            live_iss_config = {
+                "protocol": "iss_sstv" if is_sstv else "iss_voice",
+                "sstv_mode": cfg.get("sstv_mode") if is_sstv else None,
                 "downlink_frequency_hz": int(cfg["downlink_frequency_hz"]),
                 "doppler_tracking": bool(cfg.get("doppler_tracking")),
                 "doppler_guard_hz": int(cfg["doppler_guard_hz"]),
@@ -203,7 +204,8 @@ def execute_pass(*, target: dict[str, Any], service_state: ServiceState,
             duration_seconds=duration, gain_db=gain_selection["gain_db"],
             gain_mode=gain_selection["gain_mode"], smart_gain=gain_selection["smart_gain"],
             ppm=int(cfg.get("ppm") or 0),
-            **({"sstv_live_config": live_sstv_config} if live_sstv_config is not None else {}),
+            **(({"sstv_live_config" if is_sstv else "iss_live_config": live_iss_config})
+               if live_iss_config is not None else {}),
         )
         output_dir = spec.output_directory
         iss_voice_runtime.update(
