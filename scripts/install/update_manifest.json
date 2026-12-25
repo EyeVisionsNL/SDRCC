@@ -3083,10 +3083,12 @@
     "f5ba35aa30464d49e1cc2a5809ff94c1542fd85091ac1c6d7acb30442f268362"
   ],
   "core/live_rf.py": [
-    "32260deb1ef0f4c2274b5f5afcc4a91809cfab6e261ae05e4ee4a54276eaca15"
+    "32260deb1ef0f4c2274b5f5afcc4a91809cfab6e261ae05e4ee4a54276eaca15",
+    "f5d372abd2c4a76e9dcbc92b9f99d6d6351feaef723e9057fa99540d8b7a1009"
   ],
   "core/mission_diagnostics.py": [
-    "ee852bd56d3ee70762e5203fe77816007f6ed7ee5e445911c38200a165762f3f"
+    "ee852bd56d3ee70762e5203fe77816007f6ed7ee5e445911c38200a165762f3f",
+    "0c76f1dc016297e88d85b6e8b7f1648eb40b80745cdfd9089720ecedc7a2beb2"
   ],
   "tests/test_weather_live_gain.py": [
     "68e7b1b07472cdab298bc0cc07e87b8500785af35ae448e08e8d553bfed682ae"
