@@ -94,6 +94,17 @@ const root = path.join(__dirname, "..");
   const at=Date.parse("2026-12-05T11:00:00Z");
   const healthy={status:"monitoring",observed_utc:new Date(at).toISOString(),active:[],checks:{ram:{state:"ok",presentation:"normal"}}};
   assert.equal(overviewSummary(healthy,at).state,"normal");
+  const reduced={...healthy,checks:{...healthy.checks,adsb_rate:{
+    state:"ok",presentation:"information",traffic_classification:"reduced_traffic",
+    traffic_summary:"Reduced received air traffic · Christmas Day context."
+  }}};
+  assert.equal(overviewSummary(reduced,at).state,"monitoring");
+  assert.equal(overviewSummary(reduced,at).counts.information,1);
+  assert.match(overviewSummary(reduced,at).summary,/Christmas Day context/);
+  assert.deepEqual(groupOverview(reduced,["adsb_rate"],true),["Information","monitoring"]);
+  assert.equal(overviewSummary({...reduced,active:[{rule:"ram"}]},at).state,"attention");
+  assert.equal(overviewSummary(reduced,at+181000).state,"unavailable");
+
   assert.equal(overviewSummary(healthy,at+181000).state,"unavailable");
   assert.equal(overviewSummary({...healthy,status:"paused"},at).state,"unavailable");
   assert.equal(overviewSummary({...healthy,active:[{rule:"ram"}]},at).state,"attention");

@@ -214,3 +214,22 @@ The land/water geometry import uses four sequential subregion queries with whole
 Land/water aggregate limits now account for all four independent subregion requests: up to 12,000 unique features, 320,000 vertices and a 20 MB cache for either the base region or one adaptive tile. The per-request and structure limits are unchanged. Cache reading, writing and adaptive readiness share the same group-specific limits; validated area indexes store coordinates as lossless double-precision arrays and compact grid memberships. No change to per-observation geometry work budgets, public request frequency, or the all-parts-success requirement. Previously downloaded files are still accepted. Map completeness remains dependent on the provider and explicitly supported mapped geometry.
 
 Area imports now checkpoint validated subregion results independently in bounded staging files tied to the exact rounded region and the previous complete cache revision. The job survives process restarts and retains completed parts for up to seven days. The next eligible retry resumes the first missing or invalid part; a manual refresh of a still-fresh complete cache also resumes automatically. Partial data never enters the active hazard index, and the previous matching complete cache remains usable. Atomic publication invalidates staging even if cleanup is interrupted. The base status reports saved parts out of four; adaptive status reports pending area jobs, prioritizes eligible incomplete jobs after the existing cooldown, and includes staging-only tiles in the existing tile retention bound. No extra per-attempt requests, changes to the rounded region, AI work budgets, or cache group limits.
+
+### ADS-B quiet-traffic context (0.82.15)
+
+A lower ADS-B message rate and received target count can be informational if both
+decline together while messages per received target and observed range remain
+comparable. The observer uses paired 15-minute active samples and at least three
+comparable historic days, plus a fresh positive raw sample/message flow, low
+dropped samples, verified service/USB and non-conflicting aircraft field evidence.
+A zero, missing, stale or conflicting observation never grants this exception.
+
+Common calendar occasions (year-end and Western Easter-related dates, and 1 May)
+are labelled in station-local time and excluded from ordinary ADS-B baseline
+windows. This is context, not a local statutory holiday calendar or an annual
+traffic model; the existing 90-day history cannot establish an annual baseline.
+Actual lower traffic is not proven. Independent receiver and technical warnings
+remain active. A retained rate/density alert clears only after three supported
+checks. Intelligence on desktop and mobile shows the informational status and
+original measured comparisons without creating a new warning or automatic restart.
+No additional database, background worker, model training or network lookup.

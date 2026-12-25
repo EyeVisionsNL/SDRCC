@@ -83,22 +83,25 @@
   }
   // Small Markdown subset; model output is never interpreted as HTML or URLs.
   function checkLabel(check){
-    const labels={normal:"Normal",collecting:"Collecting data",learning:"Learning baseline",standby:"Standby",unavailable:"Data unavailable",insufficient:"Insufficient baseline",threshold:"Threshold exceeded",watch:"Watching"};
+    const labels={normal:"Normal",information:"Information",collecting:"Collecting data",learning:"Learning baseline",standby:"Standby",unavailable:"Data unavailable",insufficient:"Insufficient baseline",threshold:"Threshold exceeded",watch:"Watching"};
     return labels[check?.presentation]||(check?.state==="ok"?"Normal":check?.state==="bad"?"Threshold exceeded":check?.state==="hold"?"Watching":"Data unavailable");
   }
   function overviewSummary(data,now=Date.now()){
     const active=data?.active||[], rows=Object.values(data?.checks||{}),stamp=Date.parse(data?.observed_utc);
     const fresh=data?.status==="monitoring"&&Number.isFinite(stamp)&&now-stamp<=180000&&now-stamp>=-30000&&!data.error;
-    const counts={normal:0,collecting:0,learning:0,standby:0,unavailable:0,insufficient:0,threshold:0,watch:0};
+    const counts={normal:0,information:0,collecting:0,learning:0,standby:0,unavailable:0,insufficient:0,threshold:0,watch:0};
     for(const row of rows){
       const key=Object.hasOwn(counts,row.presentation)?row.presentation:row.state==="ok"?"normal":row.state==="bad"?"threshold":row.state==="hold"?"watch":"unavailable";
       counts[key]++;
     }
     const waiting=counts.collecting+counts.learning+counts.insufficient;
-    if(active.length)return {state:"attention",title:active.length+" open alert"+(active.length===1?"":"s"),summary:"Review the retained alert"+(active.length===1?"":"s")+" directly below."+(fresh?"":" Current monitoring is not verified."),counts,fresh};
+    const traffic=fresh?rows.find(row=>row.presentation==="information"&&row.traffic_classification==="reduced_traffic"):null;
+    const trafficNote=traffic?.traffic_summary?" "+traffic.traffic_summary:"";
+    if(active.length)return {state:"attention",title:active.length+" open alert"+(active.length===1?"":"s"),summary:"Review the retained alert"+(active.length===1?"":"s")+" directly below."+(fresh?trafficNote:" Current monitoring is not verified."),counts,fresh};
     if(!fresh)return {state:"unavailable",title:data?.status==="paused"?"Monitoring paused":"Monitoring not verified",summary:"No open alerts recorded. Current checks are unavailable, paused or stale.",counts,fresh};
-    if(counts.threshold||counts.unavailable)return {state:"attention",title:"Review observations",summary:counts.threshold+" threshold breach"+(counts.threshold===1?"":"es")+" awaiting or requiring review · "+counts.unavailable+" data unavailable. No open alerts.",counts,fresh};
-    if(!rows.length||counts.normal===0)return {state:"unavailable",title:"Collecting observations",summary:"No completed normal checks yet. No open alerts recorded.",counts,fresh};
+    if(counts.threshold||counts.unavailable)return {state:"attention",title:"Review observations",summary:counts.threshold+" threshold breach"+(counts.threshold===1?"":"es")+" awaiting or requiring review · "+counts.unavailable+" data unavailable. No open alerts."+trafficNote,counts,fresh};
+    if(!rows.length||(!counts.normal&&!counts.information))return {state:"unavailable",title:"Collecting observations",summary:"No completed normal checks yet. No open alerts recorded.",counts,fresh};
+    if(counts.information)return {state:"monitoring",title:traffic?"Reduced air traffic · information":"Monitoring · information",summary:"No open alerts."+trafficNote+(waiting||counts.standby||counts.watch?" Other checks are waiting, on standby or watching; see checks.":""),counts,fresh};
     if(waiting||counts.standby||counts.watch)return {state:"monitoring",title:"Monitoring · no open alerts",summary:waiting+" collecting / learning / insufficient baseline · "+counts.standby+" standby · "+counts.watch+" watching. Details remain available.",counts,fresh};
     return {state:"normal",title:"Monitored checks normal",summary:"No open alerts. All available scheduled checks are normal.",counts,fresh};
   }
@@ -114,6 +117,7 @@
     if(states.includes("Learning baseline"))return ["Learning baseline","monitoring"];
     if(states.includes("Insufficient baseline"))return ["Insufficient baseline","monitoring"];
     if(states.includes("Standby"))return [states.every(s=>s==="Standby")?"Standby":"Partial standby","unavailable"];
+    if(states.includes("Information"))return ["Information","monitoring"];
     return ["Normal","normal"];
   }
   function renderAIAnswer(target, value, meta = {}) {
@@ -794,7 +798,7 @@
   let assessmentSnapshot = null;
   function anomalySignature(data) {
     return JSON.stringify([data.status, (data.active || []).map(a => [a.rule,a.id,!!a.acknowledged_at]).sort(),
-      Object.entries(data.checks || {}).map(([key,c]) => [key,c.state]).sort()]);
+      Object.entries(data.checks || {}).map(([key,c]) => [key,c.state,c.presentation]).sort()]);
   }
   function assessmentStaleness(previous, current) {
     if (!previous || !current) return "";
@@ -1006,7 +1010,8 @@
       const title=document.createElement("strong");title.textContent=event.title;
       const status=document.createElement("span");
       const recovering=data.status==="monitoring" && check.state==="ok";
-      status.textContent=(check.severity||"warning").toUpperCase()+" · "+(recovering?"RECOVERING":check.state==="unknown"?"NOT VERIFIED":"OPEN");
+      const reclassifying=recovering&&check.presentation==="information";
+      status.textContent=(check.severity||"warning").toUpperCase()+" · "+(reclassifying?"RECLASSIFYING":recovering?"RECOVERING":check.state==="unknown"?"NOT VERIFIED":"OPEN");
       head.append(title,status);card.append(head);
       const line=text=>{const el=document.createElement("p");el.textContent=text;card.append(el);};
       line("Opened: "+localHealthTime(event.timestamp)+" (local)"+(event.acknowledged_at?" · Acknowledged":""));
@@ -1037,10 +1042,11 @@
       if(check.current!=null && check.baseline!=null && check.baseline>0) {
         const gauge=document.createElement("div");gauge.className="ai-alert-gauge";
         const fill=document.createElement("div");fill.style.width=Math.max(0,Math.min(100,check.current/check.baseline*100))+"%";gauge.append(fill);details.append(gauge);
-        detailLine("Current / historical baseline: "+check.current.toFixed(2)+" / "+check.baseline.toFixed(2)+" msg/s ("+check.change_pct+"%; "+check.prior_days+" prior days).");
+        const comparisonUnit=event.rule.endsWith("_density")?" simultaneous targets":" msg/s";
+        detailLine("Current / historical baseline: "+check.current.toFixed(2)+" / "+check.baseline.toFixed(2)+comparisonUnit+" ("+check.change_pct+"%; "+check.prior_days+" prior days).");
         detailLine("Traffic and propagation vary; this is not proof of a hardware fault.");
       }
-      detailLine(recovering?"Recovery confirmation: "+Math.min(check.consecutive,check.clear_required||3)+"/"+(check.clear_required||3)+" normal checks. Alert closes automatically.":check.state==="unknown"?"Condition not verified; missing data cannot clear the alert.":"Waiting for "+(check.clear_required||3)+" consecutive normal checks.");
+      detailLine(recovering?(reclassifying?"Context confirmation: ":"Recovery confirmation: ")+Math.min(check.consecutive,check.clear_required||3)+"/"+(check.clear_required||3)+(reclassifying?" supported checks. Alert closes automatically; cause not verified.":" normal checks. Alert closes automatically."):check.state==="unknown"?"Condition not verified; missing data cannot clear the alert.":"Waiting for "+(check.clear_required||3)+" consecutive normal checks.");
       if(fresh)detailLine("Manual recheck at "+localHealthTime(data.recheck.observed_utc)+": "+fresh.state+" · "+fresh.detail+" (not counted toward confirmation)");
       detailLine("Recommended: "+(recovering?"Allow automatic confirmation; investigate only if the warning recurs.":check.advice||"Review the observation."));
       section.append(card);
@@ -1070,7 +1076,7 @@
     if(data.mqtt) note(data.mqtt_result||"No MQTT event sent.");
     if(data.status!=="monitoring") note("Monitoring paused or not yet sampled. Open alerts are retained; no recovery inferred.");
     activeAlerts(data);
-    const contextRows=Object.entries(data.checks).filter(([,c])=>c.state!=="ok").map(([key,c])=>[c.title||key,checkLabel(c),c.detail||"Not observed"]);
+    const contextRows=Object.entries(data.checks).filter(([,c])=>c.state!=="ok"||c.presentation==="information").map(([key,c])=>[c.title||key,checkLabel(c),c.detail||"Not observed"]);
     if(contextRows.length)detailTable("Checks requiring context",["Check","Status","Reason"],contextRows);
     const technicalStart=inspectData.children.length;
     const rateRows = receptionServices.map(([key,label])=>{
@@ -1099,7 +1105,7 @@
     });
     detailTable("Traffic Pattern Learning · existing reception history",
       ["Metric","Station local time","Comparison basis","Valid days","Median","Observed min–max"],patternRows);
-    note("Same weekday over 8 weeks, otherwise matching weekday/weekend type over 28 days. At least 3 valid active windows. DST gaps/repeated times excluded. Min–max is descriptive; detection thresholds are unchanged. No new storage or AI training.");
+    note("Same weekday over 8 weeks, otherwise matching weekday/weekend type over 28 days. At least 3 valid active windows. DST gaps/repeated times excluded. Common calendar occasions are labelled and kept out of the ordinary ADS-B baseline. There is no annual holiday baseline. Min–max is descriptive; no new storage or AI training.");
     if(aisAvailable){
     detailTable("AIS decoder input · native diagnostics",["Check","Status","Observation"],["ais_input"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,checkLabel(c),c.detail||"Not observed"];}));
     note("AIS raw input counters must be available and unchanged across three distinct intervals. Missing diagnostics or quiet traffic never trigger an automatic restart.");
@@ -1182,7 +1188,7 @@
     if(adsbAvailable){
       detailTable("Aviation & decoder observations · advisory alerts",["Check","Status","Observation"],
         ["adsb_density","adsb_samples","adsb_drops","adsb_fields"].map(key=>{const c=data.checks?.[key]||{};return [c.title||key,checkLabel(c),c.detail||"Not observed"];}));
-      note("Raw sample flow is independent of aircraft count. Missing or repeated statistics windows do not confirm a warning or recovery.");
+      note("Raw sample flow is independent of aircraft count. A proportional decrease with comparable observed range and fresh healthy technical diagnostics can be informational. Missing, zero, repeated or conflicting evidence cannot downgrade a warning. A calendar occasion alone never changes alert severity.");
     }
     note("Monitoring, automatic AI, MQTT, recovery and voice preferences are in Settings.");
     if(aisAvailable&&data.ais_recovery_last_utc)note("Last automatic AIS restart claimed (local): "+localHealthTime(data.ais_recovery_last_utc)+" · See Receiver Recovery history for outcome.");

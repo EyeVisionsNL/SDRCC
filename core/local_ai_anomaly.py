@@ -73,6 +73,8 @@ def check_presentation(rule, row, checks, monitor_status="monitoring"):
     if monitor_status != "monitoring":
         return "standby"
     state=row.get("state","unknown")
+    if state=="ok" and rule in ("adsb_rate","adsb_density") and row.get("traffic_classification")=="reduced_traffic":
+        return "information"
     if state in ("ok","bad","hold"):
         return {"ok":"normal","bad":"threshold","hold":"watch"}[state]
     detail=str(row.get("detail","")).lower()
@@ -313,6 +315,146 @@ def comparable_windows(now):
     return context,same_weekday,same_daytype
 
 
+def calendar_event(wall):
+    """Common calendar occasions, not a country-specific legal holiday list."""
+    fixed={(1,1):"New Year's Day",(5,1):"1 May",(12,24):"Christmas Eve",
+           (12,25):"Christmas Day",(12,26):"26 December",(12,31):"New Year's Eve"}
+    if (wall.month,wall.day) in fixed:
+        return fixed[(wall.month,wall.day)]
+    # Gregorian Western Easter (Meeus/Jones/Butcher). Calendar context only;
+    # neither public-holiday status nor reduced traffic is assumed worldwide.
+    year=wall.year
+    a=year%19
+    b,c=divmod(year,100)
+    d,e=divmod(b,4)
+    f=(b+8)//25
+    g=(b-f+1)//3
+    h=(19*a+b-d-g+15)%30
+    i,k=divmod(c,4)
+    l=(32+2*e+2*i-h-k)%7
+    m=(a+11*h+22*l)//451
+    month,day=divmod(h+l-7*m+114,31)
+    easter=datetime(year,month,day+1).date()
+    return {-2:"Good Friday",0:"Easter Sunday",1:"Easter Monday",39:"Ascension Day",
+            49:"Pentecost Sunday",50:"Pentecost Monday"}.get((wall.date()-easter).days)
+
+
+def adsb_comparable_windows(now, windows=None):
+    """Keep marked calendar windows out of ordinary ADS-B history."""
+    context,weekday,daytype=windows if windows is not None else comparable_windows(now)
+    def occasion(end):
+        return calendar_event(datetime.fromtimestamp(end)) or calendar_event(datetime.fromtimestamp(end-900))
+    # Reception history is retained for 90 days, so a yearly holiday has no
+    # supported annual reference. Retain the ordinary-day comparator and
+    # label the occasion; only measured RF + traffic evidence can reclassify.
+    return (dict(context,calendar_context=occasion(now)),
+            [stamp for stamp in weekday if not occasion(stamp)],
+            [stamp for stamp in daytype if not occasion(stamp)])
+
+
+def adsb_traffic_window(db,end):
+    """Paired 15-minute metrics from the same valid, active samples."""
+    rows=db.execute("SELECT adsb_on,adsb_rate,adsb_targets,adsb_range FROM samples WHERE ts>? AND ts<=?",
+                    (end-900,end)).fetchall()
+    if not 10<=len(rows)<=20 or any(row[0]!=1 for row in rows):
+        return None
+    def number(value,upper):
+        return type(value) in (int,float) and math.isfinite(value) and 0<value<=upper
+    # Actual zero reception is not quiet-traffic evidence. A few absent
+    # range/position measurements are tolerated, but never measured zero flow.
+    if any(row[1]==0 or row[2]==0 for row in rows):
+        return None
+    valid=[(rate,targets,reach) for _,rate,targets,reach in rows
+           if number(rate,1e12) and number(targets,1e6) and number(reach,500)]
+    if len(valid)<10 or len(valid)<len(rows)*.8:
+        return None
+    rates,targets,ranges=zip(*valid)
+    return {"rate":statistics.mean(rates),"targets":statistics.mean(targets),
+            "yield":sum(rates)/sum(targets),"range_nm":statistics.mean(ranges)}
+
+
+def adsb_traffic_evidence(db,now,windows):
+    """Joint historical medians; never divide unrelated sample windows."""
+    current=adsb_traffic_window(db,now)
+    if current is None:
+        return None
+    _,weekday,daytype=windows
+    cache={}
+    def values(epochs):
+        found=[]
+        for stamp in epochs:
+            if stamp not in cache:
+                cache[stamp]=adsb_traffic_window(db,stamp)
+            if cache[stamp] is not None:
+                found.append(cache[stamp])
+        return found
+    prior=values(weekday)
+    mode="same_weekday"
+    if len(prior)<PATTERN_MIN_DAYS:
+        prior=values(daytype)
+        mode="same_daytype"
+    if len(prior)<PATTERN_MIN_DAYS:
+        return None
+    baseline={key:statistics.median(row[key] for row in prior) for key in current}
+    return {"current":current,"baseline":baseline,"prior_days":len(prior),"baseline_mode":mode}
+
+
+def classify_adsb_traffic(checks):
+    """Downgrade only corroborated low received traffic, never a technical rule."""
+    rate=checks.get("adsb_rate",{})
+    density=checks.get("adsb_density",{})
+    evidence=rate.get("traffic_evidence")
+    if (rate.get("state") not in ("bad","hold") or density.get("state")!="bad"
+            or (density.get("change_pct") or 0)>=0 or not evidence):
+        return checks
+    latest=rate.get("latest_sample") or {}
+    if latest.get("state")!="receiving" or not (latest.get("rate") or 0)>0:
+        return checks
+    # Positive fresh native diagnostics are required. No known or missing
+    # service/USB/sample/drop evidence can lower a warning.
+    if any(checks.get(key,{}).get("state")!="ok"
+           for key in ("analytics","adsb_service","usb_identity","adsb_samples","adsb_drops")):
+        return checks
+    samples=checks["adsb_samples"]
+    if not (samples.get("samples_processed") or 0)>0 or not (samples.get("messages") or 0)>0:
+        return checks
+    fields=checks.get("adsb_fields",{})
+    # Low traffic can leave fewer than ten comparable field reports. Accept
+    # fresh small samples only with positive evidence and no outliers; missing,
+    # repeated or suspicious fields do not grant an exception.
+    if fields.get("state")!="ok" and not (
+            fields.get("state")=="unknown" and fields.get("snapshot_epoch") is not None
+            and 3<=fields.get("comparable_count",0)<10 and fields.get("outside_count")==0):
+        return checks
+    current,base=evidence["current"],evidence["baseline"]
+    target_ratio=current["targets"]/base["targets"]
+    yield_ratio=current["yield"]/base["yield"]
+    range_ratio=current["range_nm"]/base["range_nm"]
+    # Conservative guard: a proportional count/rate decline, at least a few
+    # received aircraft, and a comparable observed RF range. These are local
+    # samples and cannot establish total traffic or prove healthy hardware.
+    if not (base["targets"]>=10 and base["range_nm"]>=20 and current["targets"]>=3
+            and base["targets"]-current["targets"]>=10 and target_ratio<=.5
+            and current["rate"]/base["rate"]<=.6 and .75<=yield_ratio<=1.5
+            and range_ratio>=.8):
+        return checks
+    holiday=rate.get("calendar_context")
+    summary=("Likely quieter received air traffic"+(" · "+holiday+" calendar context" if holiday else "")
+             +". Message yield and observed range remain comparable; raw flow and drop checks normal. Cause not verified.")
+    detail=(f"{summary} Paired 15-min means: {current['targets']:.1f} vs {base['targets']:.1f} aircraft, "
+            f"{current['rate']:.2f} vs {base['rate']:.2f} msg/s, "
+            f"{current['yield']:.2f} vs {base['yield']:.2f} msg/s per received target, "
+            f"observed range {current['range_nm']:.1f} vs {base['range_nm']:.1f} NM; "
+            f"{evidence['prior_days']} comparable active days.")
+    classified=dict(checks)
+    for key in ("adsb_rate","adsb_density"):
+        original=checks[key]
+        classified[key]=dict(original,state="ok",raw_state=original["state"],
+                             traffic_classification="reduced_traffic",traffic_summary=summary,
+                             detail=detail+" Original comparison: "+original["detail"])
+    return classified
+
+
 def pattern_baseline(now, read_window, windows=None):
     """Deterministic adaptive median of valid active history, not LLM training."""
     context,weekday,daytype=windows if windows is not None else comparable_windows(now)
@@ -343,11 +485,13 @@ def pattern_baseline(now, read_window, windows=None):
 
 
 def pattern_label(meta):
+    suffix=("; "+meta["calendar_context"]+" calendar context, ordinary-day reference"
+            if meta.get("calendar_context") else "")
     if meta["baseline_mode"]=="same_weekday":
-        return f"{meta['local_weekday']} at {meta['local_time']} local; {meta['prior_days']} comparable days / up to 8 weeks"
+        return f"{meta['local_weekday']} at {meta['local_time']} local; {meta['prior_days']} comparable days / up to 8 weeks"+suffix
     if meta["baseline_mode"]=="same_daytype":
-        return f"{meta['day_type']} at {meta['local_time']} local; {meta['prior_days']} comparable days / prior 28 days"
-    return f"{meta['day_type']} at {meta['local_time']} local; {meta['prior_days']}/3 required; {meta['same_weekday_days']} same-weekday days"
+        return f"{meta['day_type']} at {meta['local_time']} local; {meta['prior_days']} comparable days / prior 28 days"+suffix
+    return f"{meta['day_type']} at {meta['local_time']} local; {meta['prior_days']}/3 required; {meta['same_weekday_days']} same-weekday days"+suffix
 
 
 def density_check(db, now, service="ais", *, windows=None):
@@ -391,12 +535,13 @@ def history_checks(root, now):
             checks["analytics"]=result("bad" if age>180 else "ok",f"Latest sample age: {int(age)} s")
             cols={r[1] for r in db.execute("PRAGMA table_info(samples)")}
             windows=comparable_windows(now) if age<=180 else None
+            adsb_windows=adsb_comparable_windows(now,windows) if windows is not None else None
             if age<=180 and {"ais_on","ais_fresh"}<=cols:
                 checks["ais_density"]=density_check(db,now,windows=windows)
             elif age>180:
                 checks["ais_density"]=result("unknown","Reception history is stale")
             if age<=180 and {"adsb_on","adsb_targets"}<=cols:
-                checks["adsb_density"]=density_check(db,now,"adsb",windows=windows)
+                checks["adsb_density"]=density_check(db,now,"adsb",windows=adsb_windows)
             elif age>180:
                 checks["adsb_density"]=result("unknown","Reception history is stale")
             for service in ("ais","adsb"):
@@ -411,7 +556,7 @@ def history_checks(root, now):
                     continue
                 window=window_stats(db,service,now)
                 current=window["mean"]
-                baseline,pattern=pattern_baseline(now,lambda end:rate_window(db,service,end),windows)
+                baseline,pattern=pattern_baseline(now,lambda end:rate_window(db,service,end),adsb_windows if service=="adsb" else windows)
                 meta={"latest_sample":sample,"current":current,**pattern,
                       "window_samples":window["count"],"active_samples":window["active"],"valid_samples":window["valid"]}
                 if current is None or baseline is None:
@@ -433,6 +578,13 @@ def history_checks(root, now):
                 detail=f"15-min mean {current:.2f} msg/s; baseline {baseline:.2f} msg/s ({pattern_label(pattern)}); {100*(ratio-1):+.1f}%"
                 # Hysteresis remains unchanged: warning <=40%; clear >=60%.
                 checks[key]=result("bad" if ratio<=.4 else "ok" if ratio>=.6 else "hold",detail,baseline=baseline,change_pct=round(100*(ratio-1),1),**meta)
+            if (adsb_windows is not None and {"adsb_on","adsb_rate","adsb_targets","adsb_range"}<=cols
+                    and checks["adsb_rate"]["state"] in ("bad","hold")
+                    and checks["adsb_density"]["state"]=="bad"
+                    and (checks["adsb_density"].get("change_pct") or 0)<0):
+                paired=adsb_traffic_evidence(db,now,adsb_windows)
+                if paired is not None:
+                    checks["adsb_rate"]["traffic_evidence"]=paired
     except (OSError,sqlite3.Error,ValueError,TypeError):
         return checks
     return checks
@@ -1574,7 +1726,8 @@ def adsb_field_check(data):
     bad=data["outside_rows"]
     detail=f"{bad}/{n} reports outside local diagnostic field bounds; {data['eligible']} eligible reports; station-wide"
     if n<10:
-        return result("unknown","Insufficient comparable reports; "+detail)
+        return result("unknown","Insufficient comparable reports; "+detail,
+                      snapshot_epoch=data["snapshot_epoch"],comparable_count=n,outside_count=bad)
     ratio=bad/n
     state="bad" if bad>=5 and ratio>=.2 else "ok" if ratio<=.05 else "hold"
     return result(state,detail,snapshot_epoch=data["snapshot_epoch"],
@@ -2140,7 +2293,7 @@ class Monitor:
             if not permitted() or not self.get_state()["enabled"]:
                 raise ValueError("Monitoring is paused.")
             generation=self.generation
-        checks=dict(collect(self.root,now))
+        checks=classify_adsb_traffic(dict(collect(self.root,now)))
         checks.pop("_motion_observations",None)
         checks.pop("_navigation_observations",None)
         checks.pop("_ais_input_sample",None)
@@ -2189,7 +2342,7 @@ class Monitor:
                     "checks":checks,
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
-                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. At <=6 kn, corroborated recent nearby stationary reports or opposing stable reported heading plus aligned ground displacement are informational, not proof of normal harbour manoeuvres. Matching operator-approved course and circular movement examples are informational after three independent approvals for the same vessel, or three distinct vessels in separated windows in the same fine geographic cell, with matching type, approach, signed turn and similar speed. Water taxi feedback remains vessel-specific. Passenger services include ferries, passenger vessels / Waterbus and recognized water taxis. A closely time-matched moving nearby vessel ahead before a turn, with closing then increasing separation and aligned ground movement, may provide possible traffic-avoidance context. A measured approach and three stable stopped reports within 75 m of the same mapped ferry terminal or berth may indicate a passenger stop. Confirmed speed drops alone for recognized water taxis are always informational, regardless of position stability, course alignment or mapped berth context. Plausible displacement and stable stationary reports within 40 m provide optional stop context; independent navigation and hazard checks remain active. Mean speed decrease below 0.06 kn/s between observed reports is informational; sparse reports do not establish instantaneous braking. Three independent vessel-specific approvals of a similar speed drop, approach, duration and cell are informational. A fast passenger-service approach followed by two low-speed reports with plausible aligned ground legs may indicate a slow turn. A single course-change rule observation for a recognized water taxi is informational at any speed unless an independent AIS inconsistency also occurs; circular, erratic, mapped-land and possible-contact checks remain independent. Recognized sightseeing and event vessels (curated MMSI identities, no name-only match) may have informational course changes when the measured approach lies along the reported turning arc and the departure agrees with reported course, or a single coherent near-return (300–450 degrees) with corroborated ground legs; speed-drop policy, repeated/erratic turning, mapped land, contact and consistency checks remain independent. A sharp turn at low speed may be informational when received approach and departure legs align with COG inside mapped water and a nearby water edge is corroborated by explicit mapped land or quay. Unknown or ambiguous geometry does not qualify; independent hazard and inconsistency checks remain active. These are informational, not verified intent or safety; no route, timetable or collision prediction. Other changes still warn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. Recognized amphibious vehicles have informational land movement, land-context turns and speed drops, and positively mapped land/water transitions. Unknown geometry or water-only observations retain ordinary rules. Repeated turns and loops are informational only on positively mapped land; AIS consistency and contact observations remain independent. Additional hazard observations require two separately corroborated near-return turns, repeated alternating sharp course changes, repeated actual moving positions within explicit mapped land use, an abrupt stable stop after a measured approach to an explicitly mapped bridge pier, quay, lock boundary or shoreline, or synchronized converging and stopping AIS tracks. Optional regional geometry is incomplete and is never a navigational chart; opt-in adaptive coverage selects bounded additional coarse tiles from seven days of corroborated observation time buckets. No actual impact, grounding, defect, future collision, distress, spoofing or wrongdoing is inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. AIS raw input checks require distinct native byte and message counters from the same runtime; three unchanged intervals after previous input confirm an observation, missing diagnostics never trigger restart. Optional confirmed AIS and ADS-B flow restarts use existing Receiver Manager authority, one attempt per episode and independent 15-minute cooldowns; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only, no seasonal or holiday model. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair; optional guarded decoder restarts only."}
+                    "scope":"Advisory only; 5 consecutive minute observations open rate/density warnings, 3 open other technical alerts and 3 normal observations clear an alert. Movement requires 3 distinct fresh reports for the same ordinary commercial vessel after a reported speed drop from >=6 to <=0.5 kn; observation window 10 min. Course check: >=90 degree COG change with following report within 30 degrees; speed >=3 kn. At <=6 kn, corroborated recent nearby stationary reports or opposing stable reported heading plus aligned ground displacement are informational, not proof of normal harbour manoeuvres. Matching operator-approved course and circular movement examples are informational after three independent approvals for the same vessel, or three distinct vessels in separated windows in the same fine geographic cell, with matching type, approach, signed turn and similar speed. Water taxi feedback remains vessel-specific. Passenger services include ferries, passenger vessels / Waterbus and recognized water taxis. A closely time-matched moving nearby vessel ahead before a turn, with closing then increasing separation and aligned ground movement, may provide possible traffic-avoidance context. A measured approach and three stable stopped reports within 75 m of the same mapped ferry terminal or berth may indicate a passenger stop. Confirmed speed drops alone for recognized water taxis are always informational, regardless of position stability, course alignment or mapped berth context. Plausible displacement and stable stationary reports within 40 m provide optional stop context; independent navigation and hazard checks remain active. Mean speed decrease below 0.06 kn/s between observed reports is informational; sparse reports do not establish instantaneous braking. Three independent vessel-specific approvals of a similar speed drop, approach, duration and cell are informational. A fast passenger-service approach followed by two low-speed reports with plausible aligned ground legs may indicate a slow turn. A single course-change rule observation for a recognized water taxi is informational at any speed unless an independent AIS inconsistency also occurs; circular, erratic, mapped-land and possible-contact checks remain independent. Recognized sightseeing and event vessels (curated MMSI identities, no name-only match) may have informational course changes when the measured approach lies along the reported turning arc and the departure agrees with reported course, or a single coherent near-return (300–450 degrees) with corroborated ground legs; speed-drop policy, repeated/erratic turning, mapped land, contact and consistency checks remain independent. A sharp turn at low speed may be informational when received approach and departure legs align with COG inside mapped water and a nearby water edge is corroborated by explicit mapped land or quay. Unknown or ambiguous geometry does not qualify; independent hazard and inconsistency checks remain active. These are informational, not verified intent or safety; no route, timetable or collision prediction. Other changes still warn. Possible circle: >=7 moving reports, >=300 degrees coherent turning, near return, within 20 min. Consistency: two consecutive position intervals imply >70 kn and >3x both reported speeds plus 20 kn. Report ages are last-signal estimates, not guaranteed position timestamps. Recognized amphibious vehicles have informational land movement, land-context turns and speed drops, and positively mapped land/water transitions. Unknown geometry or water-only observations retain ordinary rules. Repeated turns and loops are informational only on positively mapped land; AIS consistency and contact observations remain independent. Additional hazard observations require two separately corroborated near-return turns, repeated alternating sharp course changes, repeated actual moving positions within explicit mapped land use, an abrupt stable stop after a measured approach to an explicitly mapped bridge pier, quay, lock boundary or shoreline, or synchronized converging and stopping AIS tracks. Optional regional geometry is incomplete and is never a navigational chart; opt-in adaptive coverage selects bounded additional coarse tiles from seven days of corroborated observation time buckets. No actual impact, grounding, defect, future collision, distress, spoofing or wrongdoing is inferred. ADS-B sample alerts require 3 distinct recent minute intervals of zero processed samples and zero messages, or dropped/processed >=5%; drop ratio clears at <=1%. Missing data is unknown. AIS raw input checks require distinct native byte and message counters from the same runtime; three unchanged intervals after previous input confirm an observation, missing diagnostics never trigger restart. Optional confirmed AIS and ADS-B flow restarts use existing Receiver Manager authority, one attempt per episode and independent 15-minute cooldowns; no model control. ADS-B field quality: 3 distinct fresh snapshots, at least 10 comparable reports, >=5 outside local diagnostic bounds and >=20% affected; clears at <=5%. Not a flight safety assessment. Density is simultaneous received targets, not unique vessels or flights: >=2x or <=0.5x baseline and >=10 target difference. Rates/density compare 15 min with median of at least 3 valid active windows at the same local clock: same weekday in prior 8 weeks, otherwise matching weekday/weekend type in prior 28 days. Ambiguous DST windows excluded; no cross-type fallback. Local station timezone, not browser timezone. Historical min/max descriptive only. Common calendar occasions are labelled and excluded from ordinary ADS-B reference windows; no annual or country-specific public-holiday model. A low received ADS-B rate and density are informational only with paired comparable active windows, proportionate target/message decline, comparable observed range and positive fresh technical diagnostics. No total traffic or proven receiver health is inferred. Independent technical rules are unchanged. Rate drop >=60%, clear at >=60% of baseline. Missing/idle data does not prove recovery. Operator reset is not a repair; optional guarded decoder restarts only."}
 
     def tick(self, permitted, *, now=None):
         now=time.time() if now is None else now
@@ -2277,6 +2430,7 @@ class Monitor:
                     checks["adsb_fields"]=result("unknown","Waiting for a distinct fresh aircraft snapshot")
                 else:
                     self.adsb_field_stamp=stamp
+            checks=classify_adsb_traffic(checks)
             try:
                 record_information(self.root,checks,now)
             except (OSError,ValueError,sqlite3.Error) as exc:

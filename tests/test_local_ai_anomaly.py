@@ -217,6 +217,99 @@ class AnomalyTests(unittest.TestCase):
             db.execute("UPDATE samples SET adsb_on=0 WHERE ts=?",(now-60,))
             self.assertEqual(anomaly.density_check(db,now,"adsb")["state"],"unknown")
 
+    def test_adsb_quiet_traffic_context_and_independent_faults(self):
+        # Reproduce the operator's 70.1% Christmas rate decline with
+        # synthetic received counts and range; actual station values unknown.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); path=root/anomaly.reception.SOURCE; path.parent.mkdir(parents=True)
+            now=int(datetime(2026,12,25,16,6).timestamp())
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE samples(ts INTEGER PRIMARY KEY, adsb_on INTEGER, adsb_targets INTEGER, adsb_rate REAL, adsb_range REAL)")
+                for day in (0,7,14,21,28,35,42):
+                    db.executemany("INSERT INTO samples VALUES(?,?,?,?,?)",
+                        [(now-day*86400-i*60,1,9 if day==0 else 30,
+                          18.51 if day==0 else 61.86,90 if day==0 else 95) for i in range(15)])
+            def observe():
+                checks=anomaly.history_checks(root,now)
+                checks.update(adsb_service=anomaly.result("ok","active"),usb_identity=anomaly.result("ok","present"))
+                checks.update(anomaly.adsb_window_checks({"status":"ok","samples_processed":100000,
+                    "samples_dropped":0,"samples_lost":0,"messages":1110,
+                    "end_utc":anomaly.reception.utc(now),"start_epoch":now-60,"end_epoch":now}))
+                checks["adsb_fields"]=anomaly.adsb_field_check({"status":"ok","snapshot_epoch":now,
+                    "comparable":5,"outside_rows":0,"eligible":5})
+                return checks
+            original=observe()
+            self.assertEqual(original["adsb_rate"]["state"],"bad")
+            self.assertEqual(original["adsb_density"]["state"],"bad")
+            self.assertEqual(original["adsb_rate"]["calendar_context"],"Christmas Day")
+            checks=anomaly.classify_adsb_traffic(original)
+            for key in ("adsb_rate","adsb_density"):
+                row=checks[key]
+                self.assertEqual(row["state"],"ok")
+                self.assertEqual(row["traffic_classification"],"reduced_traffic")
+                self.assertEqual(anomaly.check_presentation(key,row,checks),"information")
+                self.assertIn("Christmas Day",row["detail"])
+                self.assertIn("observed range",row["detail"])
+            self.assertEqual(original["adsb_rate"]["state"],"bad")
+            weekday=dict(original,adsb_rate=dict(original["adsb_rate"],calendar_context=None))
+            self.assertEqual(anomaly.classify_adsb_traffic(weekday)["adsb_rate"]["traffic_classification"],"reduced_traffic")
+            # Exercise the actual scheduled monitor after its fresh/duplicate
+            # readsb interval guard. No repeated window can grant the downgrade.
+            monitor=anomaly.Monitor(root)
+            with patch.object(anomaly,"collect",return_value=original):
+                monitor.tick(lambda:True,now=now)
+                self.assertEqual(monitor.snapshot()["checks"]["adsb_rate"]["presentation"],"information")
+                monitor.tick(lambda:True,now=now+60)
+                self.assertEqual(monitor.snapshot()["checks"]["adsb_rate"]["state"],"bad")
+                self.assertEqual(monitor.snapshot()["checks"]["adsb_samples"]["state"],"unknown")
+            for key,state in (("adsb_service","bad"),("usb_identity","bad"),("adsb_samples","bad"),
+                              ("adsb_samples","unknown"),("adsb_drops","hold"),("adsb_drops","bad"),
+                              ("adsb_drops","unknown"),("adsb_fields","bad"),("adsb_fields","unknown")):
+                with self.subTest(key=key,state=state):
+                    changed=dict(original,**{key:anomaly.result(state,"diagnostic")})
+                    result=anomaly.classify_adsb_traffic(changed)
+                    self.assertEqual(result["adsb_rate"]["state"],"bad")
+                    self.assertEqual(result["adsb_density"]["state"],"bad")
+                    self.assertEqual(result[key]["state"],state)
+            for rate,targets,range_nm in ((18.51,9,30),(3,9,95),(18.51,9,None),
+                                           (0,0,0),(18.51,30,95),(18.51,2,95)):
+                with self.subTest(rate=rate,targets=targets,range=range_nm):
+                    with sqlite3.connect(path) as db:
+                        db.execute("UPDATE samples SET adsb_rate=?,adsb_targets=?,adsb_range=? WHERE ts>? AND ts<=?",
+                                   (rate,targets,range_nm,now-900,now))
+                    changed=anomaly.classify_adsb_traffic(observe())
+                    self.assertNotEqual(changed["adsb_rate"].get("traffic_classification"),"reduced_traffic")
+                    self.assertEqual(changed["adsb_rate"]["state"],"bad")
+            # A retained rate alert closes only after the normal three
+            # consecutive independently supported checks; faults still alert.
+            state=anomaly.defaults(); streak={}
+            for i in range(5):
+                anomaly.advance(state,streak,original,now+i*60)
+            self.assertIn("adsb_rate",state["active"])
+            for i in range(2):
+                anomaly.advance(state,streak,checks,now+300+i*60)
+                self.assertIn("adsb_rate",state["active"])
+            anomaly.advance(state,streak,checks,now+420)
+            self.assertNotIn("adsb_rate",state["active"])
+            self.assertNotIn("adsb_density",state["active"])
+            fault=dict(original,adsb_samples=anomaly.result("bad","Zero raw samples"))
+            for i in range(5):
+                anomaly.advance(state,streak,anomaly.classify_adsb_traffic(fault),now+480+i*60)
+            self.assertIn("adsb_samples",state["active"])
+            self.assertIn("adsb_rate",state["active"])
+
+    def test_adsb_calendar_context_does_not_replace_ordinary_baseline(self):
+        now=int(datetime(2027,1,8,16,6).timestamp())
+        normal=anomaly.comparable_windows(now)
+        calendar=anomaly.adsb_comparable_windows(now,normal)
+        self.assertIn(int(datetime(2026,12,25,16,6).timestamp()),normal[1])
+        self.assertNotIn(int(datetime(2026,12,25,16,6).timestamp()),calendar[1])
+        self.assertNotIn(int(datetime(2027,1,1,16,6).timestamp()),calendar[1])
+        self.assertIn(int(datetime(2026,12,18,16,6).timestamp()),calendar[1])
+        self.assertIsNone(calendar[0]["calendar_context"])
+        self.assertEqual(anomaly.calendar_event(datetime(2026,4,5)),"Easter Sunday")
+        self.assertEqual(anomaly.calendar_event(datetime(2026,4,6)),"Easter Monday")
+
     def test_adsb_field_quality_confirmation_and_unknown(self):
         now=1770000000
         def reading(stamp,n,bad):
