@@ -28,13 +28,18 @@ def for_match(match: dict) -> dict | None:
     """Supplement an existing validated ATIS/AIS match, never create one."""
     if not isinstance(match, dict) or match.get("matched") is not True:
         return None
-    mmsi = str(match.get("mmsi") or "")
+    return for_vessel(match.get("mmsi"), match.get("shipname"))
+
+
+def for_vessel(mmsi: str | int | None, shipname: str | None) -> dict | None:
+    """Look up a curated camera by both AIS identity fields; no ATIS needed."""
+    mmsi = str(mmsi or "")
     entry = CAMERAS.get(mmsi)
     if entry is None:
         return None
     name, slug = entry
     normalized = lambda value: re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
-    if normalized(match.get("shipname")) != normalized(name):
+    if normalized(shipname) != normalized(name):
         return None
     page = "https://webcam-binnenvaart.nl/pages/cam-" + slug + ".php"
     return {"mmsi": mmsi, "shipname": name, "page_url": page,

@@ -8,6 +8,24 @@ from core import traffic_map
 
 
 class TrafficMapTests(unittest.TestCase):
+    def test_curated_vessel_webcam_without_atis(self):
+        from core import vessel_camera
+
+        for mmsi, (name, slug) in vessel_camera.CAMERAS.items():
+            row = {"mmsi": mmsi, "shipname": name, "lat": 51.9, "lon": 4.3}
+            expected = "https://webcam-binnenvaart.nl/pages/cam-" + slug + ".php"
+            self.assertEqual(traffic_map.vessels([row])[0]["webcam_url"], expected)
+            self.assertEqual(vessel_camera.for_match(
+                {"matched": True, **row})["page_url"], expected)
+            self.assertIsNone(vessel_camera.for_match({"matched": False, **row}))
+            for bad in ({"shipname": "OTHER SHIP"}, {"shipname": ""},
+                        {"mmsi": "244123456"}):
+                self.assertNotIn("webcam_url", traffic_map.vessels([{**row, **bad}])[0])
+
+        normalized = {"mmsi": 244139567, "shipname": "mi mundo", "lat": 51.9, "lon": 4.3}
+        self.assertEqual(traffic_map.vessels([normalized])[0]["webcam_url"],
+                         "https://webcam-binnenvaart.nl/pages/cam-Mi-Mundo.php")
+
     def test_amphibious_vehicle_profile_and_illustrative_geometry(self):
         fleet=(("SPLASHTOURS 1","244690547","02332751","PE6418"),
                ("FLOATING DUTCHMAN","244750342","02332846","PB4872"),

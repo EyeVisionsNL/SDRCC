@@ -9,6 +9,14 @@ stopping Marine Traffic or a status failure removes the iframe. A new ATIS match
 does not silently switch an already opened camera. The title identifies its ship.
 A provider link remains available for blocked embeds or unavailable playback.
 
+## Direct AIS map selection (develop 0.82.14)
+
+Selecting a catalogued ship in the 2D or 3D traffic map shows a **Live webcam**
+link near its MMSI. Both the AIS MMSI and normalized ship name must match the
+same curated registry. A Marine ATIS match and Own Fleet membership are not
+required. Watch live opens the provider page in a separate tab; no camera is
+requested by the map before a click. A listed camera can still be offline.
+
 ## Coverage and sources
 
 On 27 October 2026, https://webcam-binnenvaart.nl/ listed 23 ship pages: 22

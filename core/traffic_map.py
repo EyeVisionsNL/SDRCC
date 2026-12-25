@@ -11,7 +11,7 @@ import re
 import time
 from typing import Any
 
-from core import config, receiver_monitor
+from core import config, receiver_monitor, vessel_camera
 
 # European inland ERI vessel/convoy type list (ES-RIS Annex 6 / EU 2019/838).
 # Values: (human-readable type, visual profile). 8450 is deliberately generic;
@@ -642,8 +642,10 @@ def vessels(payload: Any) -> list[dict]:
                 hull_heading = course if course is not None else 0.0
             hull_bearing_approximate = heading is None
             has_hull = True
+        camera = vessel_camera.for_vessel(mmsi, name)
         selected.append({
             "type": "ais", "id": mmsi, "name": name,
+            **({"webcam_url": camera["page_url"]} if camera else {}),
             "render_profile": profile,
             "is_offshore_structure": profile in ("offshore_wtg", "offshore_platform"),
             "special_profile_evidence": ("Operator-supplied amphibious fleet identity (MMSI)"

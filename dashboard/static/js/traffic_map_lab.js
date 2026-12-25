@@ -469,6 +469,7 @@
                 properties: {
                     type: "ais", id: String(ship.id || ""),
                     name: String(ship.name || ship.id || ""),
+                    webcam_url: ship.webcam_url || "",
                     length_m: ship.length_m,
                     shipclass: ship.shipclass,
                     render_profile: ship.render_profile || "vessel",
@@ -1309,6 +1310,7 @@
             type: item.type,
             id: String(item.id || ""),
             name: String(item.name || item.id || ""),
+            webcam_url: isAIS ? item.webcam_url || "" : "",
             label_name: String(item.name || item.id || "").slice(0, 20),
             callsign: String(item.callsign || ""),
             registration: item.registration || "",
@@ -1591,6 +1593,25 @@
         };
         if (props.type === "ais") {
             add("MMSI", props.id);
+            // The server resolves the curated MMSI + name; accept only public
+            // provider pages, never stream tokens or arbitrary external URLs.
+            if (typeof props.webcam_url === "string"
+                    && /^https:\/\/webcam-binnenvaart\.nl\/pages\/cam-[a-z0-9-]+\.php$/i.test(props.webcam_url)) {
+                const row = document.createElement("div");
+                row.className = "popup-line";
+                const caption = document.createElement("strong");
+                caption.textContent = "Live webcam: ";
+                const link = document.createElement("a");
+                link.className = "popup-webcam-link";
+                link.href = props.webcam_url;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                link.title = "Webcam Binnenvaart — opens in a new tab";
+                link.textContent = "Watch live ↗";
+                row.appendChild(caption);
+                row.appendChild(link);
+                box.appendChild(row);
+            }
             const activeEmergency = emergencyTargets.find(item =>
                 item.mmsi === String(props.id) && item.expiresAt > Date.now());
             if (activeEmergency) add("Emergency vessel",

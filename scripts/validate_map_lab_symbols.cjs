@@ -189,7 +189,8 @@ class FakeMap {
                     render_profile:"offshore_wtg",is_offshore_structure:true,shipclass:12},
                 {type:"ais",id:"992440002",name:"P15",lon:4.34,lat:51.94,
                     render_profile:"offshore_platform",is_offshore_structure:true,shipclass:11},
-                {type:"ais",id:"244123999",name:"Cargo ship",lon:4.35,lat:51.93,
+                {type:"ais",id:"244660333",name:"KAREL DOORMAN",lon:4.35,lat:51.93,
+                     webcam_url:"https://webcam-binnenvaart.nl/pages/cam-karel-doorman.php",
                     render_profile:"cargo",shipclass:2,shiptype:70,course:90,hull_heading:90,
                     to_bow:90,to_stern:20,to_port:7,to_starboard:8,hull_available:true},
                 {type:"ais",id:"244555000",name:"MULTRATUG",lon:4.42,lat:51.94,
@@ -651,7 +652,7 @@ class FakeMap {
                         "pushboat-wheelhouse","pushboat-push-knees","workboat-deck",
                         "workboat-cabin","workboat-equipment"])
         assert(decks.some(f=>f.properties.part===part), "missing deck part "+part);
-    assert(decks.every(f=>["123456789","244123999","244555000",
+    assert(decks.every(f=>["123456789","244660333","244555000",
         "244600015","244020742","244456065","244050469",
         "244901101","244901102","244777777",
          "244888001","244888002","244888003","244888004",
@@ -806,6 +807,31 @@ class FakeMap {
     instance.callbacks["click:sdrcc-ais-hull-3d"]({features: [polygons[0]]});
     assert.equal(openPopups.size, 1,
         "legacy popup event without originalEvent still keeps one card");
+
+    // The curated camera link is available on direct AIS selection, not just ATIS.
+    const webcamUrl = "https://webcam-binnenvaart.nl/pages/cam-karel-doorman.php";
+    const webcamLink = () => lastPopup.element.children
+        .flatMap(row => row.children || []).find(child => child.className === "popup-webcam-link");
+    for (const [layer, features] of [
+        ["sdrcc-ais-icons", boats], ["sdrcc-ais-labels", boats],
+        ["sdrcc-ais-hull-fill", polygons], ["sdrcc-ais-hull-3d", polygons],
+        ["sdrcc-ais-hull-decks", decks],
+    ]) {
+        const feature = features.find(f => f.properties.id === "244660333");
+        assert(feature, "camera ship missing from " + layer);
+        instance.callbacks["click:" + layer]({features:[feature]});
+        const link = webcamLink();
+        assert.equal(link?.href, webcamUrl, "camera link missing from " + layer);
+        assert.equal(link.target, "_blank");
+        assert.equal(link.rel, "noopener noreferrer");
+    }
+    const cameraBoat = boats.find(f => f.properties.id === "244660333");
+    instance.callbacks["click:sdrcc-ais-icons"]({features:[boats[0]]});
+    assert(!webcamLink(), "non-catalog ship must not have a webcam link");
+    instance.callbacks["click:sdrcc-ais-icons"]({features:[{
+        ...cameraBoat, properties:{...cameraBoat.properties, webcam_url:"javascript:alert(1)"}
+    }]});
+    assert(!webcamLink(), "untrusted webcam URL must not be rendered");
 
     assert.equal(node("count-ais").textContent, 22);
     assert.equal(node("count-adsb").textContent, 3);
@@ -972,8 +998,8 @@ class FakeMap {
     assert.equal(labelVisibility("sdrcc-ais-priority-labels"),"none");
     changeCheck("layer-ais",true);
     changeMode("selected");
-    instance.callbacks["click:sdrcc-ais-icons"]({features:[boats.find(row=>row.properties.id==="244123999")]});
-    assert.deepEqual(priority(),["111222333","123456789","244123999","244555000","987654321"]);
+    instance.callbacks["click:sdrcc-ais-icons"]({features:[boats.find(row=>row.properties.id==="244660333")]});
+    assert.deepEqual(priority(),["111222333","123456789","244555000","244660333","987654321"]);
     changeMode("all");
     assert.equal(labelVisibility("sdrcc-ais-labels"),"visible");
     assert.deepEqual(JSON.parse(JSON.stringify(instance.layers["sdrcc-ais-labels"].filter)),
