@@ -482,6 +482,46 @@ class AnomalyTests(unittest.TestCase):
             self.assertNotIn(ident,str(memory.snapshot(root)))
             self.assertEqual(learning.load(root).summary()["recent"][0]["drop_seconds"],60)
 
+    def test_explicit_ship_speed_drop_and_selective_removal(self):
+        ident="244123456"
+        def reports(start,lat=51.9,course=90,gap=60,name="WATER SUPPLY",speed=8.0,conflict=False):
+            return [(start,speed,course,lat,4.297,name,None,"cargo"),
+                    (start+gap,.2,course,lat,4.3,name,None,"cargo"),
+                    (start+gap+60,.2,course,lat,4.3,"CONFLICT" if conflict else name,None,"cargo"),
+                    (start+gap+120,.2,course,lat,4.3,name,None,"cargo")]
+        def observe(root,start,**kwargs):
+            old,pending={},{}
+            for point in reports(start,**kwargs):
+                check,old,pending=anomaly.motion_check(old,pending,{ident:point},point[0],approved=learning.load(root))
+            return check
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);monitor=anomaly.Monitor(root)
+            for point in reports(100):
+                with patch.object(anomaly,"collect",return_value={"_motion_observations":{ident:point}}):
+                    monitor.tick(lambda:True,now=point[0])
+            event=monitor.snapshot()["active"][0]
+            with self.assertRaises(ValueError):
+                monitor.normal_manoeuvre("ais_motion",event["id"],0,scope="place",now=281)
+            data=monitor.normal_manoeuvre("ais_motion",event["id"],0,scope="ship",now=282)
+            self.assertEqual(data["manoeuvre_feedback_scope"],"ship")
+            self.assertEqual(data["manoeuvre_ship_feedback_count"],1)
+            self.assertEqual(data["history"][0]["local_vessels"][0]["normal_manoeuvre_scope"],"ship")
+            self.assertFalse(data["active"])
+            self.assertFalse(learning.load(root).geographic_zones())
+            self.assertEqual(data["manoeuvre_learning"]["ship_approval_count"],1)
+            check=observe(root,2000,lat=52.0,course=270)
+            self.assertEqual(check["state"],"ok")
+            self.assertEqual(check["known_examples"][0]["learning_source"],"ship")
+            for changes in ({"gap":90},{"speed":11},{"name":"OTHER"},{"conflict":True}):
+                self.assertEqual(observe(root,4000,**changes)["state"],"bad",changes)
+            approval=data["manoeuvre_learning"]["ship_approvals"][0]
+            monitor=anomaly.Monitor(root)
+            self.assertEqual(monitor.forget_ship_manoeuvre(approval["id"])["manoeuvre_learning"]["ship_approval_count"],0)
+            self.assertEqual(observe(root,6000,lat=52.0,course=270)["state"],"bad")
+            self.assertTrue(monitor.snapshot()["history"])
+            with self.assertRaises(ValueError):
+                monitor.forget_ship_manoeuvre(approval["id"])
+
     def test_motion_ordinary_validated_only(self):
         now=1770000000
         def row(ident,kind,**extra):

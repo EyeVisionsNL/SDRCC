@@ -1539,7 +1539,7 @@ def api_anomaly_action():
     if not change_allowed():
         return jsonify(error="Invalid request origin or format."),403
     body=request.get_json(silent=True)
-    if not isinstance(body,dict) or body.get("action") not in ("acknowledge","reset","recheck","normal_manoeuvre","clear_manoeuvre_learning","enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones","enable_adaptive_coverage","disable_adaptive_coverage"):
+    if not isinstance(body,dict) or body.get("action") not in ("acknowledge","reset","recheck","normal_manoeuvre","normal_place","normal_ship","forget_ship_manoeuvre","clear_manoeuvre_learning","enable_maritime_zones","disable_maritime_zones","refresh_maritime_zones","enable_adaptive_coverage","disable_adaptive_coverage"):
         return jsonify(error="Invalid alert action."),400
     if not enabled() or not installed():
         return jsonify(error="Install and enable Local AI first."),503
@@ -1576,16 +1576,26 @@ def api_anomaly_action():
             if not features.intelligence_features()["ais"]:
                 return jsonify(error="AIS is unavailable in this installation."),503
             return jsonify(evidence=monitor.clear_manoeuvre_learning(body.get("confirmation")))
+        if body["action"]=="forget_ship_manoeuvre":
+            if not features.intelligence_features()["ais"]:
+                return jsonify(error="AIS is unavailable in this installation."),503
+            approval_id=body.get("approval_id")
+            if not isinstance(approval_id,str) or not 1<=len(approval_id)<=96:
+                return jsonify(error="Invalid ship approval identity."),400
+            return jsonify(evidence=monitor.forget_ship_manoeuvre(approval_id))
         rule=body.get("rule")
         event_id=body.get("id")
         if not isinstance(rule,str) or not isinstance(event_id,str):
             return jsonify(error="Invalid alert identity."),400
-        if body["action"]=="normal_manoeuvre":
+        if body["action"] in ("normal_manoeuvre","normal_place","normal_ship"):
             if not features.intelligence_features()["ais"]:
                 return jsonify(error="AIS is unavailable in this installation."),503
             if type(body.get("index")) is not int or body["index"]<0:
                 return jsonify(error="Invalid vessel selection."),400
-            return jsonify(evidence=monitor.normal_manoeuvre(rule,event_id,body["index"]))
+            if body["action"]=="normal_manoeuvre":
+                return jsonify(evidence=monitor.normal_manoeuvre(rule,event_id,body["index"]))
+            return jsonify(evidence=monitor.normal_manoeuvre(rule,event_id,body["index"],
+                           scope="place" if body["action"]=="normal_place" else "ship"))
         return jsonify(evidence=monitor.alert_action(body["action"],rule,event_id))
     except ValueError as exc:
         return jsonify(error=str(exc)[:200]),409

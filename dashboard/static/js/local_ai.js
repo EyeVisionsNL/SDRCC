@@ -32,7 +32,7 @@
     return {...data, checks, active:(data.active || []).filter(e=>visible(e.rule)),
       history:(data.history || []).filter(e=>visible(e.rule)),
       incident_jobs:(data.incident_jobs || []).filter(e=>visible(e.rule)),
-      ...(!ais ? {manoeuvre_learning:undefined,maritime_geography:undefined,manoeuvre_feedback:undefined,manoeuvre_feedback_count:undefined,manoeuvre_geo_feedback_count:undefined} : {}),
+      ...(!ais ? {manoeuvre_learning:undefined,maritime_geography:undefined,manoeuvre_feedback:undefined,manoeuvre_feedback_count:undefined,manoeuvre_geo_feedback_count:undefined,manoeuvre_ship_feedback_count:undefined,manoeuvre_feedback_scope:undefined} : {}),
       ...(data.recheck ? {recheck:{...data.recheck, checks:Object.fromEntries(Object.entries(data.recheck.checks || {}).filter(([rule])=>visible(rule)))}} : {})};
   }
   applyDecoderVisibility(page, adsbAvailable);
@@ -626,6 +626,43 @@
   const geographyClearPanel=by("local-ai-geography-clear-panel"), geographyClearText=by("local-ai-geography-clear-text"),
     geographyClearConfirm=by("local-ai-geography-clear-confirm"), geographyClearCancel=by("local-ai-geography-clear-cancel");
   let geographyActionFeedback=null;
+  const shipApprovalList=by("local-ai-ship-approvals"), shipApprovalSearch=by("local-ai-ship-approval-search");
+  let shipApprovalKey="";
+  function patternDescription(v){
+    return v.rule==="ais_motion"?"Speed drop · "+v.max_sog_knots+" kn → stop / "+v.drop_seconds+" s":
+      (v.rule==="ais_loop"?"Circular movement":"Course change")+" · "+v.turn_deg+"° / "+v.max_sog_knots+" kn";
+  }
+  function paintShipApprovals(b,busy,ready){
+    if(!shipApprovalList||!shipApprovalSearch)return;
+    const available=ready&&b?.status==="ok";
+    const rows=available?(b.ship_approvals||[]):[];
+    const query=shipApprovalSearch.value.trim().toLowerCase();
+    const matches=rows.filter(v=>(v.name+" "+v.mmsi+" "+v.profile+" "+patternDescription(v)).toLowerCase().includes(query));
+    shipApprovalSearch.disabled=busy||!available||!rows.length;
+    by("local-ai-ship-approval-count").textContent=available?String(rows.length)+" / "+(b.ship_capacity||250):"—";
+    const key=JSON.stringify([available,!!busy,query,rows.length,matches]);
+    if(key===shipApprovalKey)return;
+    shipApprovalKey=key;shipApprovalList.replaceChildren();
+    if(!matches.length){
+      const empty=document.createElement("p");empty.className="ai-note";
+      empty.textContent=!available?"Ship learning data unavailable.":rows.length?"No matching ship patterns.":"No ship patterns yet. Use Normal ship on an eligible vessel alert.";
+      shipApprovalList.append(empty);return;
+    }
+    for(const v of matches){
+      const item=document.createElement("div");item.className="ai-ship-approval";
+      const info=document.createElement("div");
+      const title=document.createElement("strong");title.textContent=v.name+" · MMSI "+v.mmsi;
+      const description=document.createElement("small");description.textContent=patternDescription(v)+" · "+v.profile+" · "+localHealthTime(v.confirm_utc);
+      info.append(title,description);
+      const remove=document.createElement("button");remove.type="button";remove.className="control-button ai-danger";
+      remove.dataset.localAiControl="";remove.dataset.shipApprovalId=v.id;remove.textContent="Remove";
+      remove.setAttribute("aria-label","Remove "+v.name+" — "+patternDescription(v));
+      remove.disabled=busy||!available;
+      remove.addEventListener("click",()=>geographyAction("forget_ship_manoeuvre",v.id));
+      item.append(info,remove);shipApprovalList.append(item);
+    }
+  }
+  shipApprovalSearch?.addEventListener("input",()=>paintGeography(snapshot,pending||!snapshot||snapshot.busy));
   function showGeographyClear(open) {
     if(!geographyClearPanel)return;
     geographyClearPanel.hidden=!open;
@@ -707,6 +744,7 @@
     geographyToggle.disabled=busy||!ready;
     geographyRefresh.hidden=!g?.enabled;
     geographyRefresh.disabled=busy||!ready||state==="downloading"||state==="no_home"||Number(g?.retry_seconds)>0;
+    paintShipApprovals(b,busy,available&&monitorPrefsReady&&!overviewError);
     geographyClear.hidden=!b?.approvals;
     geographyClear.disabled=busy||!ready||b?.status!=="ok";
     by("local-ai-geography-toggle-hint").textContent=g?.enabled?"Pause map context; keep downloaded features and learned manoeuvres.":g?.cache_available?"Use saved features immediately; download only if a refresh is due.":"Download public map features around Home Position.";
@@ -722,18 +760,20 @@
     feedback.dataset.actionState=geographyActionFeedback?.state||"info";
 
   }
-  async function geographyAction(action) {
+  async function geographyAction(action,approvalId=null) {
     if(pending||view!=="settings"||!aisAvailable||!snapshot?.enabled||!snapshot?.installed||snapshot.busy||!monitorPrefsReady)return;
     const confirmation=action==="clear_manoeuvre_learning"?geographyClearText.value:undefined;
     if(action==="clear_manoeuvre_learning"&&(geographyClearPanel.hidden||confirmation!=="CLEAR BEHAVIOUR"))return;
+    if(action==="forget_ship_manoeuvre"&&!(overviewData?.manoeuvre_learning?.ship_approvals||[]).some(v=>v.id===approvalId))return;
     geographyActionFeedback={message:"Applying change…",state:"info"};epoch++;pending=true;render();
     try{
-      const data=await api("anomaly-action",{action,...(confirmation?{confirmation}:{})});
+      const data=await api("anomaly-action",{action,...(confirmation?{confirmation}:{}),...(approvalId?{approval_id:approvalId}:{})});
       overviewData=visibleAnomaly(data.evidence,adsbAvailable,aisAvailable);
       overviewError="";applyMonitorPreferences(overviewData);
       if(action==="clear_manoeuvre_learning")showGeographyClear(false);
       geographyActionFeedback={state:"success",message:
         action==="clear_manoeuvre_learning"?"Learned vessel and location behaviour cleared. Map data and Station Memory retained.":
+        action==="forget_ship_manoeuvre"?"Ship pattern removed. Similar movements can produce alerts again. Other approvals remain.":
         action==="enable_maritime_zones"?(data.evidence?.maritime_geography?.cache_available?"Map import resumed. Saved regional features available.":"Map import enabled. Check the download status above."):
         action==="disable_maritime_zones"?"Map import paused. Saved map and learned behaviour retained.":
         action==="enable_adaptive_coverage"?"Adaptive coverage enabled. Repeated AIS observations select additional map tiles.":
@@ -759,19 +799,30 @@
     button.setAttribute("aria-describedby",text.id);button.title=hint;wrap.append(button,text);
     return wrap;
   }
+  function manoeuvreAction(action){return ["normal_manoeuvre","normal_place","normal_ship"].includes(action);}
+  function learningChoices(event,v){
+    const sample=v?.manoeuvre_sample,approach=v?.manoeuvre_approach_cog;
+    const ship=!!v?.name&&!!sample?.profile&&sample.profile!=="unknown"&&
+      Number.isInteger(approach)&&approach>=0&&approach<360&&
+      (event.rule!=="ais_motion"||Number.isInteger(sample.drop_seconds));
+    const cell=v?.manoeuvre_geo_cell;
+    const place=ship&&["ais_course","ais_loop"].includes(event.rule)&&sample.profile!=="watertaxi"&&
+      Array.isArray(cell)&&cell.length===2&&cell.every(Number.isInteger);
+    return {ship,place};
+  }
   function alertActionHint(action,event,index) {
     if(action==="acknowledge")return "Mark as seen. The alert stays open.";
     if(action==="reset")return "Close this alert. History and learning stay; it can trigger again.";
     if(action==="recheck")return "Read fresh diagnostics without closing alerts or advancing scheduled checks.";
-    if(action==="normal_manoeuvre"){
+    if(manoeuvreAction(action)){
       const vessel=event?.local_vessels?.[index];
       const remaining=(event?.local_vessels||[]).filter((v,i)=>i!==index&&!v.normal_manoeuvre_at).length;
       const closes=!remaining&&!event?.local_vessels_omitted;
       if(vessel?.normal_manoeuvre_at)return closes?"Close this reviewed alert without adding another learning example.":"Feedback saved for this vessel; other examples remain.";
       const effect=closes?" Closes this alert; monitoring continues.":" Other unreviewed examples remain open.";
-      if(event?.rule==="ais_motion"||!vessel?.name||!vessel?.manoeuvre_sample?.profile||vessel.manoeuvre_sample.profile==="unknown"||!Number.isInteger(vessel?.manoeuvre_approach_cog)||vessel.manoeuvre_approach_cog<0||vessel.manoeuvre_approach_cog>=360)
-        return "Record a normal manoeuvre note; no eligible learning sample."+effect;
-      return "Save a learning example if eligible. 3 independent similar approvals needed."+effect;
+      if(action==="normal_place")return "Location learning: 3 similar examples from distinct ships and observation windows. This applies only here."+effect;
+      if(action==="normal_ship")return "Approve this ship’s similar pattern here or elsewhere, not every manoeuvre."+effect;
+      return "Record a normal manoeuvre note; no eligible learning sample."+effect;
     }
     return "";
   }
@@ -824,16 +875,23 @@
   async function performAlertAction(action,event,index=null) {
     if(pending || !["overview","anomaly_detection"].includes(view) || snapshot?.busy || !snapshot?.enabled || !snapshot?.installed) return;
     epoch++;pending=true;
-    const vesselName=action==="normal_manoeuvre"?(event?.local_vessels?.[index]?.name||event?.local_vessels?.[index]?.mmsi||""): "";
-    reportAlertAction(event,action==="normal_manoeuvre"?"Saving manoeuvre…":action==="reset"?"Closing alert…":action==="acknowledge"?"Marking alert as seen…":"Reading fresh diagnostics…","info");
+    const review=manoeuvreAction(action);
+    const vesselName=review?(event?.local_vessels?.[index]?.name||event?.local_vessels?.[index]?.mmsi||""): "";
+    reportAlertAction(event,review?"Saving manoeuvre…":action==="reset"?"Closing alert…":action==="acknowledge"?"Marking alert as seen…":"Reading fresh diagnostics…","info");
     render();
     try {
-      const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id,...(action==="normal_manoeuvre"?{index}:{})});
-      anomalyActionMessage=action==="normal_manoeuvre"?
-        (data.evidence?.manoeuvre_feedback==="saved"?"Normal manoeuvre saved. Learning example recorded."+(Number.isInteger(data.evidence.manoeuvre_feedback_count)?" Vessel approvals: "+Math.min(data.evidence.manoeuvre_feedback_count,3)+"/3.":"")+(Number.isInteger(data.evidence.manoeuvre_geo_feedback_count)?" Location approvals (distinct vessels / windows): "+Math.min(data.evidence.manoeuvre_geo_feedback_count,3)+"/3.":""):
-          data.evidence?.manoeuvre_feedback==="duplicate_window"?"Normal manoeuvre saved. Same 20-minute observation window; no additional learning credit.":
-          data.evidence?.manoeuvre_feedback==="already_saved"?"Normal manoeuvre already recorded.":
-          "Normal manoeuvre saved in Station Memory. No new learning example (legacy, speed drop or missing context).")+(vesselName?" Vessel: "+vesselName+".":"")+(data.evidence?.manoeuvre_alert_closed?" Alert closed. History and learning retained; monitoring continues.":event?.local_vessels_omitted?" Alert remains open: additional vessels were not retained for individual review. Reset alert closes the episode.":" Alert remains open until the other vessels are reviewed.") :
+      const data=await api("anomaly-action",{action,rule:event?.rule,id:event?.id,...(review?{index}:{})});
+      const feedback=data.evidence?.manoeuvre_feedback,scope=data.evidence?.manoeuvre_feedback_scope;
+      const progress=Number.isInteger(data.evidence?.manoeuvre_geo_feedback_count)?" Location approvals (distinct ships / windows): "+Math.min(data.evidence.manoeuvre_geo_feedback_count,3)+"/3.":"";
+      const reviewMessage=scope==="ship"&&(feedback==="saved"||feedback==="already_known")?
+        "Normal ship saved. Similar manoeuvres by this ship are informational at any location.":
+        scope==="place"&&feedback==="saved"?"Normal place saved. Location learning example recorded."+progress:
+        feedback==="duplicate_window"?"Normal manoeuvre saved. Same 20-minute observation window; no additional learning credit."+progress:
+        feedback==="already_saved"?"Normal manoeuvre already recorded.":
+        feedback==="saved"?"Normal manoeuvre saved. Legacy learning example recorded."+progress:
+        "Normal manoeuvre saved in Station Memory; no new learning example.";
+      anomalyActionMessage=review?
+        reviewMessage+(vesselName?" Vessel: "+vesselName+".":"")+(data.evidence?.manoeuvre_alert_closed?" Alert closed. History and learning retained; monitoring continues.":event?.local_vessels_omitted?" Alert remains open: additional vessels were not retained for individual review. Reset alert closes the episode.":" Alert remains open until the other vessels are reviewed.") :
         action==="reset"?"Alert closed: "+(event?.title||"Alert")+". History and learned behaviour retained. Monitoring continues; not a repair.":action==="acknowledge"?"Alert marked as seen. It remains open and monitoring continues.":"Fresh diagnostic sample collected. Scheduled confirmation counts unchanged.";
       reportAlertAction(event,anomalyActionMessage,"success");
       if(view==="overview"){
@@ -985,7 +1043,7 @@
     const rows = (event.local_vessels || []).map(v =>
       (v.name || "Name unavailable") + " · MMSI " + v.mmsi + " · " + v.measurement +
       (v.map_context?" · Mapped nearby: "+v.map_context.kind+(v.map_context.name?" · "+v.map_context.name:"")+" (~"+v.map_context.distance_m+" m; context only)":"") +
-      " · Reports (local, estimated): " + localHealthTime(v.first_report_utc) + " → " + localHealthTime(v.confirm_report_utc)+(v.normal_manoeuvre_at?" · Operator: normal manoeuvre":""));
+      " · Reports (local, estimated): " + localHealthTime(v.first_report_utc) + " → " + localHealthTime(v.confirm_report_utc)+(v.normal_manoeuvre_at?" · Operator: "+(v.normal_manoeuvre_scope==="ship"?"normal ship":v.normal_manoeuvre_scope==="place"?"normal place":"normal manoeuvre"):""));
     if (event.local_vessels_omitted) rows.push(event.local_vessels_omitted + " additional matching vessel(s) not retained.");
     if (!rows.length && vesselReplayRule(event.rule)) rows.push("Vessel evidence not retained for this alert. Replay unavailable.");
     return rows;
@@ -1024,8 +1082,16 @@
         const vessels=event.local_vessels||[];
         vessels.forEach((v,index)=>{
           const closeReviewed=!!v.normal_manoeuvre_at&&!event.local_vessels_omitted&&vessels.every(row=>row.normal_manoeuvre_at);
-          const label=(closeReviewed?"Close reviewed alert":v.normal_manoeuvre_at?"Normal manoeuvre saved":"Normal manoeuvre")+(vessels.length>1?" · "+(v.name||v.mmsi):"");
-          actions.append(alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at&&!closeReviewed,index));
+          const suffix=vessels.length>1?" · "+(v.name||v.mmsi):"";
+          if(v.normal_manoeuvre_at){
+            const saved=v.normal_manoeuvre_scope==="ship"?"Normal ship saved":v.normal_manoeuvre_scope==="place"?"Normal place saved":"Normal manoeuvre saved";
+            actions.append(alertButton((closeReviewed?"Close reviewed alert":saved)+suffix,"normal_manoeuvre",event,!closeReviewed,index));
+          }else{
+            const choices=learningChoices(event,v);
+            if(choices.place)actions.append(alertButton("Normal place"+suffix,"normal_place",event,false,index));
+            if(choices.ship)actions.append(alertButton("Normal ship"+suffix,"normal_ship",event,false,index));
+            if(!choices.ship&&!choices.place)actions.append(alertButton("Mark normal (note only)"+suffix,"normal_manoeuvre",event,false,index));
+          }
         });
       }
       card.append(actions);
@@ -1162,17 +1228,18 @@
       if(data.status==="monitoring"&&known.length)detailTable("Known vessel behaviour · current observation",
         ["Vessel","Type","Manoeuvre","Learning source / approvals","Evidence"],
         known.map(v=>[(v.name||"Name unavailable")+" · MMSI "+v.mmsi,v.manoeuvre_sample?.profile||"—",
-          v.rule==="ais_motion"?"Speed drop":v.rule==="ais_loop"?"Circular movement":"Course change",(v.learning_source==="location"?"Location":"Vessel")+" · "+v.approval_count,v.measurement]));
+          v.rule==="ais_motion"?"Speed drop":v.rule==="ais_loop"?"Circular movement":"Course change",(v.learning_source==="ship"?"Normal ship":v.learning_source==="location"?"Location":"Legacy vessel + location")+" · "+v.approval_count,v.measurement]));
       if(behaviour.status==="ok"){
-        detailTable("Adaptive Vessel Behaviour · recent approvals ("+behaviour.approvals+"/"+behaviour.capacity+")",
-          ["Vessel","Type","Manoeuvre","Turn / speed / interval","Similar approvals","Observed (local)"],
+        detailTable("Adaptive Vessel Behaviour · recent location and legacy approvals",
+          ["Vessel","Type","Manoeuvre","Turn / speed / interval","Learning scope / approvals","Observed (local)"],
           (behaviour.recent||[]).map(v=>[v.name+" · MMSI "+v.mmsi,v.profile,
             v.rule==="ais_motion"?"Speed drop":v.rule==="ais_loop"?"Circular movement":"Course change",v.rule==="ais_motion"?v.max_sog_knots+" kn → stop / "+v.drop_seconds+" s":v.turn_deg+"° / "+v.max_sog_knots+" kn",
-            Math.min(v.support,behaviour.required)+"/"+behaviour.required+(v.support>=behaviour.required?" · Known":" · Learning"),
+            (v.scope==="place"?"Place":"Legacy")+" · "+Math.min(v.support,behaviour.required)+"/"+behaviour.required+(v.support>=behaviour.required?" · Known":" · Learning"),
             localHealthTime(v.confirm_utc)]));
-        note("Geographic Behaviour Learning: "+(behaviour.learned_zones||0)+" learned / "+(behaviour.geographic_zones||0)+" observed zones. A geographic match requires three distinct vessels in separate 20-minute windows, same fine cell, type, turn, approach and speed. Water taxi and speed-drop approvals are vessel-specific. Speed-drop patterns also match the observed report interval.");
-        if(!behaviour.approvals)note("No learning examples yet. Use Normal manoeuvre on an eligible vessel alert.");
-        note("Learning data is retained separately from Station Memory, including Clear All and 30-day retention. Only independent approvals in different 20-minute observation windows count.");
+        note("Geographic Behaviour Learning: "+(behaviour.learned_zones||0)+" learned / "+(behaviour.geographic_zones||0)+" observed zones. Normal place requires three distinct ships in separate 20-minute windows with similar pattern and approach in the same fine cell.");
+        note("Normal ship: "+(behaviour.ship_approval_count||0)+" approved patterns. Similar turns or speed drops by the same ship are informational independently of location and absolute approach direction. Manage these approvals in Settings → Maritime Intelligence.");
+        if(!behaviour.approvals)note("No learning examples yet. Use Normal place or Normal ship on an eligible vessel alert.");
+        note("Learning data is retained separately from Station Memory. Other manoeuvres and independent hazard checks remain active.");
       }else note("Vessel behaviour memory unavailable. Ordinary alerts remain enabled.");
     }
     if(data.maritime_geography){

@@ -829,6 +829,18 @@ class LocalAI(unittest.TestCase):
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=dict(body,index=True)).status_code,400)
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=body).status_code,200)
                 monitor.normal_manoeuvre.assert_called_once_with("ais_course","episode",0)
+                for action,scope in (("normal_place","place"),("normal_ship","ship")):
+                    scoped=dict(body,action=action)
+                    self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=scoped,headers={"Origin":"https://foreign.example"}).status_code,403)
+                    self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=dict(scoped,index=True)).status_code,400)
+                    self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=scoped).status_code,200)
+                    monitor.normal_manoeuvre.assert_called_with("ais_course","episode",0,scope=scope)
+                forget={"action":"forget_ship_manoeuvre","approval_id":"episode:0"}
+                monitor.forget_ship_manoeuvre.return_value=evidence
+                self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=forget,headers={"Origin":"https://foreign.example"}).status_code,403)
+                self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=dict(forget,approval_id=True)).status_code,400)
+                self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=forget).status_code,200)
+                monitor.forget_ship_manoeuvre.assert_called_once_with("episode:0")
                 clear={"action":"clear_manoeuvre_learning","confirmation":"CLEAR BEHAVIOUR"}
                 monitor.clear_manoeuvre_learning.return_value=evidence
                 self.assertEqual(self.client.post("/api/local-ai/anomaly-action",json=clear,headers={"Origin":"https://foreign.example"}).status_code,403)

@@ -235,9 +235,22 @@ const root = path.join(__dirname, "..");
   assert(ui.includes("motion.manoeuvre_examples"));
   assert(ui.includes("v.service_type"));
   assert(ui.includes("Course changes producing warnings"));
-  assert(ui.includes('action==="normal_manoeuvre"'));
-  assert(ui.includes('alertButton(label,"normal_manoeuvre",event,!!v.normal_manoeuvre_at&&!closeReviewed,index)'));
-  assert(ui.includes('Operator: normal manoeuvre'));
+  assert(ui.includes('alertButton("Normal place"+suffix,"normal_place",event,false,index)'));
+  assert(ui.includes('alertButton("Normal ship"+suffix,"normal_ship",event,false,index)'));
+  assert(ui.includes('normal_manoeuvre_scope==="ship"'));
+  assert(template.includes('id="local-ai-ship-approvals"'));
+  assert(ui.includes('geographyAction("forget_ship_manoeuvre",v.id)'));
+  {
+    const source=ui.slice(ui.indexOf("  function manoeuvreAction("),ui.indexOf("  function paintAlertFeedback("));
+    const {learningChoices,alertActionHint}=new Function(source+"\nreturn {learningChoices,alertActionHint};")();
+    const vessel={name:"WATER SUPPLY",manoeuvre_sample:{profile:"cargo",turn_deg:100},manoeuvre_approach_cog:90,manoeuvre_geo_cell:[51901,4301]};
+    const event={rule:"ais_course",local_vessels:[vessel]};
+    assert.deepEqual(learningChoices(event,vessel),{ship:true,place:true});
+    assert(alertActionHint("normal_place",event,0).includes("3 similar examples"));
+    assert(alertActionHint("normal_ship",event,0).includes("here or elsewhere"));
+    assert.deepEqual(learningChoices({rule:"ais_motion"},{...vessel,manoeuvre_sample:{profile:"cargo",drop_seconds:60}}),{ship:true,place:false});
+    assert.deepEqual(learningChoices(event,{name:"WATER SUPPLY"}),{ship:false,place:false});
+  }
   {
   const replaySource=ui.slice(ui.indexOf("  function manoeuvreReplay("),ui.indexOf("  let replayObservation="));
   const {manoeuvreReplay,replayAvailability}=new Function(replaySource+"\nreturn {manoeuvreReplay,replayAvailability};")();

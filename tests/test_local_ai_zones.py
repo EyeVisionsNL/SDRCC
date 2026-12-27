@@ -50,6 +50,87 @@ class GeographicLearningTests(unittest.TestCase):
             learning.clear(root)
             self.assertFalse(zones.overlay(root)["features"])
 
+    def test_explicit_ship_is_portable_and_never_creates_a_map_zone(self):
+        ident="244000001"
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            evidence=turn(ident,1000)["ais_course"]["local_vessels"][0]
+            event={"id":"ship-example","rule":"ais_course","local_vessels":[evidence]}
+            self.assertEqual(learning.record(root,event,0,scope="ship"),"saved")
+            l=learning.load(root)
+            self.assertEqual(l.summary()["ship_approval_count"],1)
+            self.assertEqual(l.geographic_zones(),[])
+            self.assertFalse(zones.overlay(root)["features"])
+            matched=turn(ident,3000,l,lat=52.0,courses=(40,140,145))["ais_course"]
+            self.assertEqual(matched["state"],"ok")
+            self.assertEqual(matched["known_examples"][0]["learning_source"],"ship")
+            self.assertEqual(matched["known_examples"][0]["approval_count"],1)
+            for changed in ({"speed":11},{"profile":"cargo"},{"courses":(0,260,255)},{"courses":(0,160,165)}):
+                self.assertEqual(turn(ident,4000,l,**changed)["ais_course"]["state"],"bad",changed)
+            self.assertEqual(turn("244000002",5000,l)["ais_course"]["state"],"bad")
+            for names,profiles in ((("TOUR "+ident,"RENAMED","TOUR "+ident),("passenger",)*3),
+                                   (("TOUR "+ident,)*3,("cargo","passenger","passenger"))):
+                history={}
+                for i,course in enumerate((0,100,105)):
+                    stamp=5100+i*60
+                    p=(stamp,8,course,52.0,4.3011+i*.0005,names[i],None,profiles[i])
+                    checks,history=anomaly.navigation_checks(history,{ident:p},stamp,l)
+                self.assertEqual(checks["ais_course"]["state"],"bad")
+            # A matching portable turn cannot hide a separate position jump.
+            history={}
+            for i,(course,lon) in enumerate(((0,4.3011),(100,4.3016),(105,4.3021),(105,4.5),(105,4.7))):
+                stamp=5500+i*60
+                p=(stamp,8,course,52.0,lon,"TOUR "+ident,None,"passenger")
+                checks,history=anomaly.navigation_checks(history,{ident:p},stamp,l)
+            self.assertEqual(checks["ais_consistency"]["state"],"bad")
+            self.assertEqual(checks["ais_course"]["state"],"bad")
+            self.assertEqual(learning.record(root,event,0,scope="ship"),"saved")
+            self.assertEqual(learning.load(root).summary()["ship_approval_count"],1)
+            with self.assertRaises(ValueError):
+                learning.record(root,event,0,scope="place")
+            approval=l.summary()["ship_approvals"][0]
+            self.assertNotIn("cell",approval)
+            self.assertNotIn("approach_cog",approval)
+            different=turn(ident,6000,l,courses=(0,260,255))["ais_course"]["local_vessels"][0]
+            self.assertEqual(learning.record(root,{"id":"other-turn","rule":"ais_course","local_vessels":[different]},0,scope="ship"),"saved")
+            self.assertEqual(learning.forget_ship(root,approval["id"]),"ais_course")
+            remaining=learning.load(root)
+            self.assertEqual(remaining.summary()["ship_approval_count"],1)
+            self.assertEqual(turn(ident,8000,remaining)["ais_course"]["state"],"bad")
+            self.assertEqual(turn(ident,8000,remaining,courses=(0,260,255))["ais_course"]["state"],"ok")
+            self.assertEqual(learning.clear(root),1)
+            self.assertEqual(learning.load(root).summary()["ship_approval_count"],0)
+
+    def test_explicit_place_learns_only_location_and_preserves_legacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);ident="244000001"
+            # A pre-existing combined legacy approval survives the new schema.
+            approve(root,"244000009",1000,lat=51.95)
+            # Simulate the schema as shipped before scoped learning existed.
+            import sqlite3
+            from contextlib import closing
+            with closing(sqlite3.connect(root/learning.SOURCE)) as db,db:
+                db.execute("DROP TABLE scoped_approvals")
+            self.assertEqual(learning.load(root).summary()["approvals"],1)
+            for t in (1000,3000,5000):
+                evidence=turn(ident,t)["ais_course"]["local_vessels"][0]
+                self.assertEqual(learning.record(root,{"id":str(t),"rule":"ais_course","local_vessels":[evidence]},0,scope="place"),"saved")
+            l=learning.load(root)
+            self.assertEqual(l.summary()["approvals"],4)
+            self.assertEqual(l.summary()["ship_approval_count"],0)
+            self.assertEqual(turn(ident,7000,l)["ais_course"]["state"],"bad")
+            self.assertEqual(turn(ident,7000,l,lat=52.0)["ais_course"]["state"],"bad")
+            for other,t in (("244000002",7000),("244000003",9000)):
+                evidence=turn(other,t)["ais_course"]["local_vessels"][0]
+                learning.record(root,{"id":other,"rule":"ais_course","local_vessels":[evidence]},0,scope="place")
+            l=learning.load(root)
+            self.assertEqual(turn("244000004",11000,l)["ais_course"]["known_examples"][0]["learning_source"],"location")
+            self.assertEqual(turn("244000004",11000,l,lat=52.0)["ais_course"]["state"],"bad")
+            self.assertEqual(l.summary()["approvals"],6)
+            self.assertTrue(any(z["status"]=="learned" for z in l.geographic_zones()))
+            self.assertEqual(learning.clear(root),6)
+            self.assertFalse(learning.load(root).geographic_zones())
+
     def test_map_feature_is_context_not_approval(self):
         geography=zones.Context([{"lat":51.9012,"lon":4.3016,"kind":"Turning point","name":"Example"}])
         check=turn("244000005",2000,geography=geography)["ais_course"]

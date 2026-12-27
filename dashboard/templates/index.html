@@ -2066,7 +2066,12 @@
                             <div class="ai-metric"><span>Learning zones</span><strong id="local-ai-geography-learning">—</strong></div>
                             <div class="ai-metric"><span>Learned zones</span><strong id="local-ai-geography-learned">—</strong></div>
                         </div>
-                        <p class="ai-note">Learning from Normal manoeuvre approvals is automatic and independent of map import and Station Memory retention.</p>
+                        <p class="ai-note">Normal place learns a pattern at a location from three independent ships. Normal ship directly approves a similar manoeuvre for the same vessel, at any location. Independent hazard checks remain active.</p>
+                        <div class="ai-setting-group">
+                            <h4>Approved ship manoeuvres <span class="ai-subtitle" id="local-ai-ship-approval-count">—</span></h4>
+                            <label class="ai-field"><span>Find a ship or manoeuvre</span><input type="search" id="local-ai-ship-approval-search" placeholder="Name, MMSI or manoeuvre" autocomplete="off" disabled></label>
+                            <div id="local-ai-ship-approvals" class="ai-ship-approvals"><p class="ai-note">Reading ship manoeuvre approvals…</p></div>
+                        </div>
                         <div class="ai-actions ai-geography-actions">
                             <div class="ai-action-with-hint" id="local-ai-geography-clear-wrap" hidden>
                                 <button type="button" class="control-button ai-danger" id="local-ai-geography-clear" aria-describedby="local-ai-geography-clear-hint" aria-expanded="false" aria-controls="local-ai-geography-clear-panel" data-local-ai-control hidden disabled>Clear learned behaviour</button>

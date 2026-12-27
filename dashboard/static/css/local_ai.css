@@ -623,8 +623,14 @@
 #tab-intelligence .ai-action-with-hint .control-button {white-space:normal;max-width:100%;text-align:left;}
 #tab-intelligence .ai-action-hint {display:block;color:#a9c5d9;font-size:.73rem;line-height:1.35;overflow-wrap:anywhere;}
 #tab-intelligence .ai-alert-actions {gap:10px 14px;align-items:flex-start;}
-#tab-intelligence .ai-alert-actions .ai-action-with-hint:has([data-anomaly-action="normal_manoeuvre"]) {flex-basis:235px;}
-#tab-intelligence .ai-alert-actions [data-anomaly-action="normal_manoeuvre"]:not(:disabled) {border-color:#34d399;background:#123d36;}
+#tab-intelligence .ai-alert-actions .ai-action-with-hint:has([data-anomaly-action="normal_manoeuvre"],[data-anomaly-action="normal_place"],[data-anomaly-action="normal_ship"]) {flex-basis:235px;}
+#tab-intelligence .ai-alert-actions :is([data-anomaly-action="normal_manoeuvre"],[data-anomaly-action="normal_place"],[data-anomaly-action="normal_ship"]):not(:disabled) {border-color:#34d399;background:#123d36;color:#a7f3d0;}
+#tab-intelligence .ai-ship-approvals {max-height:360px;overflow:auto;display:grid;gap:6px;min-width:0;}
+#tab-intelligence .ai-ship-approval {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px;border:1px solid #335875;border-radius:6px;background:#102633;}
+#tab-intelligence .ai-ship-approval>div {flex:1 1 190px;min-width:0;overflow-wrap:anywhere;}
+#tab-intelligence .ai-ship-approval strong,#tab-intelligence .ai-ship-approval small {display:block;}
+#tab-intelligence .ai-ship-approval small {color:#a9c5d9;margin-top:3px;}
+#tab-intelligence #local-ai-ship-approval-search {max-width:320px;width:100%;min-width:0;}
 #tab-intelligence .ai-action-feedback,#tab-intelligence #local-ai-overview-action-status:not([hidden]),#tab-intelligence .ai-anomaly-action-message:not(:empty) {padding:7px 9px;border-radius:6px;border:1px solid #335875;background:#142b40;color:#bfdbfe;overflow-wrap:anywhere;}
 #tab-intelligence [data-action-state="success"] {border-color:#287c58!important;color:#a7f3d0!important;background:#102e28!important;}
 #tab-intelligence [data-action-state="error"] {border-color:#a64750!important;color:#fecaca!important;background:#341e29!important;}

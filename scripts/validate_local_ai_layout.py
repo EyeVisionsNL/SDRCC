@@ -200,12 +200,13 @@ const current={kind:"anomaly_detection",status:"monitoring",observed_utc:new Dat
       ais_course:{title:"AIS abrupt reported course change",state:"ok",presentation:"normal",detail:"Known course manoeuvre",consecutive:1,known_count:1}
     },
     maritime_geography:{enabled:false,status:"off",points:0,retry_seconds:0,adaptive:{enabled:false,active:false,state:"off",observed:0,selected:0,limit:16,ready:0,points:0,failed:0,retry_seconds:0}},
-    manoeuvre_learning:{status:"ok",approvals:3,capacity:5000,required:3,geographic_zones:3,learned_zones:1,recent:[{
+    manoeuvre_learning:{status:"ok",approvals:4,capacity:5250,required:3,geographic_zones:3,learned_zones:1,
+      ship_approval_count:1,ship_capacity:250,ship_approvals:[{id:"saved-ship:0",name:"WATER SUPPLY",mmsi:"244555555",rule:"ais_motion",profile:"cargo",turn_deg:0,max_sog_knots:8,drop_seconds:60,confirm_utc:new Date().toISOString()}],recent:[{
       name:"TEST TOUR",mmsi:"244123456",rule:"ais_course",profile:"passenger",turn_deg:100,max_sog_knots:8,
       support:3,confirm_utc:new Date().toISOString()}]}};
 const testVessel={name:"TEST CARGO",mmsi:"123456789",measurement:"COG changed 120 degrees",
     first_report_utc:new Date(Date.now()-120000).toISOString(),confirm_report_utc:new Date(Date.now()-60000).toISOString(),
-    manoeuvre_sample:{profile:"cargo",cell:[10380,860],turn_deg:120,max_sog_tenths:80},manoeuvre_approach_cog:0};
+    manoeuvre_sample:{profile:"cargo",cell:[10380,860],turn_deg:120,max_sog_tenths:80},manoeuvre_approach_cog:0,manoeuvre_geo_cell:[51900,4300]};
 const openEpisode={id:"open-test",rule:"ais_course",title:"AIS abrupt reported course change",timestamp:new Date().toISOString(),detail:"Confirmed course change",transition:"opened",local_vessels:[testVessel]};
 const oldEpisode={...openEpisode,id:"closed-test",timestamp:new Date(Date.now()-180000).toISOString(),transition:"cleared"};
 current.checks.ais_course.known_examples=[{...testVessel,name:"TEST TOUR",mmsi:"244123456",
@@ -238,9 +239,16 @@ window.fetch=async (url,options={})=>{
       current.maritime_geography.adaptive={...current.maritime_geography.adaptive,enabled,active:enabled,state:enabled?"learning":"off",observed:enabled?4:0,selected:enabled?2:0,ready:enabled?1:0};
       response={evidence:current};
     }
+    else if(route==="anomaly-action"&&body.action==="forget_ship_manoeuvre"){
+      assert(current.manoeuvre_learning.ship_approvals.some(v=>v.id===body.approval_id),"Wrong ship approval ID");
+      current.manoeuvre_learning.ship_approvals=current.manoeuvre_learning.ship_approvals.filter(v=>v.id!==body.approval_id);
+      current.manoeuvre_learning.ship_approval_count=current.manoeuvre_learning.ship_approvals.length;
+      current.manoeuvre_learning.approvals--;
+      response={evidence:current};
+    }
     else if(route==="anomaly-action"&&body.action==="clear_manoeuvre_learning"){
       assert(body.confirmation==="CLEAR BEHAVIOUR","Missing behaviour reset confirmation");
-      current.manoeuvre_learning={...current.manoeuvre_learning,approvals:0,geographic_zones:0,learned_zones:0,recent:[]};
+      current.manoeuvre_learning={...current.manoeuvre_learning,approvals:0,geographic_zones:0,learned_zones:0,recent:[],ship_approvals:[],ship_approval_count:0};
       current.checks.ais_course.known_count=0;current.checks.ais_course.known_examples=[];
       response={evidence:current};
     }
@@ -249,9 +257,16 @@ window.fetch=async (url,options={})=>{
       const event=current.active.find(e=>e.id===body.id);
       if(!event)throw Error("Incorrect episode");
       if(body.action==="acknowledge")event.acknowledged_at=new Date().toISOString();
-      if(body.action==="normal_manoeuvre"){
-        event.local_vessels[body.index].normal_manoeuvre_at=new Date().toISOString();
-        current.manoeuvre_feedback="saved";current.manoeuvre_feedback_count=1;current.manoeuvre_geo_feedback_count=1;
+      if(["normal_manoeuvre","normal_place","normal_ship"].includes(body.action)){
+        const v=event.local_vessels[body.index],scope=body.action==="normal_place"?"place":body.action==="normal_ship"?"ship":"legacy";
+        v.normal_manoeuvre_at=new Date().toISOString();v.normal_manoeuvre_scope=scope;
+        current.manoeuvre_feedback="saved";current.manoeuvre_feedback_scope=scope;
+        if(scope==="place")current.manoeuvre_geo_feedback_count=1;
+        if(scope==="ship"){
+          current.manoeuvre_ship_feedback_count=1;delete current.manoeuvre_geo_feedback_count;
+          current.manoeuvre_learning.ship_approvals.push({id:event.id+":"+body.index,name:v.name,mmsi:v.mmsi,rule:event.rule,profile:v.manoeuvre_sample.profile,turn_deg:v.manoeuvre_sample.turn_deg,max_sog_knots:v.manoeuvre_sample.max_sog_tenths/10,confirm_utc:v.confirm_report_utc});
+          current.manoeuvre_learning.ship_approval_count=current.manoeuvre_learning.ship_approvals.length;
+        }
         current.manoeuvre_alert_closed=!event.local_vessels_omitted&&event.local_vessels.every(v=>v.normal_manoeuvre_at);
         if(current.manoeuvre_alert_closed)current.active=current.active.filter(e=>e!==event);
       }
@@ -291,6 +306,15 @@ CONTROLLER_TEST = """
     assert(by("local-ai-geography-toggle-hint").textContent.includes("Home Position"),"Map button must explain its action");
     assert(by("local-ai-geography-clear-panel").hidden,"Permanent delete confirmation must be closed initially");
     assert(by("local-ai-geography-learning").textContent==="2"&&by("local-ai-geography-learned").textContent==="1","Learning counters wrong");
+    const shipSearch=by("local-ai-ship-approval-search");
+    assert(by("local-ai-ship-approvals").textContent.includes("WATER SUPPLY")&&by("local-ai-ship-approval-count").textContent==="1 / 250","Ship approval list unavailable");
+    shipSearch.value="unknown";shipSearch.dispatchEvent(new Event("input"));
+    assert(by("local-ai-ship-approvals").textContent.includes("No matching"),"Ship search failed");
+    shipSearch.value="244555555";shipSearch.dispatchEvent(new Event("input"));
+    by("local-ai-ship-approvals").querySelector('[data-ship-approval-id="saved-ship:0"]').click();
+    await until(()=>by("local-ai-ship-approval-count").textContent==="0 / 250"&&!geoToggle.disabled,"Selective ship removal failed");
+    assert(by("local-ai-geography-learned").textContent==="1","Ship removal changed learned zones");
+    shipSearch.value="";shipSearch.dispatchEvent(new Event("input"));
     geoToggle.click();
     await until(()=>by("local-ai-geography-mapped").textContent==="386"&&!geoRefresh.disabled,"Map import status did not update");
     geoRefresh.click();
@@ -392,16 +416,26 @@ CONTROLLER_TEST = """
     await until(()=>by("local-ai-overview-action-status").textContent.includes("no longer available"),"Replay failure not visible on Overview");
     assert(openedReplay.length===1&&replay().disabled,"Expired history must not open another replay");
     // All operations use the existing action API with the original episode ID.
-    for(const [action,word] of [["normal_manoeuvre","learning"],["acknowledge","stays open"],["reset","History and learning stay"]]){
+    for(const [action,word] of [["normal_place","learning"],["normal_ship","here or elsewhere"],["acknowledge","stays open"],["reset","History and learning stay"]]){
       const button=card().querySelector('[data-anomaly-action="'+action+'"]');
       const hint=by(button.getAttribute("aria-describedby"));
       assert(hint?.textContent.includes(word),"Visible action explanation missing: "+action);
     }
-    card().querySelector('[data-anomaly-action="normal_manoeuvre"]').click();
-    await until(()=>by("local-ai-overview-alerts").hidden,"Alert block remains after Normal manoeuvre");
+    const scopedCardHTML=card().outerHTML;
+    card().querySelector('[data-anomaly-action="normal_place"]').click();
+    await until(()=>by("local-ai-overview-alerts").hidden,"Alert block remains after Normal place");
     const approvalStatus=by("local-ai-overview-action-status").textContent;
     assert(approvalStatus.includes("Alert closed")&&approvalStatus.includes("1/3"),"Approval closure / learning progress missing");
-    assert(requests.filter(([route,b])=>route==="anomaly-action"&&b.action==="normal_manoeuvre").length===1,"One click must record once");
+    assert(requests.filter(([route,b])=>route==="anomaly-action"&&b.action==="normal_place").length===1,"One click must record once");
+    const shipEpisode={...oldEpisode,id:"ship-test",local_vessels:oldEpisode.local_vessels.map(v=>({...v,normal_manoeuvre_at:null}))};
+    current.active=[shipEpisode];
+    await until(()=>!document.querySelector('.ai-subnav [data-ai-view="ask"]').disabled,"Navigation locked after place approval");
+    go("ask");go("overview");await until(()=>card()?.dataset.alertId==="ship-test","Ship alert missing");
+    await until(()=>!card()?.querySelector('[data-anomaly-action="normal_ship"]').disabled,"Normal ship locked");
+    card().querySelector('[data-anomaly-action="normal_ship"]').click();
+    await until(()=>by("local-ai-overview-alerts").hidden,"Alert block remains after Normal ship");
+    assert(by("local-ai-overview-action-status").textContent.includes("at any location"),"Portable ship pattern result missing");
+    assert(requests.filter(([route,b])=>route==="anomaly-action"&&b.action==="normal_ship").length===1,"Ship approval must be sent once");
     // Open a separate fresh episode to check the other actions independently.
     const extraEpisode={...oldEpisode,id:"extra-test",local_vessels:oldEpisode.local_vessels.map(v=>({...v,normal_manoeuvre_at:null}))};
     current.active=[extraEpisode];
@@ -437,11 +471,15 @@ CONTROLLER_TEST = """
       const frame=document.createElement("iframe");
       frame.width=width;frame.height=820;frame.style.border="0";
       const ready=new Promise(resolve=>frame.onload=resolve);
-      frame.srcdoc='<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+layoutCss+'</style></head><body><main class="'+(mobile?'mobile-intelligence-embed':'')+'"><section class="tab-page active" id="tab-intelligence"><div class="ai-page">'+by("local-ai-inspect-view").outerHTML+'</div></section></main></body></html>';
+      frame.srcdoc='<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+layoutCss+'</style></head><body><main class="'+(mobile?'mobile-intelligence-embed':'')+'"><section class="tab-page active" id="tab-intelligence"><div class="ai-page">'+by("local-ai-inspect-view").outerHTML+scopedCardHTML+'</div></section></main></body></html>';
       document.body.append(frame);await ready;
       const doc=frame.contentDocument,win=frame.contentWindow;
       const table=doc.querySelector(".ai-atis-correlation-table table"),scroll=table.parentElement;
       const narrow=mobile&&width<=600;
+      for(const action of ["normal_place","normal_ship"]){
+        const button=doc.querySelector('[data-anomaly-action="'+action+'"]');
+        assert(button&&button.getBoundingClientRect().width>0&&button.getBoundingClientRect().right<=width+1,"Approval button overflows at "+width);
+      }
       assert(win.getComputedStyle(table).tableLayout===(narrow?"fixed":"auto"),"ATIS responsive layout scope incorrect at "+width);
       if(mobile){
         assert(table.getBoundingClientRect().right<=scroll.getBoundingClientRect().right+1&&scroll.scrollWidth<=scroll.clientWidth+1,"ATIS columns overflow at "+width);

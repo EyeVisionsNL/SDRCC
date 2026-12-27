@@ -254,3 +254,42 @@ turning, mapped-land and possible structure/vessel contact checks continue
 to run. Existing alert history remains intact. No intent or safe operation
 is verified. Regression tests use the reported 27 December course/speed
 values and synthetic positions, not the station's retained replay.
+
+### Explicit ship and place manoeuvre learning (0.82.17)
+
+On eligible AIS course, circular-movement and speed-drop alert examples, the
+operator can now choose **Normal ship**. One explicit approval makes future
+similar observations informational for that same MMSI, reported name and
+consistent vessel profile, independent of location and absolute compass
+direction. Signed relative turn angle (within 20°), observed maximum speed
+(within 1 kn), and for speed drops the observed onset interval (within 15 s)
+continue to constrain matching. Speed-drop learning still requires a
+corroborated retained sample and stable stop. This is not a ship whitelist,
+automatic classification of a provisioning vessel, or proof of safe operation.
+
+**Normal place** is offered for course and circular-movement samples with a
+valid fine geographic cell (not speed drops or water taxis). It records a
+location-only learning credit. A similar geographic pattern becomes known
+after three distinct vessels in separated 20-minute windows, with the same
+cell, type, signed turn, absolute approach and similar speed. A ship-only
+approval never creates a geographic learning zone or location credit. An
+ineligible example can still be marked normal as a note without learning.
+Both learning actions close the existing episode only once all retained
+examples are reviewed, with history preserved.
+
+In Intelligence → Settings → Maritime Intelligence → Approved ship manoeuvres,
+operators can search by vessel, MMSI or manoeuvre and remove a single explicit
+ship pattern. Removing it preserves other ship/place approvals, tracks and
+alert history; future comparable observations may warn again. The list is
+bounded to 250 explicit ship patterns. All older combined learning examples
+and geographic zones are retained as legacy approvals with their original
+matching and independent-approval rules. Clear learned behaviour clears both
+new and legacy approvals; Station Memory maintenance does not. New scoped
+records use an additional local SQLite table, so older releases can ignore
+them without incorrectly treating them as legacy approvals.
+
+The shared Intelligence controller is used on desktop and in the mobile
+iframe. Independent AIS consistency, repeated/erratic turning, mapped land
+and potential structure/vessel contact remain active; a different vessel,
+profile or movement can still alert. No new public provider, remote storage,
+model training or exact track is required.
