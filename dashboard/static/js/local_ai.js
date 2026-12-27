@@ -1125,6 +1125,7 @@
       const contextLabels={possible_departure:"Possible departure / turning",possible_reverse:"Possible reverse motion",
         possible_traffic_avoidance:"Possible traffic avoidance",possible_passenger_slow_turn:"Possible passenger-service slow turn",water_taxi_course_change:"Water taxi sharp turn (information only)",possible_passenger_stop:"Possible passenger stop at mapped berth",water_taxi_stop:"Possible water taxi stop (information only)",water_taxi_speed_drop:"Water taxi speed drop (information only)",speed_drop_long_interval:"Speed drop · longer report interval",mapped_passenger_turn:"Passenger turn near mapped berth",
         amphibious_land:"Amphibious vehicle · mapped land (information only)",amphibious_transition:"Amphibious vehicle · land/water transition (information only)",
+        amphibious_course_change:"Amphibious sharp turn (information only)",amphibious_speed_drop:"Amphibious speed drop (information only)",
         sightseeing_course_change:"Sightseeing sharp turn (information only)",sightseeing_loop:"Sightseeing single loop (information only)",
         ferry_berth_turn:"Ferry turn near landing",ferry_reverse:"Ferry reverse motion",ferry_repeated_crossing:"Repeated ferry crossing",
         ferry_berth_stop:"Ferry stop near landing",ferry_waiting:"Possible ferry waiting for traffic",
@@ -1135,7 +1136,7 @@
         ["Passenger turn near mapped berth",contexts.mapped_passenger_turn||0],["Known course manoeuvres",course.known_count||0],["Known circular manoeuvres",data.checks?.ais_loop?.known_count||0],
         ["Course changes producing warnings",course.confirmed_count||0]);
       if(stops)rows.push(["Possible passenger stop at mapped berth",stops.possible_passenger_stop||0],["Possible water taxi stop (information only)",stops.water_taxi_stop||0],["Water taxi speed drop (information only)",stops.water_taxi_speed_drop||0],["Speed drop · longer report interval",stops.speed_drop_long_interval||0],["Known speed drops",motion.known_count||0]);
-      if(contexts) rows.push(["Amphibious turns on mapped land",contexts.amphibious_land||0],["Amphibious land/water turns",contexts.amphibious_transition||0]);
+      if(contexts) rows.push(["Amphibious turns on mapped land",contexts.amphibious_land||0],["Amphibious land/water turns",contexts.amphibious_transition||0],[contextLabels.amphibious_course_change,contexts.amphibious_course_change||0]);
       if(contexts) rows.push(["Sightseeing sharp turn (information only)",contexts.sightseeing_course_change||0]);
       if(contexts) rows.push([contextLabels.mapped_waterway_turn,contexts.mapped_waterway_turn||0]);
       if(contexts) rows.push([contextLabels.ferry_berth_turn,contexts.ferry_berth_turn||0],
@@ -1143,7 +1144,7 @@
       if(stops) rows.push([contextLabels.ferry_berth_stop,stops.ferry_berth_stop||0],[contextLabels.ferry_waiting,stops.ferry_waiting||0]);
       const loopContexts=data.checks?.ais_loop?.manoeuvre_counts;
       if(loopContexts) rows.push(["Sightseeing single loop (information only)",loopContexts.sightseeing_loop||0]);
-      if(stops) rows.push(["Amphibious speed drops on land",stops.amphibious_land||0],["Amphibious land/water speed drops",stops.amphibious_transition||0]);
+      if(stops) rows.push(["Amphibious speed drops on land",stops.amphibious_land||0],["Amphibious land/water speed drops",stops.amphibious_transition||0],[contextLabels.amphibious_speed_drop,stops.amphibious_speed_drop||0]);
       const landTrack=data.checks?.ais_land_track?.manoeuvre_counts;
       if(landTrack) rows.push(["Amphibious movement on mapped land",landTrack.amphibious_land||0],["Amphibious land/water transitions",landTrack.amphibious_transition||0]);
       const examples=[...(course.manoeuvre_examples||[]),...(motion.manoeuvre_examples||[]),...otherManoeuvres];

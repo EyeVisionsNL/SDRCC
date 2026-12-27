@@ -494,8 +494,11 @@ class HazardDetectionTests(unittest.TestCase):
         self.assertEqual(run_course(turn,land)["state"],"ok")
         self.assertEqual(run_course(turn,land)["manoeuvre_counts"]["amphibious_land"],1)
         self.assertEqual(run_course(transition,both)["manoeuvre_counts"]["amphibious_transition"],1)
-        self.assertEqual(run_course(turn,water)["state"],"bad")
-        self.assertEqual(run_course(turn,None)["state"],"bad")
+        for areas in (water,None):
+            course=run_course(turn,areas)
+            self.assertEqual(course["state"],"ok")
+            self.assertEqual(course["manoeuvre_counts"]["amphibious_course_change"],1)
+            self.assertEqual(course["manoeuvre_counts"]["amphibious_transition"],0)
         self.assertEqual(run_land(turn,land)["state"],"ok")
         self.assertEqual(run_land(turn,land)["manoeuvre_counts"]["amphibious_land"],1)
         self.assertEqual(run_land(transition,both)["manoeuvre_counts"]["amphibious_transition"],1)
@@ -505,18 +508,21 @@ class HazardDetectionTests(unittest.TestCase):
         taxi=stop(profile="amphibious")
         self.assertEqual(run_motion(taxi,land)["state"],"ok")
         self.assertEqual(run_motion(taxi,land)["manoeuvre_counts"]["amphibious_land"],1)
-        self.assertEqual(run_motion(taxi,water)["state"],"bad")
-        self.assertEqual(run_motion(taxi,None)["state"],"bad")
-        # A confirmed road-to-water transition may downgrade the speed
-        # observation; an unknown area or an unreadable index never does.
+        for areas in (water,None):
+            motion=run_motion(taxi,areas)
+            self.assertEqual(motion["state"],"ok")
+            self.assertEqual(motion["manoeuvre_counts"]["amphibious_speed_drop"],1)
+            self.assertEqual(motion["manoeuvre_counts"]["amphibious_transition"],0)
+        # A confirmed road-to-water transition retains its geographic label;
+        # unknown geometry provides profile context only.
         ramp=geom.Index([rectangle("Mapped land use",-1000,-1000,1000,1000),
                          rectangle("Mapped water",-1000,-1000,-140,1000)])
         self.assertEqual(run_motion(taxi,ramp)["manoeuvre_counts"]["amphibious_transition"],1)
         class BrokenIndex:
             def near(self,*args):
                 raise OSError("map unavailable")
-        self.assertEqual(run_motion(taxi,BrokenIndex())["state"],"bad")
-        self.assertEqual(run_course(turn,BrokenIndex())["state"],"bad")
+        self.assertEqual(run_motion(taxi,BrokenIndex())["manoeuvre_counts"]["amphibious_speed_drop"],1)
+        self.assertEqual(run_course(turn,BrokenIndex())["manoeuvre_counts"]["amphibious_course_change"],1)
         # No class exception for inconsistent position-implied movement.
         rows=[point(100,0,0,8,90,profile="amphibious"),
               point(160,4000,0,8,90,profile="amphibious"),
@@ -525,12 +531,81 @@ class HazardDetectionTests(unittest.TestCase):
         for report in rows:
             checks,history=anomaly.navigation_checks(history,{ID:report},report[0],areas=land)
         self.assertEqual(checks["ais_consistency"]["state"],"bad")
+        # A preceding isolated turn cannot mask an independently confirmed
+        # position jump in the same retained observation window.
+        history={}
+        for report in turn+[point(280,4000,0,8,90,profile="amphibious"),
+                            point(340,8000,0,8,90,profile="amphibious")]:
+            checks,history=anomaly.navigation_checks(history,{ID:report},report[0])
+        self.assertEqual(checks["ais_consistency"]["state"],"bad")
+        self.assertEqual(checks["ais_course"]["state"],"bad")
         # A map-water veto must not be bypassed by overlapping land.
         overlap=geom.Index([rectangle("Mapped land use",-1000,-1000,1000,1000),
                             rectangle("Mapped water",-1000,-1000,1000,1000)])
-        self.assertEqual(run_motion(taxi,overlap)["state"],"bad")
+        self.assertEqual(run_motion(taxi,overlap)["manoeuvre_counts"]["amphibious_speed_drop"],1)
+        self.assertEqual(run_course(turn,overlap)["manoeuvre_counts"]["amphibious_course_change"],1)
         self.assertEqual(evaluate(taxi,{"areas":water,"structures":geom.Index([shape("Bridge pier",[(5,0)])])})[0]["ais_structure_contact"]["state"],"bad")
         self.assertEqual(evaluate(taxi,{"areas":water},other=stop("PEER",east=False,offset=15))[0]["ais_vessel_contact"]["state"],"bad")
+
+    def test_amphibious_fleet_without_map_and_conflicting_identity(self):
+        # Reproduce the 27 Dec SPLASH TOURS 3 reported COG/SOG sequence
+        # using synthetic, plausible ground positions (not the operator track).
+        fleet=(("244690547","SPLASHTOURS 1"),("244750342","FLOATING DUTCHMAN"),
+               ("244005089","SPLASH TOURS 3"))
+        turn=[point(100,0,0,7.2,200.8),point(160,-65,-150,7.5,303.7),
+              point(226,-220,-55,4.1,299.7)]
+        def observe(ident,name,p,**extra):
+            raw=dict(mmsi=ident,shipname=name,lat=p[3],lon=p[4],speed=p[1],cog=p[2],
+                     shiptype=60,validated=1,last_signal=0,**extra)
+            return anomaly.motion_observations([raw],p[0],navigation=True)
+        for ident,name in fleet:
+            with self.subTest(ident=ident):
+                history={}
+                for p in turn:
+                    obs=observe(ident,name,p)
+                    self.assertEqual(obs[ident][7],"amphibious")
+                    checks,history=anomaly.navigation_checks(history,obs,p[0])
+                course=checks["ais_course"]
+                self.assertEqual(course["state"],"ok")
+                self.assertEqual(course["manoeuvre_counts"]["amphibious_course_change"],1)
+                self.assertEqual(course["manoeuvre_examples"][0]["service_type"],"Amphibious vehicle")
+                self.assertEqual(checks["ais_consistency"]["state"],"ok")
+                previous,pending={},{}
+                for p in stop():
+                    obs=observe(ident,name,p)
+                    check,previous,pending=anomaly.motion_check(previous,pending,obs,p[0])
+                self.assertEqual(check["state"],"ok")
+                self.assertEqual(check["manoeuvre_counts"]["amphibious_speed_drop"],1)
+        # A similar name or a conflicting reported callsign must not grant
+        # the profile, nor can a mixed-profile report sequence inherit it.
+        for ident,name,conflict_at,extra in (
+                ("244123456","SPLASH TOURS 3",None,{}),
+                ("244005089","SPLASH TOURS 3",1,{"callsign":"WRONG"}),
+                ("244005089","OTHER",None,{})):
+            with self.subTest(ident=ident,name=name,conflict_at=conflict_at):
+                history={}
+                for i,p in enumerate(turn):
+                    obs=observe(ident,name,p,**(extra if i==conflict_at else {}))
+                    checks,history=anomaly.navigation_checks(history,obs,p[0])
+                self.assertEqual(checks["ais_course"]["state"],"bad")
+                self.assertEqual(checks["ais_course"]["manoeuvre_counts"]["amphibious_course_change"],0)
+                previous,pending={},{}
+                for i,p in enumerate(stop()):
+                    obs=observe(ident,name,p,**(extra if i==conflict_at else {}))
+                    check,previous,pending=anomaly.motion_check(previous,pending,obs,p[0])
+                self.assertEqual(check["state"],"bad")
+
+    def test_amphibious_unknown_map_keeps_repeated_turn_checks(self):
+        circles=[]
+        for i in range(13):
+            angle=math.radians(i*60)
+            circles.append(point(100+i*60,100*math.sin(angle),100*math.cos(angle),3.3,(90+i*60)%360,profile="amphibious"))
+        self.assertEqual(evaluate(circles)[0]["ais_persistent_turn"]["state"],"bad")
+        zigzag=[];x=y=0
+        for i,course in enumerate((0,90,0,90,0,90)):
+            zigzag.append(point(100+60*i,x,y,8,course,profile="amphibious"))
+            x+=200*math.sin(math.radians(course));y+=200*math.cos(math.radians(course))
+        self.assertEqual(evaluate(zigzag)[0]["ais_erratic_course"]["state"],"bad")
 
     def test_water_taxi_course_information_does_not_disable_hazards(self):
         circles=[]

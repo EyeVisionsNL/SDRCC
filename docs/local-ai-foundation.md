@@ -233,3 +233,24 @@ remain active. A retained rate/density alert clears only after three supported
 checks. Intelligence on desktop and mobile shows the informational status and
 original measured comparisons without creating a new warning or automatic restart.
 No additional database, background worker, model training or network lookup.
+
+### Amphibious vehicle behaviour without complete map coverage (0.82.16)
+
+SPLASHTOURS 1 (244690547), FLOATING DUTCHMAN (244750342) and SPLASH TOURS 3
+(244005089) retain the existing verified amphibious render profile. Isolated
+sharp course changes and confirmed abrupt reported speed drops are now
+informational for a consistently recognized amphibious vehicle, even with no
+map, missing map coverage or water-only observations. The same distinct-report
+and vessel identity checks still apply; conflicting static data or a mixed
+profile cannot grant this exception. No additional learning approvals or
+location whitelists are required.
+
+Positive mapped land and land/water transition observations keep their specific
+labels. Otherwise the observer displays an amphibious turn or speed change,
+with geographic context unconfirmed, without inferring actual land travel
+or a ramp crossing. Repeated turns and loops retain the existing positive
+mapped-land requirement; independent AIS consistency, repeated/erratic
+turning, mapped-land and possible structure/vessel contact checks continue
+to run. Existing alert history remains intact. No intent or safe operation
+is verified. Regression tests use the reported 27 December course/speed
+values and synthetic positions, not the station's retained replay.

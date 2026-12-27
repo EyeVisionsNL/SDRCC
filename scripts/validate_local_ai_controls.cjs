@@ -206,6 +206,22 @@ const root = path.join(__dirname, "..");
     assert(tables["Informational manoeuvre examples"].some(row=>row[1]==="Possible mapped waterway turn"));
   }
 
+  {
+    const block=ui.slice(ui.indexOf("    const course=data.checks?.ais_course||{};"),ui.indexOf("    const behaviour=data.manoeuvre_learning;"));
+    const tables={};
+    const example={name:"SPLASH TOURS 3",mmsi:"244005089",measurement:"Land/water context unconfirmed",
+      service_type:"Amphibious vehicle",first_report_utc:"start",confirm_report_utc:"end"};
+    new Function("data","detailTable","localHealthTime",block)({status:"monitoring",checks:{
+      ais_course:{manoeuvre_counts:{amphibious_course_change:1},manoeuvre_examples:[{...example,classification:"amphibious_course_change"}]},
+      ais_motion:{manoeuvre_counts:{amphibious_speed_drop:1},manoeuvre_examples:[{...example,classification:"amphibious_speed_drop"}]}
+    }},(title,headers,rows)=>{tables[title]=rows;},x=>x);
+    for(const label of ["Amphibious sharp turn (information only)","Amphibious speed drop (information only)"]){
+      assert(tables["Maritime Behaviour Awareness · current observation window"].some(row=>row[0]===label&&row[1]===1),label);
+      assert(tables["Informational manoeuvre examples"].some(row=>row[1]===label+" · Amphibious vehicle"),label);
+    }
+    assert(tables["Maritime Behaviour Awareness · current observation window"].some(row=>row[0]==="Amphibious land/water turns"&&row[1]===0));
+  }
+
   assert(ui.includes("Possible traffic avoidance"));
   assert(ui.includes("Maritime Hazard Awareness"));
   assert(ui.includes("ai-hazard-table"));
