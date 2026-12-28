@@ -463,6 +463,11 @@ class FakeMap {
     // modifying the imported data or operator learning.
     assert.equal(node("layer-geography-learning").checked,false,"orange cells hidden by default");
     assert.equal(node("layer-geography-learned").checked,false);
+    const geographyPoints=instance.layers["sdrcc-geography-points"];
+    assert.equal(geographyPoints.paint["circle-stroke-color"],"#c026d3");
+    assert.equal(geographyPoints.paint["circle-opacity"],0);
+    assert.equal(instance.layers["sdrcc-geography-halo"].paint["circle-stroke-color"],"#ffffff");
+    assert.equal(Object.keys(instance.layers).at(-1),"sdrcc-geography-points","Mapped points must be drawn above the ships");
     node("layer-geography").checked=true;
     node("layer-geography").listeners.change();
     node("layer-geography-learned").checked=true;
@@ -475,7 +480,8 @@ class FakeMap {
         ["all",["==",["geometry-type"],"Polygon"],["in",["get","status"],["literal",["learning","learned"]]]]);
     node("layer-geography").checked=false;
     node("layer-geography").listeners.change();
-    assert(instance.layoutChanges.some(row=>row.id==="sdrcc-geography-points"&&row.value==="none"));
+    for(const id of ["sdrcc-geography-points","sdrcc-geography-halo"])
+        assert(instance.layoutChanges.some(row=>row.id===id&&row.value==="none"));
     assert.deepEqual(JSON.parse(stored.get("sdrcc.mapLab.geographyLayers")),
         {mapped:false,learning:true,learned:true});
     node("layer-geography-learning").checked=false;

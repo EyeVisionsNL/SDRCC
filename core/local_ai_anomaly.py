@@ -1517,7 +1517,7 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
                         context="possible_passenger_slow_turn"
                     waterway_detail=None
                     if context is None and len(a)>7 and a[7] in MOTION_PROFILES:
-                        waterway_detail=hazards.mapped_waterway_turn(a,b,c,areas,structures,waterway_budget)
+                        waterway_detail=hazards.mapped_waterway_turn(a,b,c,areas,structures,waterway_budget,geography=geography)
                         if waterway_detail:
                             context="mapped_waterway_turn"
                     if context is None:

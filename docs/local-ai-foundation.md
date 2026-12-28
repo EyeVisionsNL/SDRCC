@@ -293,3 +293,9 @@ iframe. Independent AIS consistency, repeated/erratic turning, mapped land
 and potential structure/vessel contact remain active; a different vessel,
 profile or movement can still alert. No new public provider, remote storage,
 model training or exact track is required.
+
+### Mapped turning locations and visibility (0.82.18)
+
+Mapped geography is displayed as a magenta outlined ring above vessel symbols, with a transparent centre and white halo in both SDRCC MapLibre modes. Orange/green operator-learning cells are unchanged. The legend counts mapped features independently of learning cells and shows how many are explicit turning points or basins. It does not paint all imported water/land polygons.
+
+A confirmed course change up to 180 degrees can now be informational for eligible ordinary vessels when the observed approach and departure satisfy the existing speed, distance, timing, alignment and positive mapped-water checks and the middle observation is within 250 m of an explicit imported turning point or turning basin. No bank is required at such a mapped feature. In the absence of a mapped turning feature, the existing 90–145 degree bank/quay corroboration policy remains unchanged. Map import may miss actual turning locations; a learning cell alone is not an imported turning basin. Independent hazard and consistency checks remain active.

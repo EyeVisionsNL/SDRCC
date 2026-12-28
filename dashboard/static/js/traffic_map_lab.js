@@ -2679,14 +2679,23 @@
     let lastGeographyFetch = 0, geographyBusy = false;
     function addGeographyLayers() {
         map.addSource("sdrcc-geography", {type:"geojson", data:empty, attribution:'© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>'});
-        const color = ["match", ["get","status"], "learned","#34d399","learning","#fb923c","#60a5fa"];
+        const color = ["match", ["get","status"], "learned","#34d399","learning","#fb923c","#c026d3"];
         map.addLayer({id:"sdrcc-geography-fill",type:"fill",source:"sdrcc-geography",
             filter:["==",["geometry-type"],"Polygon"],paint:{"fill-color":color,"fill-opacity":.28}});
         map.addLayer({id:"sdrcc-geography-outline",type:"line",source:"sdrcc-geography",
             filter:["==",["geometry-type"],"Polygon"],paint:{"line-color":color,"line-width":2}});
-        map.addLayer({id:"sdrcc-geography-points",type:"circle",source:"sdrcc-geography",
-            filter:["==",["geometry-type"],"Point"],paint:{"circle-color":"#60a5fa","circle-radius":5,
-                "circle-stroke-color":"#0f172a","circle-stroke-width":1.5}});
+    }
+    function addGeographyMarkers() {
+        // A contrasting outline, drawn over traffic with a transparent centre,
+        // stays recognisable on blue water without replacing a vessel symbol.
+        const filter=["all",["==",["geometry-type"],"Point"],["==",["get","status"],"mapped"]];
+        const radius=["interpolate",["linear"],["zoom"],8,8,12,12,16,16];
+        const paint={"circle-color":"#c026d3","circle-opacity":0,"circle-radius":radius,
+            "circle-pitch-alignment":"viewport","circle-pitch-scale":"viewport"};
+        map.addLayer({id:"sdrcc-geography-halo",type:"circle",source:"sdrcc-geography",filter,
+            paint:{...paint,"circle-stroke-color":"#ffffff","circle-stroke-width":5}});
+        map.addLayer({id:"sdrcc-geography-points",type:"circle",source:"sdrcc-geography",filter,
+            paint:{...paint,"circle-stroke-color":"#c026d3","circle-stroke-width":3}});
     }
     function setGeographyVisibility() {
         if (!loaded) return;
@@ -2699,8 +2708,8 @@
                 ["in",["get","status"],["literal",states]]]);
             map.setLayoutProperty(id,"visibility",show&&states.length?"visible":"none");
         }
-        if(map.getLayer("sdrcc-geography-points"))
-            map.setLayoutProperty("sdrcc-geography-points","visibility",show&&prefs.mapped?"visible":"none");
+        for(const id of ["sdrcc-geography-halo","sdrcc-geography-points"])
+            if(map.getLayer(id))map.setLayoutProperty(id,"visibility",show&&prefs.mapped?"visible":"none");
         el("geography-key").hidden = !show;
         if (!show) el("geography-status").textContent = "Off";
         else void loadGeography();
@@ -2720,20 +2729,22 @@
             if (geographyEnabled() && el("layer-ais").checked) {
                 const g=data.geography||{};
                 const mapped=data.features.filter(f=>f.properties?.status==="mapped").length;
+                const turning=data.features.filter(f=>f.properties?.status==="mapped"&&["Turning point","Turning basin"].includes(f.properties.kind)).length;
                 const learning=data.features.filter(f=>f.properties?.status==="learning").length;
                 const learned=data.features.filter(f=>f.properties?.status==="learned").length;
                 const labels={off:g.cache_available?"Import paused":"Import off",downloading:"Downloading…",waiting:"Waiting for import",
                     no_home:"Home Position required",failed:"Download failed",unavailable:"Unavailable"};
-                el("geography-status").textContent=g.status==="cached"?(data.features.length?data.features.length+" zones":"No mapped features"):
-                    labels[g.status]||(data.features.length?data.features.length+" zones":"Status unavailable");
-                const counts=mapped+" mapped · "+learning+" learning · "+learned+" learned.";
+                el("geography-status").textContent=g.status==="cached"?(mapped?mapped+" mapped":"No mapped features"):
+                    labels[g.status]||(mapped?mapped+" mapped":"Status unavailable");
+                const counts=mapped+" mapped ("+turning+" turning points/basins) · "+learning+" learning · "+learned+" learned.";
                 const guidance=g.status==="off"?(g.cache_available?(g.saved_points??0)+" saved map features. Resume in Intelligence → Settings.":"Enable regional map import in Intelligence → Settings."):
                     g.status==="no_home"?"Set Home Position in System → Maintenance.":
                     g.status==="failed"?"Map provider unavailable; refresh from Settings after the retry interval.":
                     g.status==="cached"&&g.error?"Previous map data retained; last refresh failed.":
                     g.status==="downloading"?"Downloading regional data…":
                     g.status==="waiting"?"Waiting for a regional download.":
-                    g.status==="cached"&&!mapped?"No mapped features found in this region.":"";
+                    g.status==="cached"&&!mapped?"No mapped features found in this region.":
+                    g.status==="cached"&&!turning?"No explicit mapped turning locations found.":"";
                 el("geography-detail").textContent=counts+(guidance?" "+guidance:"");
                 // Poll faster while an opt-in download is still running.
                 if(["off","waiting","downloading"].includes(g.status))lastGeographyFetch=Date.now()-55000;
@@ -2820,6 +2831,7 @@
         addAircraft3dLayers();
         addAlertLayers();
         addStationLayer();
+        addGeographyMarkers();
         // Register after vessel popups so traffic retains click priority.
         for (const id of ["sdrcc-geography-points","sdrcc-geography-fill"]) {
             map.on("click",id,event=>{

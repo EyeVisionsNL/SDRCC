@@ -706,6 +706,35 @@ class HazardDetectionTests(unittest.TestCase):
         mapped_land=rectangle("Mapped land use",-70,300,150,1000)
         self.assertEqual(evaluate(ferry,{"areas":index(water,land,mapped_land)})[0]["ais_land_track"]["state"],"bad")
 
+    def test_mapped_turning_location_supports_reversal_without_generic_exemption(self):
+        rows=[point(100,-170,0,6.1,90),point(160,0,0,5.1,270),point(220,-160,25,5.3,270)]
+        water=geom.Index([rectangle("Mapped water",-500,-500,500,500)])
+        def geography(kind,offset=0):
+            lat,lon=coord(offset,0)
+            return zones.Context([{"lat":lat,"lon":lon,"kind":kind,"name":"Example"}])
+        def run(sequence,areas,geo=None):
+            h={}
+            for p in sequence:
+                checks,h=anomaly.navigation_checks(h,{ID:p},p[0],areas=areas,geography=geo)
+            return checks
+        for kind in ("Turning point","Turning basin"):
+            checks=run(rows,water,geography(kind))
+            self.assertEqual(checks["ais_course"]["state"],"ok")
+            self.assertEqual(checks["ais_course"]["manoeuvre_counts"]["mapped_waterway_turn"],1)
+            self.assertIn("near mapped "+kind.lower(),checks["ais_course"]["manoeuvre_examples"][0]["measurement"])
+        for geo in (None,geography("Dock"),geography("Turning basin",400)):
+            self.assertEqual(run(rows,water,geo)["ais_course"]["state"],"bad")
+        explicit=geography("Turning basin")
+        self.assertEqual(run(rows,None,explicit)["ais_course"]["state"],"bad")
+        self.assertEqual(run(rows,geom.Index([rectangle("Mapped water",-80,-80,80,80)]),explicit)["ais_course"]["state"],"bad")
+        contradictory=rows[:2]+[point(220,160,0,5.3,270)]
+        self.assertEqual(run(contradictory,water,explicit)["ais_course"]["state"],"bad")
+        self.assertIsNone(hazards.mapped_waterway_turn(*rows,water,budget=hazards.WorkBudget(1),geography=explicit))
+        conflict=rows+[point(280,30000,0,5,90),point(340,60000,0,5,90)]
+        check=run(conflict,water,explicit)
+        self.assertEqual(check["ais_course"]["state"],"bad")
+        self.assertEqual(check["ais_consistency"]["state"],"bad")
+
     def test_land_observed_positions_not_interpolated_crossing(self):
         land=rectangle("Mapped land use",-500,-500,500,500)
         rows=[point(100+i*60,-200+i*200,0) for i in range(3)]

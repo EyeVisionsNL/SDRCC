@@ -165,20 +165,25 @@ def area_class(index,point,budget=None):
     return "water" if water else "land" if land else None
 
 
-def mapped_waterway_turn(a,b,c,areas,structures=None,budget=None):
+def mapped_waterway_turn(a,b,c,areas,structures=None,budget=None,geography=None):
     """Retrospective geographic context, not a route or navigation prediction.
 
     Compare the *received* approach and departure with complete mapped
-    water rings. A short geometric extension of the observed approach
-    must meet a corroborated bank/quay; an unverified polygon edge alone
-    is insufficient. Neither the sampled chord nor the extension is
+    water rings. An explicitly mapped turning point/basin can corroborate
+    an aligned turn up to 180 degrees. Otherwise the ordinary 90–145 degree
+    turn needs a nearby corroborated bank/quay. Neither an unverified
+    polygon edge nor open water is enough. Neither the sampled chord nor the extension is
     claimed to be a received vessel position or a safe route.
     """
     if (not areas or not all(len(p)>7 and p[2] is not None and 3<=p[1]<=12
                             and p[7]==a[7] and p[7]!="amphibious" for p in (a,b,c))
-            or not 90<=abs(delta(a[2],b[2]))<=145
+            or abs(delta(a[2],b[2]))<90
             or not sane_leg(a,b) or not sane_leg(b,c)
             or abs(delta(b[2],c[2]))>30):
+        return None
+    turning=geography.near(b,{"Turning point","Turning basin"}) if geography else None
+    # The wider angle is available only at a positive mapped turning feature.
+    if abs(delta(a[2],b[2]))>145 and not turning:
         return None
     incoming,outgoing=bearing(a,b),bearing(b,c)
     if abs(delta(a[2],incoming))>30 or abs(delta(c[2],outgoing))>30:
@@ -214,6 +219,8 @@ def mapped_waterway_turn(a,b,c,areas,structures=None,budget=None):
             return any(geom.inside(p,r) and geom.nearest(r,p)[0]>=5 for r in water)
         if not all(well_inside_water(p) for p in legs):
             return None
+        if turning:
+            return f"aligned observed legs in mapped water; near mapped {turning['kind'].lower()} ({turning['distance_m']} m)"
         angle=math.radians(incoming)
         probes=[(metres,(metres*math.sin(angle),metres*math.cos(angle))) for metres in range(20,201,20)]
         edge=next((i for i,(_,p) in enumerate(probes) if not in_water(p)),None)

@@ -94,6 +94,20 @@ const fixture = (mock, bridge = false) => {
             {hidden:false},{getSource:()=>({setData(){}})},el,{checked:true});
         assert.equal(el("geography-status").textContent,expected);
     }
+    const countsRows={};
+    const countsEl=id=>countsRows[id]||=({checked:true,textContent:""});
+    await testGeo(async()=>({ok:true,json:async()=>({type:"FeatureCollection",features:[
+        {properties:{status:"learning"}},{properties:{status:"learned"}}],geography:{status:"cached"}})}),
+        {hidden:false},{getSource:()=>({setData(){}})},countsEl,{checked:true});
+    assert.equal(countsEl("geography-status").textContent,"No mapped features");
+    assert.match(countsEl("geography-detail").textContent,/0 mapped \(0 turning points\/basins\) · 1 learning · 1 learned/);
+    const mappedRows={};
+    const mappedEl=id=>mappedRows[id]||=({checked:true,textContent:""});
+    await testGeo(async()=>({ok:true,json:async()=>({type:"FeatureCollection",features:[
+        {properties:{status:"mapped",kind:"Turning basin"}},{properties:{status:"learning"}}],geography:{status:"cached"}})}),
+        {hidden:false},{getSource:()=>({setData(){}})},mappedEl,{checked:true});
+    assert.equal(mappedEl("geography-status").textContent,"1 mapped");
+    assert.match(mappedEl("geography-detail").textContent,/1 turning points\/basins/);
     const pausedRows={};
     const pausedEl=id=>pausedRows[id]||=({checked:true,textContent:""});
     await testGeo(async()=>({ok:true,json:async()=>({type:"FeatureCollection",features:[],
