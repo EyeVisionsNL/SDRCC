@@ -649,3 +649,22 @@
 #tab-intelligence .ai-geography-clear-panel .ai-field {max-width:320px;margin-bottom:8px;}
 #tab-intelligence .ai-geography-clear-panel input {min-width:0;width:100%;box-sizing:border-box;}
 @media(max-width:520px){#tab-intelligence .ai-action-with-hint {flex:1 1 100%;}}
+
+
+/* Summary labels on the embedded phone page need the full row. Keep the
+   map status beneath its title, never squeeze "Intelligence" mid-word. */
+@media(max-width:600px){
+    .mobile-intelligence-embed #tab-intelligence .ai-settings-disclosure > summary.ai-heading {
+        display:grid;grid-template-columns:12px minmax(0,1fr);column-gap:8px;row-gap:4px;
+        justify-content:start;align-items:center;
+    }
+    .mobile-intelligence-embed #tab-intelligence .ai-settings-disclosure > summary.ai-heading::before {
+        grid-column:1;grid-row:1;
+    }
+    .mobile-intelligence-embed #tab-intelligence .ai-settings-disclosure > summary.ai-heading h3 {
+        grid-column:2;grid-row:1;overflow-wrap:normal;word-break:normal;
+    }
+    .mobile-intelligence-embed #tab-intelligence .ai-settings-disclosure .ai-disclosure-status {
+        grid-column:2;grid-row:2;margin:0;padding:0;text-align:left;
+    }
+}

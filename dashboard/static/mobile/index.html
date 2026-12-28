@@ -24,7 +24,6 @@ body{background:radial-gradient(ellipse 120% 380px at 50% -100px,#15343b 0%,#091
 .mobile-brand-banner #connection{flex:0 0 auto;max-width:105px;min-width:0;padding:5px 7px;border:1px solid #416860;border-radius:7px;background:#0c2628d9;font-size:10px;line-height:1.2;font-weight:700;letter-spacing:.4px;text-align:center}
 main{padding:9px 11px;max-width:900px}
 .panel{position:relative;margin:9px 0;padding:12px;border-color:#315961;border-radius:11px;background:linear-gradient(160deg,#122d36 0%,#10232e 50%,#0d202b 100%);box-shadow:inset 2px 0 0 #62dab917}
-.panel:after{content:"";position:absolute;right:7px;top:7px;width:10px;height:10px;border-top:1px solid #5fc5ac;border-right:1px solid #5fc5ac;opacity:.4;pointer-events:none}
 .panel h2{font-size:16px;line-height:1.3;margin-bottom:9px}
 .panel .muted{line-height:1.4}
 .control-panel .row{gap:7px}
@@ -54,7 +53,6 @@ body[data-mobile-tab] .mobile-radar{border-color:var(--mobile-line);box-shadow:0
 body[data-mobile-tab] .mobile-brand-copy .mobile-brand-subtitle{color:var(--mobile-accent)}
 body[data-mobile-tab] .mobile-brand-banner #connection{border-color:var(--mobile-line);background:rgba(2,19,33,.82)}
 body[data-mobile-tab] main .panel{border-color:var(--mobile-line);box-shadow:inset 2px 0 0 var(--mobile-halo),0 4px 16px rgba(2,9,19,.12)}
-body[data-mobile-tab] main .panel:after{border-color:var(--mobile-accent)}
 body[data-mobile-tab] main .panel h2{color:var(--mobile-accent)}
 body[data-mobile-tab] .tabs button[aria-selected="true"]{color:var(--mobile-accent);background:linear-gradient(180deg,var(--mobile-halo),rgba(7,26,38,.98));box-shadow:inset 0 3px 0 var(--mobile-accent)}
 /* Keep the desktop dashboard link separated from mobile map settings. */
@@ -117,16 +115,30 @@ body .mobile-brand-banner #connection,body[data-mobile-tab] .mobile-brand-banner
 body[data-mobile-tab] .tabs button[aria-selected="true"]{background:linear-gradient(180deg,var(--mobile-halo),#132942);box-shadow:inset 0 3px 0 var(--mobile-accent)}
 button,a.action{background:linear-gradient(160deg,#173149,#14283e);color:#dbeafe;border-color:#486581}
 button:focus-visible,a:focus-visible{outline-color:#a5d8ff}
-body[data-mobile-tab] main .panel{background:linear-gradient(160deg,#122439,#102033 58%,#0b1b2e);border:1px solid var(--mobile-line);box-shadow:inset 3px 0 0 var(--mobile-halo),0 5px 14px #0309143d}
-body[data-mobile-tab] main .panel.state-on{border-color:#329f87;box-shadow:inset 3px 0 0 #36d5ab52,0 3px 16px #07192359}
-body[data-mobile-tab] main .panel.state-off{border-color:#9c685c;box-shadow:inset 3px 0 0 #de8f6550,0 3px 16px #07192359}
-body[data-mobile-tab] main .panel.state-bad{border-color:#d36b73;box-shadow:inset 3px 0 0 #fd79716b,0 3px 16px #07192359}
+/* Match the Intelligence settings cards: filled top-right corner, bright
+   left rail and a restrained navy gradient. A background layer stays
+   behind headings, map iframes, buttons and the panel rearrange handles. */
+body[data-mobile-tab] main .panel{
+  --mobile-panel-accent:var(--mobile-accent);
+  --mobile-panel-border:color-mix(in srgb,var(--mobile-panel-accent) 64%,#26364b);
+  background:radial-gradient(circle 38px at 38px -7px,color-mix(in srgb,var(--mobile-panel-accent) 29%,transparent) 37.5px,transparent 38px) top right/53px 31px no-repeat,
+             linear-gradient(145deg,color-mix(in srgb,var(--mobile-panel-accent) 11%,#0f172a),#0b1424 78%);
+  border:1px solid var(--mobile-panel-border);
+  border-radius:11px;
+  box-shadow:inset 3px 0 0 var(--mobile-panel-accent),0 4px 14px #0309143d;
+}
+body[data-mobile-tab] main .panel.state-on{--mobile-panel-accent:#57dfba;--mobile-panel-border:#329f87}
+body[data-mobile-tab] main .panel.state-off{--mobile-panel-accent:#e2ac81;--mobile-panel-border:#9c685c}
+body[data-mobile-tab] main .panel.state-bad{--mobile-panel-accent:#f08d91;--mobile-panel-border:#d36b73}
+/* Match spacing of Intelligence cards; allow long titles to use whole words
+   while keeping status and refresh controls in the same row when they fit. */
+body[data-mobile-tab] main .panel .row>h2{min-width:0;flex:1 1 150px;margin:0;overflow-wrap:normal;word-break:normal}
+body[data-mobile-tab] main .panel .row{margin-bottom:10px}
+body[data-mobile-tab] main .panel .row>:is(button,.state-indicator,.tag){max-width:100%;flex-shrink:0}
+
 body[data-mobile-tab] main .sys-card.state-on{border-color:#30896b}
 body[data-mobile-tab] main .sys-card.state-off{border-color:#825b61}
 body[data-mobile-tab] main .sys-card.state-bad{border-color:#bf5e69}
-body[data-mobile-tab] main .panel.state-on:after{border-color:#57dfba}
-body[data-mobile-tab] main .panel.state-off:after{border-color:#e2ac81}
-body[data-mobile-tab] main .panel.state-bad:after{border-color:#f08d91}
 .data-card,.sys-card,.feature-item{background:#0c1d30;border-color:#304a63;color:#dceafb}
 .tag{background:#1a3048;border-color:#42627e;color:#d6e8ff}
 .state-indicator{background:#1b3448;border-color:#405a70}
@@ -258,7 +270,7 @@ body.mobile-map-3d-open{overflow:hidden}
 </section>
 <section id="missions" hidden>
 <div class="panel control-panel">
-<div class="row"><h2>⏻ Missions · Control</h2><span id="mission-mode" class="state-indicator unknown" role="status">Loading status…</span></div>
+<div class="row"><h2>🎯 Missions · Control</h2><span id="mission-mode" class="state-indicator unknown" role="status">Loading status…</span></div>
 
 <div class="control-buttons">
 <button id="mission-auto-on" class="start" type="button" disabled>▶ AUTO On</button>
@@ -273,7 +285,7 @@ body.mobile-map-3d-open{overflow:hidden}
 </section>
 <section id="intelligence" hidden><iframe id="mobile-intelligence-frame" title="SDRCC Intelligence" src="about:blank"></iframe></section>
 <section id="system" hidden><div class="panel"><div class="row"><h2>🖥️ System Overview</h2><button id="system-refresh" type="button">↻ Refresh</button></div><p class="muted">Live receiver and service status.</p><div id="systemstatus" aria-live="polite">Loading system status…</div><h2 style="margin-top:18px">Available Components</h2><div id="mobile-feature-status" class="feature-summary" role="status" aria-live="polite">Checking installed components…</div><div id="mobile-feature-list" class="feature-list"></div></div><div class="panel"><h2>⚙️ Settings</h2><details id="mobile-map-settings" class="sys-settings"><summary>Map Connections</summary><p class="muted">These addresses are stored only on this device.</p><label id="mobile-ais-setting">AIS-Catcher Map URL<input id="aisurl" placeholder="http://mini-pc:8119/"></label><label id="mobile-adsb-setting">ADS-B Map URL<input id="adsburl" placeholder="http://mini-pc/tar1090/"></label><button id="save">Save Map Addresses</button></details><a class="action" href="/" target="_blank" rel="noopener">Open Desktop Dashboard ↗</a></div></section>
-</main><div id="mobile-map-3d-view" class="mobile-map-3d-view" hidden role="dialog" aria-modal="true" aria-label="3D Marine Traffic map. Swipe down from the top edge or use Android Back to return to Marine controls."><div id="mobile-map-dismiss-edge" aria-hidden="true"></div><iframe id="mobile-map-3d-frame" title="SDRCC 3D Map Lab" tabindex="0" loading="lazy" src="about:blank"></iframe></div><nav class="tabs" aria-label="Mobiele navigatie"><button data-tab="marine" aria-selected="true">🚢<br>Marine</button><button data-tab="adsb">✈️<br>ADS-B</button><button data-tab="sat">🛰️<br>Sat</button><button data-tab="missions">⏻<br>Missions</button><button data-tab="intelligence">🧠<br>Intelligence</button><button data-tab="system">🖥️<br>System</button></nav><script>
+</main><div id="mobile-map-3d-view" class="mobile-map-3d-view" hidden role="dialog" aria-modal="true" aria-label="3D Marine Traffic map. Swipe down from the top edge or use Android Back to return to Marine controls."><div id="mobile-map-dismiss-edge" aria-hidden="true"></div><iframe id="mobile-map-3d-frame" title="SDRCC 3D Map Lab" tabindex="0" loading="lazy" src="about:blank"></iframe></div><nav class="tabs" aria-label="Mobiele navigatie"><button data-tab="marine" aria-selected="true">🚢<br>Marine</button><button data-tab="adsb">✈️<br>ADS-B</button><button data-tab="sat">🛰️<br>Sat</button><button data-tab="missions">🎯<br>Missions</button><button data-tab="intelligence">🧠<br>Intelligence</button><button data-tab="system">🖥️<br>System</button></nav><script>
 const $=id=>document.getElementById(id);
 /* Device-local Marine panel arrangement. Visual flex order keeps AIS iframe mounted
    so dragging cards cannot reload the map or reset its view/ATIS highlight. */

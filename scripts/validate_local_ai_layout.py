@@ -469,16 +469,28 @@ CONTROLLER_TEST = """
     assert(correlation&&correlation.querySelectorAll("tbody tr").length===5,"ATIS correlation table missing");
     const values=[...correlation.querySelectorAll("tbody tr")].map(row=>[...row.cells].map(cell=>cell.textContent));
     assert(values[1].join("|")==="Decoded|2|66.7 % of candidates"&&values[4][1]==="0","ATIS counts or ratios missing");
+    // Use the actual Maritime Intelligence disclosure with a realistic
+    // status, in addition to the real alert card and responsive table.
+    const maritimeCard=by("local-ai-geography-title").closest("details").cloneNode(true);
+    maritimeCard.removeAttribute("open");
+    maritimeCard.querySelector(".ai-disclosure-status").textContent="Map geometry ready";
     // Use the rendered card and real styles inside phone-sized viewports.
     for(const [width,mobile] of [[320,true],[360,true],[390,true],[600,true],[820,true],[390,false]]){
       const frame=document.createElement("iframe");
       frame.width=width;frame.height=820;frame.style.border="0";
       const ready=new Promise(resolve=>frame.onload=resolve);
-      frame.srcdoc='<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+layoutCss+'</style></head><body><main class="'+(mobile?'mobile-intelligence-embed':'')+'"><section class="tab-page active" id="tab-intelligence"><div class="ai-page">'+by("local-ai-inspect-view").outerHTML+scopedCardHTML+'</div></section></main></body></html>';
+      frame.srcdoc='<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+layoutCss+'</style></head><body><main class="'+(mobile?'mobile-intelligence-embed':'')+'"><section class="tab-page active" id="tab-intelligence"><div class="ai-page">'+by("local-ai-inspect-view").outerHTML+scopedCardHTML+'<div class="ai-settings-page">'+maritimeCard.outerHTML+'</div></div></section></main></body></html>';
       document.body.append(frame);await ready;
       const doc=frame.contentDocument,win=frame.contentWindow;
       const table=doc.querySelector(".ai-atis-correlation-table table"),scroll=table.parentElement;
       const narrow=mobile&&width<=600;
+      if(narrow){
+        const title=doc.getElementById("local-ai-geography-title");
+        const status=doc.getElementById("local-ai-geography-summary");
+        assert(status.getBoundingClientRect().top>=title.getBoundingClientRect().bottom-1,"Geography status squeezes the title at "+width);
+        assert(title.scrollWidth<=title.clientWidth+1,"Geography title clipped at "+width);
+        assert(win.getComputedStyle(title).overflowWrap==="normal","Long geography title may split mid-word");
+      }
       for(const action of ["normal_place","normal_ship"]){
         const button=doc.querySelector('[data-anomaly-action="'+action+'"]');
         assert(button&&button.getBoundingClientRect().width>0&&button.getBoundingClientRect().right<=width+1,"Approval button overflows at "+width);

@@ -243,6 +243,40 @@ def validate() -> None:
       assert(w.getComputedStyle(header).backgroundSize==="cover, auto 100%","Mobile UFO changed");
       frame.remove();
     }
+    // The real Mobile panels must use the Intelligence corner treatment
+    // without covering controls, stretching the screen, or losing state colors.
+    for(const width of [320,360,390,600]){
+      const frame=document.createElement("iframe");frame.width=width;frame.height=820;
+      const ready=new Promise(resolve=>frame.onload=resolve);
+      frame.srcdoc=PANELS;document.body.append(frame);await ready;
+      const d=frame.contentDocument,w=frame.contentWindow;
+      for(const tab of ["marine","adsb","sat","missions","system"]){
+        d.body.dataset.mobileTab=tab;
+        d.querySelectorAll("main section").forEach(section=>section.hidden=section.id!==tab);
+        const panels=[...d.getElementById(tab).querySelectorAll(":scope > .panel")];
+        assert(panels.length>0,"No main panels for "+tab);
+        for(const panel of panels){
+          const style=w.getComputedStyle(panel);
+          assert(style.backgroundImage.startsWith("radial-gradient("),"Missing filled corner: "+tab);
+          assert(style.backgroundSize.startsWith("53px 31px"),"Corner not sized like Intelligence: "+tab);
+          assert(style.boxShadow.includes("inset"),"Missing colored left rail: "+tab);
+          assert(panel.scrollWidth<=panel.clientWidth+2,"Panel content overflows "+tab+" at "+width);
+          for(const row of panel.querySelectorAll(".row")){
+            const title=row.querySelector("h2");
+            if(title)assert(title.scrollWidth<=title.clientWidth+1,"Panel title clipped: "+title.textContent);
+          }
+        }
+        assert(d.documentElement.scrollWidth<=width+1,"Page overflows "+tab+" at "+width);
+      }
+      const panel=d.querySelector("#mobile-adsb-control");
+      d.body.dataset.mobileTab="adsb";
+      for(const [state,color] of [["on","#57dfba"],["off","#e2ac81"],["bad","#f08d91"]]){
+        panel.classList.add("state-"+state);
+        assert(w.getComputedStyle(panel).getPropertyValue("--mobile-panel-accent").trim()===color,"Lost panel status accent "+state);
+        panel.classList.remove("state-"+state);
+      }
+      frame.remove();
+    }
     for(const [width,height,landscape] of [[601,360,true],[760,360,true],[900,400,true],[1200,600,true],[760,1000,false]]){
       const frame=document.createElement("iframe");frame.width=width;frame.height=height;
       const ready=new Promise(resolve=>frame.onload=resolve);
@@ -264,11 +298,14 @@ def validate() -> None:
         with tempfile.TemporaryDirectory() as temp:
             fixture = Path(temp) / "banner.html"
             header_doc = '<!doctype html><html><head><meta charset="utf-8"><style>' + mobile_css + '</style></head><body>' + header + '</body></html>'
-            fixture.write_text('<!doctype html><html><head><meta charset="utf-8"></head><body><script>const ART=' + json.dumps(artwork) + ';const HEADER=' + json.dumps(header_doc) + ';' + fixture_js + '</script></body></html>', encoding="utf-8")
+            main_markup = re.search(r"<main>[\s\S]*?</main>", html).group(0)
+            panel_doc = '<!doctype html><html><head><meta charset="utf-8"><style>' + mobile_css + '</style></head><body>' + header + main_markup + '</body></html>'
+            fixture.write_text('<!doctype html><html><head><meta charset="utf-8"></head><body><script>const ART=' + json.dumps(artwork) + ';const HEADER=' + json.dumps(header_doc) + ';const PANELS=' + json.dumps(panel_doc) + ';' + fixture_js + '</script></body></html>', encoding="utf-8")
             run = subprocess.run([chrome,"--headless","--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--no-first-run","--virtual-time-budget=8000","--dump-dom",fixture.as_uri()], capture_output=True, text=True, timeout=30)
             result = re.search(r"<body[^>]*>",run.stdout)
             require(run.returncode == 0 and result is not None and 'data-banner-result="PASS"' in result.group(0),
-                    "Banner browser check: " + (result.group(0) if result else run.stderr[-1000:]))
+                    "Banner and panel browser check: " + (result.group(0) if result else run.stderr[-1000:]))
+            print("PASS: Mobile artwork, filled corner accents, status colors and panel layout (320–600 px)")
     # Flask is available in the Local AI CI job. Validate both rendered variants
     # there without starting SDRCC or requiring receivers. The standalone Mobile
     # UI workflow also runs the static checks without a Flask dependency.
@@ -362,11 +399,14 @@ def validate() -> None:
             '--mobile-accent:#7dd3fc' in html,
             "Buttons must use state and Marine must be light blue")
     highlight_source = (ROOT / "dashboard/static/mobile/atis-highlight.pjs").read_text()
-    require("Math.min(30, message.remaining_seconds)" in highlight_source and
-            "lastEvent = eventId;" in highlight_source and
-            "endHighlight();" in highlight_source and
-            "view.setCenter" not in highlight_source and
-            "view.setZoom" not in highlight_source,
+    # The ATIS overlay itself must not pan or zoom. The independent anomaly
+    # replay bridge intentionally zooms its replay viewport.
+    atis_overlay = highlight_source.split("    function endEmergency()", 1)[0]
+    require("Math.min(30, message.remaining_seconds)" in atis_overlay and
+            "lastEvent = eventId;" in atis_overlay and
+            "endHighlight();" in atis_overlay and
+            "view.setCenter" not in atis_overlay and
+            "view.setZoom" not in atis_overlay,
             "AIS-Catcher ATIS ring must last 30 seconds, replace older events, and not pan")
     mobile_manifest = json.loads(
         (ROOT / "dashboard/static/mobile/manifest.webmanifest").read_text())
