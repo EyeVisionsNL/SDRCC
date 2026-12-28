@@ -622,8 +622,18 @@
 #tab-intelligence .ai-action-with-hint[hidden],#tab-intelligence .ai-geography-clear-panel[hidden],#tab-intelligence .ai-action-feedback[hidden] {display:none!important;}
 #tab-intelligence .ai-action-with-hint .control-button {white-space:normal;max-width:100%;text-align:left;}
 #tab-intelligence .ai-action-hint {display:block;color:#a9c5d9;font-size:.73rem;line-height:1.35;overflow-wrap:anywhere;}
-#tab-intelligence .ai-alert-actions {gap:10px 14px;align-items:flex-start;}
-#tab-intelligence .ai-alert-actions .ai-action-with-hint:has([data-anomaly-action="normal_manoeuvre"],[data-anomaly-action="normal_place"],[data-anomaly-action="normal_ship"]) {flex-basis:235px;}
+/* Compact alert actions on both desktop and the embedded mobile dashboard.
+   Keep explanations in accessible tooltips; show unavailable learning reasons. */
+#tab-intelligence .ai-alert-actions {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,112px),1fr));gap:7px;align-items:start;}
+#tab-intelligence .ai-alert-actions .ai-action-with-hint {width:100%;min-width:0;}
+#tab-intelligence .ai-alert-actions .control-button {width:100%;text-align:center;min-height:36px;}
+#tab-intelligence .ai-alert-actions .ai-action-with-hint:has([data-ais-replay-confirmed]) {grid-column:1/-1;}
+#tab-intelligence .ai-alert-actions .ai-action-with-hint:not([data-learning-unavailable]) .ai-action-hint {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
+#tab-intelligence .ai-alert-actions [data-learning-unavailable] .ai-action-hint {font-size:.72rem;}
+#tab-intelligence .ai-alert-vessel {display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;}
+#tab-intelligence .ai-alert-vessel strong {font-size:.9rem;}
+#tab-intelligence .ai-alert-vessel small {color:#a9c5d9;}
+#tab-intelligence .ai-alert-actions :is([data-anomaly-action="normal_ship"],[data-anomaly-action="normal_place"]):disabled {opacity:.65;}
 #tab-intelligence .ai-alert-actions :is([data-anomaly-action="normal_manoeuvre"],[data-anomaly-action="normal_place"],[data-anomaly-action="normal_ship"]):not(:disabled) {border-color:#34d399;background:#123d36;color:#a7f3d0;}
 #tab-intelligence .ai-ship-approvals {max-height:360px;overflow:auto;display:grid;gap:6px;min-width:0;}
 #tab-intelligence .ai-ship-approval {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px;border:1px solid #335875;border-radius:6px;background:#102633;}

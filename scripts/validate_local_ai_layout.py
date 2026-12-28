@@ -207,7 +207,7 @@ const current={kind:"anomaly_detection",status:"monitoring",observed_utc:new Dat
 const testVessel={name:"TEST CARGO",mmsi:"123456789",measurement:"COG changed 120 degrees",
     first_report_utc:new Date(Date.now()-120000).toISOString(),confirm_report_utc:new Date(Date.now()-60000).toISOString(),
     manoeuvre_sample:{profile:"cargo",cell:[10380,860],turn_deg:120,max_sog_tenths:80},manoeuvre_approach_cog:0,manoeuvre_geo_cell:[51900,4300]};
-const openEpisode={id:"open-test",rule:"ais_course",title:"AIS abrupt reported course change",timestamp:new Date().toISOString(),detail:"Confirmed course change",transition:"opened",local_vessels:[testVessel]};
+const openEpisode={id:"open-test",rule:"ais_course",title:"AIS abrupt reported course change",timestamp:new Date().toISOString(),detail:"Confirmed course change. Informational context: 0 ferries, 3 taxis.",transition:"opened",local_vessels:[testVessel],learning_unavailable:[{ship:null,place:null}]};
 const oldEpisode={...openEpisode,id:"closed-test",timestamp:new Date(Date.now()-180000).toISOString(),transition:"cleared"};
 current.checks.ais_course.known_examples=[{...testVessel,name:"TEST TOUR",mmsi:"244123456",
   manoeuvre_sample:{profile:"passenger"},approval_count:3}];
@@ -401,6 +401,9 @@ CONTROLLER_TEST = """
     const card=()=>by("local-ai-overview-alerts").querySelector("[data-alert-id]");
     assert(card().textContent.includes("TEST CARGO"),"Opening vessel evidence missing");
     assert(!card().querySelector("details").open,"Overview diagnostics must be collapsed");
+    assert(!card().innerText.includes("0 ferries"),"Old irrelevant counters must not appear in collapsed alert");
+    assert(card().querySelector("details").textContent.includes("0 ferries"),"Retained technical details lost");
+    assert(card().querySelector('[data-anomaly-action="normal_ship"]')&&!card().querySelector('[data-anomaly-action="normal_ship"]').disabled,"Eligible ship learning button unavailable");
     document.querySelector('[data-ai-overview-status="maritime"]').closest("button").click();
     assert(!by("local-ai-overview").hidden&&document.activeElement===card(),"Open alert click did not focus exact episode");
     const replay=()=>card().querySelector("[data-ais-replay-confirmed]");

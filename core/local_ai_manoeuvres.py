@@ -137,14 +137,52 @@ def _sample_eligible(sample):
             and type(sample.get("approach_cog")) is int and 0 <= sample["approach_cog"] < 360)
 
 
-def scope_eligible(rule, vessel, scope):
+def scope_ineligibility(rule, vessel, scope):
+    """Explain unavailable explicit learning, using only retained evidence."""
     sample=sample_for(vessel)
-    if rule not in RULES or not vessel.get("name") or not _sample_eligible(sample):
-        return False
-    if scope=="ship":
-        return True
-    return (scope=="place" and rule in ("ais_course","ais_loop")
-            and sample.get("profile")!="watertaxi" and valid_geo(sample.get("geo_cell")))
+    if scope not in ("ship","place") or rule not in RULES:
+        return "This alert type does not support manoeuvre learning."
+    if not sample:
+        return "No measured manoeuvre sample was retained."
+    if not vessel.get("name"):
+        return "Vessel name was not retained."
+    if sample.get("profile") in (None,"unknown"):
+        return "Vessel profile was not confirmed."
+    # A portable ship pattern compares relative turn/speed/duration, never
+    # absolute approach direction or geographic position.
+    if scope=="place":
+        if rule=="ais_motion":
+            return "Speed-drop learning is ship-specific."
+        if sample["profile"]=="watertaxi":
+            return "Water taxi learning is ship-specific."
+        if not _sample_eligible(sample):
+            return "Approach course was not retained."
+        if not valid_geo(sample.get("geo_cell")):
+            return "Precise manoeuvre location was not retained."
+    speed=sample.get("max_sog_tenths")
+    turn=sample.get("turn_deg")
+    if type(speed) is not int or not 30<=speed<=1023 or type(turn) is not int:
+        return "Retained manoeuvre measurements are incomplete or invalid."
+    if rule=="ais_motion":
+        seconds=sample.get("drop_seconds")
+        if type(seconds) is not int or not 5<=seconds<=150:
+            return "Speed-drop report interval was not retained or is invalid."
+        if turn!=0 or speed<60:
+            return "Retained speed-drop measurements are invalid."
+    elif not 90<=abs(turn)<=2880 or "drop_seconds" in sample:
+        return "Retained turn measurements are invalid."
+    try:
+        first=datetime.fromisoformat(vessel["first_report_utc"]).timestamp()
+        confirmed=datetime.fromisoformat(vessel["confirm_report_utc"]).timestamp()
+    except (KeyError,TypeError,ValueError,OverflowError,OSError):
+        return "Report timestamps were not retained."
+    if not 0<=first<confirmed<=first+MIN_SEPARATION:
+        return "Report interval is outside the learning window."
+    return None
+
+
+def scope_eligible(rule, vessel, scope):
+    return scope_ineligibility(rule,vessel,scope) is None
 
 
 def _valid_scoped(row):

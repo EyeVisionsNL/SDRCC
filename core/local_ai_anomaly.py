@@ -1322,6 +1322,26 @@ def valid_manoeuvre_sample(sample):
             and ("drop_seconds" not in sample or (sample["turn_deg"]==0 and 60<=sample["max_sog_tenths"] and type(sample["drop_seconds"]) is int and 5<=sample["drop_seconds"]<=150)))
 
 
+def manoeuvre_scope_reason(rule,vessel,scope):
+    sample=vessel.get("manoeuvre_sample")
+    if not sample:
+        return "No measured manoeuvre sample was retained."
+    if not valid_manoeuvre_sample(sample):
+        return "Retained manoeuvre measurements are incomplete or invalid."
+    return learning.scope_ineligibility(rule,vessel,scope)
+
+
+def active_alert_view(event):
+    """Derive UI-only eligibility from the immutable opening evidence."""
+    view=deepcopy(event)
+    if view["rule"] in MANOEUVRE_FEEDBACK_RULES:
+        view["learning_unavailable"]=[
+            {scope:manoeuvre_scope_reason(view["rule"],vessel,scope) for scope in ("ship","place")}
+            for vessel in view.get("local_vessels",[])
+        ]
+    return view
+
+
 def store_manoeuvre_feedback(root,event,index,stamp):
     """Durable, idempotent operator note; no identity or exact track in notebook."""
     vessel=event["local_vessels"][index]
@@ -1697,7 +1717,25 @@ def navigation_checks(previous, observations, now, approved=None, geography=None
         if total:
             if course["state"]=="ok":
                 course["detail"]="No course-change warning under the current vessel-type and manoeuvre policy."
-            course["detail"]+=f" Informational context: {manoeuvres['possible_departure']} possible departure / turning, {manoeuvres['possible_reverse']} possible reverse motion, {manoeuvres['possible_traffic_avoidance']} possible traffic avoidance, {manoeuvres['possible_passenger_slow_turn']} possible passenger-service slow turn(s), {manoeuvres['water_taxi_course_change']} water taxi sharp-turn observation(s), {manoeuvres['mapped_passenger_turn']} mapped passenger turn(s), {manoeuvres['amphibious_land']} amphibious land turn(s), {manoeuvres['amphibious_transition']} amphibious land/water transition(s), {manoeuvres['amphibious_course_change']} amphibious sharp-turn observation(s) (map context unconfirmed), {manoeuvres['sightseeing_course_change']} sightseeing sharp-turn observation(s), {manoeuvres['ferry_berth_turn']} ferry berth turn(s), {manoeuvres['ferry_reverse']} ferry reverse observation(s), {manoeuvres['ferry_repeated_crossing']} repeated ferry crossing(s), {manoeuvres['mapped_waterway_turn']} possible mapped waterway turn(s) (information only); not verified normal or safe."
+            labels={
+                "possible_departure":"possible departure / turning",
+                "possible_reverse":"possible reverse motion",
+                "possible_traffic_avoidance":"possible traffic avoidance",
+                "possible_passenger_slow_turn":"possible passenger-service slow turn(s)",
+                "water_taxi_course_change":"water taxi sharp-turn observation(s)",
+                "mapped_passenger_turn":"mapped passenger turn(s)",
+                "amphibious_land":"amphibious land turn(s)",
+                "amphibious_transition":"amphibious land/water transition(s)",
+                "amphibious_course_change":"amphibious sharp-turn observation(s) (map context unconfirmed)",
+                "sightseeing_course_change":"sightseeing sharp-turn observation(s)",
+                "ferry_berth_turn":"ferry berth turn(s)",
+                "ferry_reverse":"ferry reverse observation(s)",
+                "ferry_repeated_crossing":"repeated ferry crossing(s)",
+                "mapped_waterway_turn":"possible mapped waterway turn(s)",
+            }
+            course["detail"]+=" Informational context: "+", ".join(
+                f"{count} {labels[key]}" for key,count in manoeuvres.items() if count
+            )+" (information only); not verified normal or safe."
     if road_loops or sightseeing_loops:
         checks["ais_loop"]["manoeuvre_examples"]=(road_loops+sightseeing_loops)[:LOCAL_VESSEL_LIMIT]
         checks["ais_loop"]["manoeuvre_counts"]={"amphibious_land":len(road_loops),
@@ -2244,9 +2282,10 @@ class Monitor:
             if already and scope!="legacy" and vessels[index].get("normal_manoeuvre_scope","legacy")!=scope:
                 raise ValueError("This retained example already has a different learning scope.")
             if not already:
-                if scope!="legacy" and (not valid_manoeuvre_sample(vessels[index].get("manoeuvre_sample"))
-                                        or not learning.scope_eligible(rule,vessels[index],scope)):
-                    raise ValueError("This retained observation is not eligible for the selected learning scope.")
+                if scope!="legacy":
+                    reason=manoeuvre_scope_reason(rule,vessels[index],scope)
+                    if reason:
+                        raise ValueError(reason)
                 # Persist first. Failed writes are visible and retries cannot
                 # duplicate the notebook note or the learning approval.
                 store_manoeuvre_feedback(self.root,previous,index,now)
@@ -2389,7 +2428,7 @@ class Monitor:
                     "incident_jobs":[dict(job,title=RULES[job["rule"]],
                         status="running" if job["id"]==self.incident_running and job["status"]=="interrupted" else job["status"])
                         for job in state.get("incident_jobs",[])],
-                    "active":list(state["active"].values()),"history":state["history"][:history_limit],
+                    "active":[active_alert_view(event) for event in state["active"].values()],"history":state["history"][:history_limit],
                     "checks":checks,
                     "error":self.error,"memory_error":self.memory_error,"memory_pending":len(state["outbox"]),
                     "memory_overflow":state.get("memory_overflow",False),"mqtt_result":self.mqtt_result,
@@ -2570,7 +2609,7 @@ class Monitor:
                           "opened_utc":job["opened_utc"],"observation":job["observation"],
                           "scope":"Historical alert at opening, not current station status. Aggregate evidence only. AIS movement and map context cannot verify an impact, grounding, steering defect or safety."}
             try:
-                answer=local_ai.infer("Explain this alert in English: observation, plausible explanations, and one safe manual check.",evidence=evidence)
+                answer=local_ai.infer("In two short English sentences, state the observation and uncertainty, then one safe manual check. No headings or lists.",evidence=evidence)
                 status="completed"
                 if not isinstance(answer,str) or not answer.strip():
                     raise RuntimeError("Empty incident assessment")

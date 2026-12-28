@@ -839,6 +839,9 @@ class AnomalyTests(unittest.TestCase):
             checks,history=anomaly.navigation_checks(history,{"123456781":point},point[0])
         example=checks["ais_course"]["manoeuvre_examples"][0]
         self.assertEqual(example["classification"],"water_taxi_course_change")
+        self.assertIn("1 water taxi sharp-turn observation(s)",checks["ais_course"]["detail"])
+        self.assertNotIn("0 possible",checks["ais_course"]["detail"])
+        self.assertEqual(checks["ais_course"]["manoeuvre_counts"]["possible_reverse"],0)
         self.assertEqual(example["manoeuvre_sample"]["profile"],"watertaxi")
         self.assertNotIn("manoeuvre_geo_cell",example)
         self.assertTrue(anomaly.valid_manoeuvre_sample(example["manoeuvre_sample"]))
@@ -894,6 +897,37 @@ class AnomalyTests(unittest.TestCase):
                 monitor.alert_action("reset","ais_course",event["id"],now=501)
                 self.assertEqual(anomaly.Monitor(root).snapshot()["history"][0]["local_vessels"][0],evidence)
                 self.assertNotIn(ident,str(anomaly.load(root)["outbox"]))
+
+    def test_scoped_learning_explains_missing_fields_and_ship_needs_no_approach(self):
+        vessel={
+            "name":"TEST CARGO","mmsi":"244123456",
+            "first_report_utc":anomaly.reception.utc(100),
+            "confirm_report_utc":anomaly.reception.utc(220),
+            "measurement":"COG 27.3 -> 187.3 -> 170.2 deg; change 160.0 deg; SOG 4.9/7.2/8.0 kn",
+            "manoeuvre_sample":{"cell":[10380,860],"profile":"cargo","turn_deg":160,"max_sog_tenths":80},
+            "manoeuvre_geo_cell":[51901,4301],
+        }
+        event={"rule":"ais_course","id":"course-test","local_vessels":[vessel]}
+        self.assertEqual(anomaly.active_alert_view(event)["learning_unavailable"],[
+            {"ship":None,"place":"Approach course was not retained."}])
+        self.assertNotIn("learning_unavailable",event)
+        complete=dict(vessel,manoeuvre_approach_cog=27)
+        self.assertEqual(anomaly.active_alert_view(dict(event,local_vessels=[complete]))["learning_unavailable"],[
+            {"ship":None,"place":None}])
+        unknown=dict(vessel,manoeuvre_sample=dict(vessel["manoeuvre_sample"],profile="unknown"))
+        self.assertEqual(anomaly.active_alert_view(dict(event,local_vessels=[unknown]))["learning_unavailable"],[
+            {"ship":"Vessel profile was not confirmed.","place":"Vessel profile was not confirmed."}])
+        missing={k:v for k,v in vessel.items() if k!="manoeuvre_sample"}
+        self.assertEqual(anomaly.active_alert_view(dict(event,local_vessels=[missing]))["learning_unavailable"],[
+            {"ship":"No measured manoeuvre sample was retained.","place":"No measured manoeuvre sample was retained."}])
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with self.assertRaises(ValueError):
+                learning.record(root,event,0,scope="place")
+            self.assertEqual(learning.record(root,event,0,scope="ship"),"saved")
+            future=dict(complete,manoeuvre_approach_cog=200,manoeuvre_geo_cell=[52001,4401],
+                        manoeuvre_sample=dict(vessel["manoeuvre_sample"],cell=[10400,880]))
+            self.assertEqual(learning.load(root).match(vessel["mmsi"],vessel["name"],"ais_course",learning.sample_for(future)),(1,"ship"))
 
     def test_normal_manoeuvre_feedback_closes_after_all_retained_vessels(self):
         from contextlib import closing

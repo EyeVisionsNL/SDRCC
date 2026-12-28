@@ -235,8 +235,8 @@ const root = path.join(__dirname, "..");
   assert(ui.includes("motion.manoeuvre_examples"));
   assert(ui.includes("v.service_type"));
   assert(ui.includes("Course changes producing warnings"));
-  assert(ui.includes('alertButton("Normal place"+suffix,"normal_place",event,false,index)'));
-  assert(ui.includes('alertButton("Normal ship"+suffix,"normal_ship",event,false,index)'));
+  assert(ui.includes('alertButton("Normal place"+suffix,"normal_place",event,!choices.place,index,reasons.place)'));
+  assert(ui.includes('alertButton("Normal ship"+suffix,"normal_ship",event,!choices.ship,index,reasons.ship)'));
   assert(ui.includes('normal_manoeuvre_scope==="ship"'));
   assert(template.includes('id="local-ai-ship-approvals"'));
   assert(ui.includes('geographyAction("forget_ship_manoeuvre",v.id)'));
@@ -244,12 +244,23 @@ const root = path.join(__dirname, "..");
     const source=ui.slice(ui.indexOf("  function manoeuvreAction("),ui.indexOf("  function paintAlertFeedback("));
     const {learningChoices,alertActionHint}=new Function(source+"\nreturn {learningChoices,alertActionHint};")();
     const vessel={name:"WATER SUPPLY",manoeuvre_sample:{profile:"cargo",turn_deg:100},manoeuvre_approach_cog:90,manoeuvre_geo_cell:[51901,4301]};
-    const event={rule:"ais_course",local_vessels:[vessel]};
+    const event={rule:"ais_course",local_vessels:[vessel],learning_unavailable:[{ship:null,place:null}]};
     assert.deepEqual(learningChoices(event,vessel),{ship:true,place:true});
     assert(alertActionHint("normal_place",event,0).includes("3 similar examples"));
     assert(alertActionHint("normal_ship",event,0).includes("here or elsewhere"));
-    assert.deepEqual(learningChoices({rule:"ais_motion"},{...vessel,manoeuvre_sample:{profile:"cargo",drop_seconds:60}}),{ship:true,place:false});
+    assert.deepEqual(learningChoices({...event,rule:"ais_motion",learning_unavailable:[{ship:null,place:"Speed-drop learning is ship-specific."}]},vessel),{ship:true,place:false});
+    assert.deepEqual(learningChoices({...event,learning_unavailable:[{ship:"No measured manoeuvre sample was retained.",place:"No measured manoeuvre sample was retained."}]},vessel),{ship:false,place:false});
+    assert.deepEqual(learningChoices({...event,learning_unavailable:[{ship:null,place:"Approach course was not retained."}]},vessel),{ship:true,place:false});
     assert.deepEqual(learningChoices(event,{name:"WATER SUPPLY"}),{ship:false,place:false});
+  }
+  {
+    const source=ui.slice(ui.indexOf("  function openingAlertSummary("),ui.indexOf("  function activeAlerts("));
+    const {openingAlertSummary,compactVesselMeasurement}=new Function(source+"\nreturn {openingAlertSummary,compactVesselMeasurement};")();
+    assert.equal(openingAlertSummary({detail:"Course change observed. Informational context: 0 ferries, 3 taxis."}),"Course change observed.");
+    assert.equal(compactVesselMeasurement({measurement:"COG 27.3 -> 187.3 -> 170.2 deg; change 160.0 deg; SOG 4.9/7.2/8.0 kn; no corroborated manoeuvre context"}),"Course change 160.0° · Speed 4.9 → 8.0 kn");
+    assert(compactVesselMeasurement({measurement:"COG 27.3 -> 187.3 -> 170.2 deg; change 160.0 deg; SOG 4.9/7.2/8.0 kn; independent AIS inconsistency"}).includes("AIS inconsistency"));
+    assert(!ui.includes("details.open=!compact"));
+    assert(ui.includes('detailLine("At opening: "+event.detail)'));
   }
   {
   const replaySource=ui.slice(ui.indexOf("  function manoeuvreReplay("),ui.indexOf("  let replayObservation="));

@@ -800,15 +800,16 @@
     return wrap;
   }
   function manoeuvreAction(action){return ["normal_manoeuvre","normal_place","normal_ship"].includes(action);}
+  function learningReasons(event,v){
+    // Use the server's validation of the retained opening sample; old
+    // responses fail closed rather than inventing a ship or location.
+    const index=event.local_vessels?.indexOf(v);
+    if(event.learning_unavailable?.[index])return event.learning_unavailable[index];
+    return {ship:"Learning eligibility unavailable; refresh the station.",place:"Learning eligibility unavailable; refresh the station."};
+  }
   function learningChoices(event,v){
-    const sample=v?.manoeuvre_sample,approach=v?.manoeuvre_approach_cog;
-    const ship=!!v?.name&&!!sample?.profile&&sample.profile!=="unknown"&&
-      Number.isInteger(approach)&&approach>=0&&approach<360&&
-      (event.rule!=="ais_motion"||Number.isInteger(sample.drop_seconds));
-    const cell=v?.manoeuvre_geo_cell;
-    const place=ship&&["ais_course","ais_loop"].includes(event.rule)&&sample.profile!=="watertaxi"&&
-      Array.isArray(cell)&&cell.length===2&&cell.every(Number.isInteger);
-    return {ship,place};
+    const reasons=learningReasons(event,v);
+    return {ship:reasons.ship===null,place:reasons.place===null};
   }
   function alertActionHint(action,event,index) {
     if(action==="acknowledge")return "Mark as seen. The alert stays open.";
@@ -864,13 +865,16 @@
     notice.textContent=message;
     notice.hidden=!message;
   }
-  function alertButton(label, action, event, disabled=false, index=null) {
+  function alertButton(label, action, event, disabled=false, index=null, unavailable=null) {
     const button=document.createElement("button");
     button.type="button";button.className="control-button ai-secondary";
     button.dataset.localAiControl="";button.dataset.anomalyAction=action;
     button.textContent=label;button.disabled=disabled;
+    button.dataset.originalDisabled=String(disabled);
     button.addEventListener("click",()=>performAlertAction(action,event,index));
-    return actionWithHint(button,alertActionHint(action,event,index));
+    const wrap=actionWithHint(button,unavailable||alertActionHint(action,event,index));
+    if(unavailable)wrap.dataset.learningUnavailable="";
+    return wrap;
   }
   async function performAlertAction(action,event,index=null) {
     if(pending || !["overview","anomaly_detection"].includes(view) || snapshot?.busy || !snapshot?.enabled || !snapshot?.installed) return;
@@ -1048,6 +1052,18 @@
     if (!rows.length && vesselReplayRule(event.rule)) rows.push("Vessel evidence not retained for this alert. Replay unavailable.");
     return rows;
   }
+  function openingAlertSummary(event){
+    // The full opening text remains in Technical details, including legacy
+    // alerts that still contain the former all-category counter dump.
+    return String(event.detail||"Observation unavailable").split(" Informational context:")[0];
+  }
+  function compactVesselMeasurement(v){
+    const value=String(v.measurement||"Measurements unavailable");
+    const turn=value.match(/change (\d+(?:\.\d+)?) deg; SOG ([\d.]+)\/[\d.]+\/([\d.]+) kn/);
+    if(turn)return "Course change "+turn[1]+"° · Speed "+turn[2]+" → "+turn[3]+" kn"+(value.includes("independent AIS inconsistency")?" · AIS inconsistency": "");
+    return value.split("; no corroborated manoeuvre context")[0];
+  }
+  const expandedAlertDetails=new Set();
   function activeAlerts(data,target=inspectData,compact=false) {
     const section=document.createElement("section");section.className="ai-active-alerts";
     const heading=document.createElement("h4");heading.textContent="Active alerts";section.append(heading);
@@ -1059,6 +1075,7 @@
       const item=document.createElement("p");item.textContent=data.status==="monitoring"?"No open technical alerts in monitored checks.":"No open alerts recorded; monitoring is not active.";section.append(item);
     }
     const severityRank={critical:0,warning:1};
+    for(const id of expandedAlertDetails)if(!data.active.some(event=>event.id===id))expandedAlertDetails.delete(id);
     const ordered=[...data.active].sort((a,b)=>(severityRank[data.checks[a.rule]?.severity]??2)-(severityRank[data.checks[b.rule]?.severity]??2));
     for(const event of ordered) {
       const check=data.checks[event.rule]||{}, fresh=data.recheck?.checks?.[event.rule];
@@ -1073,13 +1090,30 @@
       head.append(title,status);card.append(head);
       const line=text=>{const el=document.createElement("p");el.textContent=text;card.append(el);};
       line("Opened: "+localHealthTime(event.timestamp)+" (local)"+(event.acknowledged_at?" · Acknowledged":""));
-      line("At opening: "+event.detail);
-      for (const text of localVesselLines(event)) line("Opening evidence: "+text);
+      const opening=openingAlertSummary(event);
+      const vessels=event.local_vessels||[];
+      if(vessels.length){
+        for(const v of vessels){
+          const identity=document.createElement("p");identity.className="ai-alert-vessel";
+          const name=document.createElement("strong");name.textContent=v.name||"Name unavailable";
+          const mmsi=document.createElement("small");mmsi.textContent="MMSI "+v.mmsi;
+          identity.append(name,mmsi);card.append(identity);
+          line(compactVesselMeasurement(v));
+        }
+        if(event.local_vessels_omitted)line(event.local_vessels_omitted+" additional matching vessel(s).");
+        if(event.rule==="ais_course")line("Course change confirmed in AIS reports; manoeuvre intent unverified.");
+        else line(opening);
+      }else line(opening);
       const actions=document.createElement("div");actions.className="ai-alert-actions";
       appendReplayActions(actions,event);
-      actions.append(alertButton(event.acknowledged_at?"Acknowledged":"Acknowledge","acknowledge",event,!!event.acknowledged_at),alertButton("Reset alert","reset",event));
       if(aisAvailable&&["ais_motion","ais_course","ais_loop"].includes(event.rule)){
         const vessels=event.local_vessels||[];
+        if(!vessels.length){
+          const reason="No retained vessel evidence; learning unavailable.";
+          actions.append(alertButton("Normal ship","normal_ship",event,true,null,reason));
+          const placeButton=alertButton("Normal place","normal_place",event,true,null,reason);
+          delete placeButton.dataset.learningUnavailable;actions.append(placeButton);
+        }
         vessels.forEach((v,index)=>{
           const closeReviewed=!!v.normal_manoeuvre_at&&!event.local_vessels_omitted&&vessels.every(row=>row.normal_manoeuvre_at);
           const suffix=vessels.length>1?" · "+(v.name||v.mmsi):"";
@@ -1088,22 +1122,32 @@
             actions.append(alertButton((closeReviewed?"Close reviewed alert":saved)+suffix,"normal_manoeuvre",event,!closeReviewed,index));
           }else{
             const choices=learningChoices(event,v);
-            if(choices.place)actions.append(alertButton("Normal place"+suffix,"normal_place",event,false,index));
-            if(choices.ship)actions.append(alertButton("Normal ship"+suffix,"normal_ship",event,false,index));
+            const reasons=learningReasons(event,v);
+            actions.append(alertButton("Normal ship"+suffix,"normal_ship",event,!choices.ship,index,reasons.ship));
+            const placeButton=alertButton("Normal place"+suffix,"normal_place",event,!choices.place,index,reasons.place);
+            if(reasons.place&&reasons.place===reasons.ship)delete placeButton.dataset.learningUnavailable;
+            actions.append(placeButton);
             if(!choices.ship&&!choices.place)actions.append(alertButton("Mark normal (note only)"+suffix,"normal_manoeuvre",event,false,index));
           }
         });
       }
+      actions.append(alertButton(event.acknowledged_at?"Acknowledged":"Acknowledge","acknowledge",event,!!event.acknowledged_at),alertButton("Reset alert","reset",event));
       card.append(actions);
       const feedback=document.createElement("p");feedback.className="ai-action-feedback ai-alert-action-feedback";feedback.setAttribute("role","status");feedback.hidden=true;card.append(feedback);
-      const details=document.createElement("details");details.className="ai-alert-details";details.open=!compact;
+      const details=document.createElement("details");details.className="ai-alert-details";
+      details.open=expandedAlertDetails.has(event.id);
+      details.addEventListener("toggle",()=>{
+        if(details.open)expandedAlertDetails.add(event.id);else expandedAlertDetails.delete(event.id);
+      });
       const caption=document.createElement("summary");caption.textContent="Technical details & AI assessment";details.append(caption);card.append(details);
       const detailLine=text=>{const el=document.createElement("p");el.textContent=text;details.append(el);};
-      detailLine("Latest scheduled observation: "+(check.detail||"Unavailable"));
+      detailLine("At opening: "+event.detail);
+      for(const value of localVesselLines(event))detailLine("Opening evidence: "+value);
+      if(check.detail!==event.detail)detailLine("Latest scheduled observation: "+(check.detail||"Unavailable"));
       const assessment=(data.incident_jobs||[]).find(job=>job.id===event.id);
       if(assessment){
         detailLine("Automatic AI assessment (at opening): "+assessment.status);
-        if(assessment.answer)detailLine(assessment.answer);
+        if(assessment.answer)detailLine(assessment.answer.replace(/\*\*/g,""));
       }
       if(check.current!=null && check.baseline!=null && check.baseline>0) {
         const gauge=document.createElement("div");gauge.className="ai-alert-gauge";
