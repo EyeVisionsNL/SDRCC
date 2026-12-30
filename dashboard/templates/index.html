@@ -21,7 +21,7 @@
     <link rel="stylesheet" href="/static/css/history.css?v=0.56.0x-r9">
     <link rel="stylesheet" href="/static/css/mission_sounds.css?v=0.68.0">
     <link rel="stylesheet" href="/static/css/radio_view.css?v={{ asset_version }}">
-    <link rel="stylesheet" href="/static/css/mission_planner.css?v=0.65.1">
+    <link rel="stylesheet" href="/static/css/mission_planner.css?v=0.82.21">
     <link rel="stylesheet" href="/static/css/mission_analytics.css?v=0.54.0k-r1">
     <link rel="stylesheet" href="/static/css/mission_control_v034.css?v=0.54.0e">
     <link rel="stylesheet" href="/static/css/execution_journal.css?v=0.43.0c4">
@@ -778,10 +778,10 @@
             <section class="card radio-card iss-voice-settings-card-v0540g radio-panel-v0540g is-iss">
                 <div class="section-heading-row radio-heading-v0540g">
                     <div>
-                        <h2>🎙 ISS Voice Settings</h2>
+                        <h2>🛰 ISS Voice / SSTV Settings</h2>
                         <p class="muted">Auto, Smart or manual gain, automatic orbital Doppler and filtered NFM audio.</p>
                     </div>
-                    <span class="radio-status-v0540g is-planned">437.800 MHz</span>
+                    <span class="radio-status-v0540g is-planned" id="iss-reception-next-badge">CHECKING PLAN</span>
                 </div>
                 <form id="iss-voice-settings-form" class="rf-settings-form iss-voice-settings-form-v0540g">
                     <fieldset>
@@ -797,11 +797,21 @@
                             <select id="iss-voice-gain-db"></select>
                         </label>
                         <div class="iss-voice-fixed-v0540g">
-                            <span>Downlink<strong>437.800 MHz</strong></span>
+                            <span>Voice downlink<strong>437.800 MHz</strong></span>
+                            <span>SSTV downlink<strong id="iss-reception-sstv-frequency">Checking event…</strong></span>
                             <span>Doppler<strong>Automatic · TLE</strong></span>
                             <span>Channel filter<strong>25 kHz · active</strong></span>
                         </div>
                     </fieldset>
+                    <div class="iss-reception-plan" aria-live="polite">
+                        <div class="iss-reception-plan-heading">
+                            <strong id="iss-reception-next-title">Next ISS pass</strong>
+                            <strong id="iss-reception-next-frequency">—</strong>
+                        </div>
+                        <div id="iss-reception-next-detail">Checking Mission Planner…</div>
+                        <div id="iss-reception-event-detail">Checking SSTV event…</div>
+                        <p class="rf-settings-help">Frequencies switch automatically. Edit the SSTV window, frequency and mode in Mission Planner.</p>
+                    </div>
                     <fieldset>
                         <legend>Audio squelch</legend>
                         <label class="rf-check"><input id="iss-voice-squelch-enabled" type="checkbox"> Enable RF-power squelch</label>
@@ -811,7 +821,7 @@
                         </label>
                         <p class="rf-settings-help">A higher threshold is stricter. Squelch gates receiver noise in both live audio and the final WAV; browser volume remains in Mission Operations.</p>
                     </fieldset>
-                    <button type="submit" class="control-button">Save ISS Voice settings</button>
+                    <button type="submit" class="control-button">Save ISS Voice / SSTV receiver settings</button>
                 </form>
                 <p id="iss-voice-settings-result" class="radio-settings-result-v0540g">Smart starts from the selected fallback gain, bounded to 25.4 dB. During scheduled ISS Voice missions, it adjusts between detected carriers; during ISS SSTV, it holds gain while image sync is detected. For short controlled captures, Smart measures the 50 kHz ISS channel before recording. Automatic uses the RTL-SDR's built-in gain control.</p>
             </section>
@@ -1369,7 +1379,7 @@
             </div>
             <details class="iss-sstv-settings-details">
                 <summary>Reception settings</summary>
-                <p class="muted">Set the announced window, frequency and mode, then enable reception. Select Smart in ISS receiver settings for live gain adjustments between images; gain is held during detected image sync. The IQ recording continues throughout the scheduled pass.</p>
+                <p class="muted">Passes inside the saved event use its SSTV frequency and mode. Outside the event, ISS Voice uses 437.800 MHz. Set the announced window, frequency and mode, then enable reception. Select Smart in ISS receiver settings for live gain adjustments between images; gain is held during detected image sync. The IQ recording continues throughout the scheduled pass.</p>
             <form id="iss-sstv-event-form" class="mission-planner-settings-form">
                 <div class="iss-sstv-event-fields">
                     <label class="iss-sstv-enable"><span>Schedule this event</span><input id="iss-sstv-enabled" type="checkbox"></label>
@@ -2382,7 +2392,7 @@
 <script src="/static/js/iss_voice_sounds.js?v=0.48.0e"></script>
 <script src="/static/js/mission_briefing.js?v=0.35.0a"></script>
 <script src="/static/js/radio_view.js?v={{ asset_version }}"></script>
-<script src="/static/js/mission_planner.js?v=0.65.1"></script>
+<script src="/static/js/mission_planner.js?v=0.82.21"></script>
 <script src="/static/js/vessel_camera.js?v=0.69.1"></script>
 <script src="/static/js/traffic_voice.js?v={{ asset_version }}"></script>
 <script defer src="/static/js/reception_analytics.js?v={{ asset_version }}"></script>

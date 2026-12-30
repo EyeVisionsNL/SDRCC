@@ -1,5 +1,5 @@
 (() => {
-    const state = {busy: false, timer: null, formDirty: false, sstvEventDirty: false};
+    const state = {busy: false, timer: null, formDirty: false, sstvEventDirty: false, queueRequest: 0, eventRequest: 0};
 
     const byId = (id) => document.getElementById(id);
     const escapeHtml = (value) => String(value ?? "-")
@@ -8,6 +8,65 @@
         .replaceAll(">", "&gt;")
         .replaceAll('"', "&quot;")
         .replaceAll("'", "&#039;");
+
+    function setText(id, value) {
+        const node = byId(id);
+        if (node) node.textContent = value;
+    }
+
+    function modeLabel(mode) {
+        const value = String(mode || "").toLowerCase();
+        return value === "robot36" ? "Robot 36" : value === "pd120" ? "PD120" : "";
+    }
+
+    function issMissionLabel(item) {
+        if (item.mission_type === "iss_sstv") {
+            const mode = modeLabel(item.sstv_mode) || modeLabel(
+                String(item.decoder || "").replace(/ SSTV$/i, "")
+            );
+            return mode ? `ISS SSTV · ${mode}` : "ISS SSTV";
+        }
+        return item.mission_type === "iss_voice" ? "ISS Voice · NFM" : null;
+    }
+
+    function frequencyLabel(hz) {
+        const value = Number(hz);
+        if (!Number.isFinite(value) || value <= 0) return "—";
+        return `${(value / 1000000).toFixed(6).replace(/(\.\d{3}\d*?)0+$/, "$1")} MHz`;
+    }
+
+    function renderIssNext(queue, available = true) {
+        if (!byId("iss-reception-next-title")) return;
+        const iss = queue.filter(item => issMissionLabel(item));
+        const active = iss.find(item => item.decision_class === "active");
+        const future = iss.filter(item => !item.skipped && !item.blocked_by
+            && item.automation_eligible && item.execution_enabled
+            && ["target", "eligible"].includes(item.decision_class)
+            && Number(item.end_epoch) > Date.now() / 1000)
+            .sort((a, b) => Number(a.start_epoch) - Number(b.start_epoch));
+        const next = active || future.find(item => item.status === "TARGET") || future[0];
+        setText("iss-reception-next-title", active ? "Active ISS mission" : "Next ISS pass");
+        setText("iss-reception-next-badge", next ? issMissionLabel(next) : (available ? "NO ISS PASS" : "PLAN UNAVAILABLE"));
+        setText("iss-reception-next-frequency", next ? frequencyLabel(next.frequency) : "—");
+        setText("iss-reception-next-detail", next
+            ? `${issMissionLabel(next)} · ${formatDateTime(next.start)} → ${formatTime(next.end)} · ${active ? "ACTIVE" : "PLANNED"}`
+            : available ? "No executable ISS pass in the next 48 hours." : "Mission Planner unavailable; frequency not confirmed.");
+    }
+
+    function renderIssEvent(payload) {
+        const settings = payload?.settings;
+        if (!settings) {
+            setText("iss-reception-sstv-frequency", "Unavailable");
+            setText("iss-reception-event-detail", "SSTV event settings unavailable.");
+            return;
+        }
+        setText("iss-reception-sstv-frequency", frequencyLabel(settings.frequency_hz));
+        const status = String(payload.event_status || "unknown").toUpperCase();
+        const mode = modeLabel(settings.mode) || "Unknown mode";
+        const start = new Date(settings.start_utc).toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
+        const end = new Date(settings.end_utc).toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
+        setText("iss-reception-event-detail", `SSTV event · ${status} · ${mode}${settings.enabled ? ` · ${start} – ${end}` : ""}${payload.decoder?.available === false ? " · Decoder unavailable" : ""}`);
+    }
 
     function setMessage(message, isError = false) {
         const node = byId("mission-planner-message");
@@ -140,6 +199,7 @@
     }
 
     function renderSstvEvent(payload) {
+        renderIssEvent(payload);
         const form = byId("iss-sstv-event-form");
         if (!form || state.sstvEventDirty || form.contains(document.activeElement)) return;
         const settings = payload?.settings || {};
@@ -159,8 +219,7 @@
         }
         const startLabel = new Date(settings.start_utc).toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
         const endLabel = new Date(settings.end_utc).toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
-        const ended = Date.parse(settings.end_utc) < Date.now();
-        const status = ended ? "ENDED" : String(payload?.event_status || "unknown").toUpperCase();
+        const status = String(payload?.event_status || "unknown").toUpperCase();
         const statusNode = byId("iss-sstv-event-status");
         if (statusNode) statusNode.textContent = status;
         const eventMessage = byId("iss-sstv-event-message");
@@ -187,12 +246,15 @@
     }
 
     async function loadSstvEvent() {
+        const requestId = ++state.eventRequest;
         try {
             const response = await fetch("/api/iss-sstv/settings", {cache: "no-store"});
             const payload = await response.json();
             if (!response.ok || payload.ok === false) throw new Error(payload.error || "ISS SSTV event settings are unavailable.");
-            renderSstvEvent(payload);
+            if (requestId === state.eventRequest) renderSstvEvent(payload);
         } catch (error) {
+            if (requestId !== state.eventRequest) return;
+            renderIssEvent(null);
             const message = byId("iss-sstv-event-message");
             if (message && !state.sstvEventDirty) message.textContent = `ISS SSTV settings unavailable: ${error.message}`;
         }
@@ -224,6 +286,7 @@
             const payload = await response.json();
             if (!response.ok || payload.ok === false) throw new Error(payload.error || "Could not save the ISS SSTV event.");
             state.sstvEventDirty = false;
+            ++state.eventRequest;
             renderSstvEvent(payload);
             if (message) message.textContent = payload.message || "ISS SSTV event saved. Matching Mission Queue passes update immediately.";
             await loadPlanner({quiet: true});
@@ -237,12 +300,13 @@
 
     function render(payload) {
         const queue = Array.isArray(payload.queue) ? payload.queue : [];
+        renderIssNext(queue);
         renderSettings(payload.planning_profiles || payload.planning_policy?.profiles || {});
         renderTleStatus(payload.tle_status || {});
         updateSummaryCard("mission-planner-pass-count", queue.length);
         updateSummaryCard("mission-planner-conflict-count", payload.conflicts || 0, true);
         updateSummaryCard("mission-planner-skipped-count", payload.skipped || 0, true);
-        byId("mission-planner-window").textContent = `${payload.hours_ahead || 48} hours`;
+        setText("mission-planner-window", `${payload.hours_ahead || 48} hours`);
 
         const body = byId("mission-planner-table-body");
         if (!body) return;
@@ -264,10 +328,10 @@
                 ? `${begin.toFixed(1)}° rising · ${close.toFixed(1)}° falling`
                 : "-";
             return `<tr class="mission-planner-row is-${escapeHtml(result.cls)} is-${escapeHtml(satellite)}">
-                <td class="mission-planner-satellite-cell"><span class="mission-planner-satellite-marker" aria-hidden="true"></span><span class="mission-planner-satellite-copy"><strong>${escapeHtml(item.name || "Unknown satellite")}</strong><span>${escapeHtml(item.mode || item.pipeline || "-")}</span></span></td>
+                <td class="mission-planner-satellite-cell"><span class="mission-planner-satellite-marker" aria-hidden="true"></span><span class="mission-planner-satellite-copy"><strong>${escapeHtml(item.name || "Unknown satellite")}</strong><span>${escapeHtml(issMissionLabel(item) || item.mode || item.pipeline || "-")}</span></span></td>
                 <td class="mission-planner-window-cell"><strong>${escapeHtml(formatDateTime(item.start))} → ${escapeHtml(formatTime(item.end))}</strong><small>${escapeHtml(windowAngles)}</small></td>
                 <td>${Number.isFinite(elevation) ? `${elevation.toFixed(1)}°` : "-"}</td>
-                <td class="mission-planner-frequency">${Number.isFinite(frequency) ? `${frequency.toFixed(3)} MHz` : "-"}</td>
+                <td class="mission-planner-frequency">${issMissionLabel(item) ? frequencyLabel(item.frequency) : (Number.isFinite(frequency) ? `${frequency.toFixed(3)} MHz` : "-")}</td>
                 <td class="mission-planner-receiver">${escapeHtml(receiver)}</td>
                 <td><span class="mission-planner-quality is-${escapeHtml(quality.cls)}">${escapeHtml(quality.label)}</span></td>
                 <td><span class="mission-planner-state is-${escapeHtml(result.cls)}">${escapeHtml(result.label)}</span></td>
@@ -277,15 +341,19 @@
     }
 
     async function loadPlanner({quiet = false} = {}) {
+        const requestId = ++state.queueRequest;
         try {
             const response = await fetch("/api/mission-queue?limit=50&hours=48", {cache: "no-store"});
             const payload = await response.json();
             if (!response.ok || payload.ok === false) throw new Error(payload.error || "Mission Planner is unavailable.");
+            if (requestId !== state.queueRequest) return;
             render(payload);
             if (!quiet) {
                 setMessage(`Updated ${new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"})}.`);
             }
         } catch (error) {
+            if (requestId !== state.queueRequest) return;
+            renderIssNext([], false);
             setMessage(`Refresh failed: ${error.message}`, true);
         }
     }

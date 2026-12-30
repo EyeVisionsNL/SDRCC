@@ -109,6 +109,8 @@ def _serialize_pass(pass_data):
         "pipeline": pass_data.get("pipeline"),
         "mode": pass_data.get("mode"),
         "decoder": pass_data.get("decoder"),
+        "sstv_mode": pass_data.get("sstv_mode"),
+        "sstv_event_revision": pass_data.get("sstv_event_revision"),
         "min_elevation": pass_data.get("min_elevation"),
         "minimum_peak_elevation": pass_data.get("minimum_peak_elevation"),
         "begin_elevation": pass_data.get("begin_elevation"),

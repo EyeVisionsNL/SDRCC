@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+import hashlib
 import importlib.metadata
 import json
 import os
@@ -106,6 +107,22 @@ def set_settings(payload: dict[str, Any]) -> dict[str, Any]:
     temporary.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(temporary, EVENT_FILE)
     return settings
+
+
+def planning_revision(settings: dict[str, Any]) -> str:
+    """Identify the saved event contract used to classify a planned ISS pass."""
+    normalized = _normalize_event(settings)
+    return hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
+
+
+def target_needs_replan(runtime: dict[str, Any], settings: dict[str, Any]) -> bool:
+    """Only retire an ISS target that has not started receiver preparation."""
+    target = runtime.get("target_pass") or {}
+    if target.get("mission_type") not in {"iss_voice", "iss_sstv"}:
+        return False
+    if any(runtime.get(key) for key in ("prepared", "locked", "record_started", "iss_execution_active")):
+        return False
+    return target.get("sstv_event_revision") != planning_revision(settings)
 
 
 def event_status(settings: dict[str, Any] | None = None, *, now: datetime | None = None) -> str:

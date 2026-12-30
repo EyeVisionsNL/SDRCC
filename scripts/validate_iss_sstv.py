@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
 
 import sstv
 from PIL import Image
-from core import iss_sstv, iss_voice, mission_planner, mission_recordings
+from core import iss_sstv, iss_voice, mission_planner, mission_queue, mission_scheduler, mission_recordings
 
 
 def check(condition, message):
@@ -82,6 +82,36 @@ with (
     check(voice_pass["frequency"] == 437800000, "voice pass outside the event keeps its existing frequency")
     check(sstv_pass["pipeline"] == "wideband_iq_offline_sstv", "event pass is routed to the SSTV decoder pipeline")
 
+    scheduler_voice = mission_scheduler._serialize_pass(voice_pass)
+    scheduler_sstv = mission_scheduler._serialize_pass(sstv_pass)
+    check(scheduler_sstv["sstv_mode"] == "robot36", "scheduler retains the explicit SSTV mode")
+    check(scheduler_sstv["frequency"] == 437550000, "scheduler uses the event frequency")
+    serialized = mission_queue._serialize(sstv_pass, {}, 3, "SDR1")
+    check(serialized["decoder"] == "ROBOT36 SSTV" and serialized["frequency"] == 437550000,
+          "Mission Queue projects the scheduled SSTV mode and exact downlink")
+    waiting = {"target_pass": scheduler_voice}
+    check(not iss_sstv.target_needs_replan(waiting, event), "unchanged event keeps waiting ISS target")
+    expanded = {**event, "end_utc": "2026-10-08T15:55:00Z"}
+    check(iss_sstv.target_needs_replan(waiting, expanded), "event expansion retires an old Voice target")
+    with patch.object(mission_planner.iss_sstv, "get_settings", return_value=expanded):
+        new = mission_planner._iss_candidates(48)[1]
+        check(new["mission_type"] == "iss_sstv" and new["frequency"] == 437550000,
+              "replanning converts the same waiting Voice pass to SSTV")
+        check(mission_planner.pass_key(new) == mission_planner.pass_key(voice_pass),
+              "same orbital pass retains its operator override key")
+    waiting_sstv = {"target_pass": scheduler_sstv}
+    check(iss_sstv.target_needs_replan(waiting_sstv, {**event, "enabled": False}),
+          "disabling the event retires a waiting SSTV target")
+    check(iss_sstv.target_needs_replan(waiting_sstv, {**event, "frequency_hz": 437600000}),
+          "changing the saved downlink retires a waiting SSTV target")
+    check(iss_sstv.target_needs_replan(waiting_sstv, {**event, "mode": "pd120"}),
+          "changing decoder mode retires a waiting SSTV target")
+    for flag in ("prepared", "locked", "record_started", "iss_execution_active"):
+        check(not iss_sstv.target_needs_replan({**waiting_sstv, flag: True}, expanded),
+              f"event changes preserve {flag} missions")
+    check(not iss_sstv.target_needs_replan({"target_pass": {"mission_type": "weather"}}, expanded),
+          "event changes do not replace a METEOR target")
+
 with TemporaryDirectory(prefix="sdrcc-iss-sstv-") as temporary:
     root = Path(temporary).resolve()
     previous_root = iss_sstv.RECORDINGS_ROOT
@@ -110,6 +140,33 @@ with TemporaryDirectory(prefix="sdrcc-iss-sstv-api-") as temporary:
     dashboard = importlib.import_module("dashboard.app")
     event_file = Path(temporary) / "iss_sstv_event.json"
     client = dashboard.app.test_client()
+    # Exercise the actual worker and queue path with an obsolete waiting pin.
+    with (
+        patch.dict(dashboard.autopilot_runtime, {"target_pass": scheduler_voice}, clear=True),
+        patch.object(iss_sstv, "get_settings", return_value=expanded),
+        patch.object(dashboard.mission_scheduler_core, "get_scheduler_status", return_value={"mode": "AUTO"}),
+        patch.object(dashboard, "write_log"),
+        patch.object(dashboard.time, "sleep", side_effect=KeyboardInterrupt),
+        patch.object(dashboard, "prepare_iss_voice_receiver") as prepare,
+    ):
+        try:
+            dashboard.mission_autopilot_worker()
+        except KeyboardInterrupt:
+            pass
+        check(dashboard.autopilot_runtime["target_pass"] is None and not prepare.called,
+              "autopilot clears a stale waiting ISS target before any receiver action")
+    with (
+        patch.dict(dashboard.autopilot_runtime, {"target_pass": scheduler_voice}, clear=True),
+        patch.object(iss_sstv, "get_settings", return_value=expanded),
+        patch.object(dashboard.iss_voice_runtime, "get_status", return_value={}),
+        patch.object(dashboard.mission_engine_core, "get_mission_status", return_value={"state": "READY"}),
+        patch.object(mission_queue, "get_payload", return_value={"ok": True, "queue": []}) as queue_api,
+    ):
+        check(client.get("/api/mission-queue").status_code == 200 and queue_api.call_args.kwargs["pinned_pass"] is None,
+              "queue API stops displaying the old Voice contract immediately after event save")
+        dashboard.autopilot_runtime["prepared"] = True
+        check(client.get("/api/mission-queue").status_code == 200 and queue_api.call_args.kwargs["pinned_pass"] == scheduler_voice,
+              "queue API preserves a prepared receiver's pinned contract")
     with (
         patch.object(iss_sstv, "EVENT_FILE", event_file),
         patch.object(dashboard, "get_mission_data_for_status", return_value={"state": "READY", "phase": "READY"}),
@@ -124,6 +181,9 @@ with TemporaryDirectory(prefix="sdrcc-iss-sstv-api-") as temporary:
         with patch.object(dashboard.mission_scheduler_core, "get_scheduler_status", return_value={"observer": {"phase": "PASS ACTIVE"}}):
             blocked = client.post("/api/iss-sstv/settings", json=blocked_settings)
         check(blocked.status_code == 409, "SSTV event settings are locked during an active pass")
+        with patch.dict(dashboard.autopilot_runtime, {"prepared": True}):
+            blocked = client.post("/api/iss-sstv/settings", json=blocked_settings)
+            check(blocked.status_code == 409, "SSTV event settings cannot change a pinned prepared receiver")
 
     ready_audio = {"speex": {"available": True}, "rnnoise": {"available": True}}
     with (

@@ -68,7 +68,7 @@ def main() -> None:
         "Receiver Runtime Diagnostics",
         "Receiver Assignments",
         "Weather / METEOR Settings",
-        "ISS Voice Settings",
+        "ISS Voice / SSTV Settings",
     )
     removed = ("SDR Status", "Mission Monitor", "Live RF Console")
     check(all(label in radio_html for label in retained), "five approved Radio Control sections are present")

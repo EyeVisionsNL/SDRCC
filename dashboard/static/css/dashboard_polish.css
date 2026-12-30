@@ -334,3 +334,28 @@
         mask-image: linear-gradient(90deg, transparent 0%, transparent 30%, rgba(0,0,0,.22) 43%, rgba(0,0,0,.58) 57%, #000 75%);
     }
 }
+
+/* Shared, read-only projection of the next ISS reception contract. */
+#tab-radio .iss-reception-plan {
+    grid-column: 1 / -1;
+    display: grid;
+    gap: 6px;
+    padding: 10px;
+    border: 1px solid #536449;
+    border-left: 3px solid #64d8a4;
+    border-radius: 8px;
+    background: #0c202a;
+    color: #b7c9d6;
+    font-size: .75rem;
+    overflow-wrap: anywhere;
+}
+#tab-radio .iss-reception-plan-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 5px 12px;
+}
+#tab-radio .iss-reception-plan-heading strong { color: #e2e8f0; font-size: .87rem; }
+#tab-radio #iss-reception-next-frequency { color: #64d8a4; font-size: 1.05rem; }
+#tab-radio .iss-reception-plan .rf-settings-help { margin: 0; }

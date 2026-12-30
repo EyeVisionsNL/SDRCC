@@ -2478,6 +2478,19 @@ def mission_autopilot_worker():
                 time.sleep(AUTOPILOT_POLL_SECONDS)
                 continue
 
+            # A saved SSTV event can change an already selected Voice pass (and
+            # vice versa). Retire only a waiting ISS contract; never disturb a
+            # prepared/locked receiver or running capture. Re-read the planner
+            # on the following loop rather than reuse a possibly stale snapshot.
+            waiting_target = autopilot_runtime.get("target_pass") or {}
+            if waiting_target.get("mission_type") in {"iss_voice", "iss_sstv"} and (
+                iss_sstv.target_needs_replan(autopilot_runtime, iss_sstv.get_settings())
+            ):
+                write_log("AUTO: ISS event changed; refreshing waiting pass")
+                reset_autopilot_runtime()
+                time.sleep(AUTOPILOT_POLL_SECONDS)
+                continue
+
             if mission_queue_core.is_pass_skipped(next_pass):
                 if autopilot_runtime.get("target_pass") and not autopilot_runtime.get("record_started"):
                     restore_autopilot_receiver(
@@ -4011,6 +4024,12 @@ def api_mission_queue():
         limit = request.args.get("limit", default=10, type=int) or 10
         hours = request.args.get("hours", default=48, type=int) or 48
         target = autopilot_runtime.get("target_pass") or {}
+        # The planner already has the new event contract, even if the worker has
+        # not yet reached its next poll. Don't project an obsolete waiting pin.
+        if target.get("mission_type") in {"iss_voice", "iss_sstv"} and (
+            iss_sstv.target_needs_replan(autopilot_runtime, iss_sstv.get_settings())
+        ):
+            target = {}
         target_key = mission_queue_core.get_pass_key(target)
         iss_runtime = iss_voice_runtime.get_status()
         iss_active_key = (
@@ -4855,6 +4874,12 @@ def api_iss_sstv_settings():
     blocked = mission_phase not in {"", "READY", "WAIT FOR PASS"} or observer_phase in {
         "PREPARE RECEIVER", "FINAL APPROACH", "PASS ACTIVE"
     }
+    # The observer's next pass may differ from the actual pinned target.
+    # Preserve the event contract once a receiver has been committed.
+    blocked = blocked or any(
+        autopilot_runtime.get(key)
+        for key in ("prepared", "locked", "record_started", "iss_execution_active")
+    )
     if blocked:
         return jsonify({"ok": False, "error": "ISS SSTV-eventinstellingen zijn geblokkeerd tijdens een actieve missie."}), 409
     try:

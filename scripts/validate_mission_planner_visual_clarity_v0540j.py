@@ -46,8 +46,8 @@ def main() -> None:
 
     api_paths = set(re.findall(r'fetch\("(/api/[^"?]+)', javascript))
     check(
-        api_paths == {"/api/mission-queue", "/api/weather-planning", "/api/iss-sstv/settings"},
-        "Mission Planner uses the Queue, weather settings, and ISS SSTV event APIs",
+        api_paths == {"/api/mission-queue", "/api/weather-planning", "/api/iss-sstv/settings", "/api/iss-sstv/announcements"},
+        "Mission Planner uses the Queue, weather settings, and ISS SSTV event/announcement APIs",
     )
     check(
         'id="iss-sstv-event-form"' in template

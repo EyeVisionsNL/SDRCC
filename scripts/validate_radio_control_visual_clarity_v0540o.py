@@ -35,7 +35,7 @@ for label in (
     "Receiver Runtime Diagnostics",
     "Receiver Assignments",
     "Weather / METEOR Settings",
-    "ISS Voice Settings",
+    "ISS Voice / SSTV Settings",
 ):
     check(label in radio_html, f"approved Radio Control section remains present: {label}")
 

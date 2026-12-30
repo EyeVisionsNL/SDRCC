@@ -103,12 +103,14 @@ def _iss_candidates(hours_ahead: int) -> list[dict[str, Any]]:
     )
     event = iss_sstv.get_settings()
     event_status = iss_sstv.event_status(event)
+    event_revision = iss_sstv.planning_revision(event)
     decoder = iss_sstv.decoder_status(event["mode"])
     event_start = datetime.fromisoformat(event["start_utc"].replace("Z", "+00:00"))
     event_end = datetime.fromisoformat(event["end_utc"].replace("Z", "+00:00"))
     candidates = []
     for raw in iss_passes.get_passes(hours_ahead):
         item = deepcopy(raw)
+        item["sstv_event_revision"] = event_revision
         start = item.get("start")
         end = item.get("end")
         if event["enabled"] and start and end and end > event_start and start < event_end:
